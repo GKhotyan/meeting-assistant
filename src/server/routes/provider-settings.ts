@@ -4,6 +4,13 @@ import { checkDeepgram, cleanKey } from '../../infrastructure/settings/deepgram'
 import type { RouteContext } from './context';
 export async function providerSettingsRoutes(context: RouteContext): Promise<boolean> {
     const { path, req, body, json, controller, options, ai, deepgram } = context;
+    if (path === "/api/settings/whisper/check" && req.method === "POST") {
+        const value = await body();
+        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length)
+            throw new AppError(400, 'The connection check takes no parameters.');
+        json(200, await context.whisper.check());
+        return true;
+    }
     if (path === "/api/settings/ai/check" && req.method === "POST") {
         const value = await body();
         if (!value || typeof value !== "object" || Array.isArray(value))

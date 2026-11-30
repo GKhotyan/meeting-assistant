@@ -26,7 +26,7 @@ const controller = new Controller(root, (dir) => {
 }, () => meetingAccounts(root), undefined, projects);
 const scheduler = new Scheduler(root, controller);
 const zoom = new ZoomConnection(root);
-const services=composeServices(controller,{zoom,schedules:()=>scheduler.list()});
+const services=composeServices(controller,{zoom,whisperOrigin:process.env.WHISPER_SERVER_URL,schedules:()=>scheduler.list()});
 const server = createApp(controller, {
   password: process.env.APP_PASSWORD,
   publicOrigin: process.env.PUBLIC_ORIGIN,

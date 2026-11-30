@@ -16,6 +16,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   if(path==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(path==='/api/settings/ai')return route.fulfill({json:{provider:'openai',providers:{openai:{model:'gpt-4.1',effort:'default',configured},zai:{model:'glm-4.7',effort:'default',configured:false}}}});
   if(path==='/api/settings/zoom')return route.fulfill({json:{status:'disconnected',connected:false}});
+  if(path==='/api/providers')return route.fulfill({json:{stt:[{id:'deepgram',name:'Deepgram',configured:true,model:'nova-3',languages:['ru'],capabilities:['batch','timestamps','diarization']}]}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:true}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if (path === '/api/projects') return route.fulfill({json:{projects:[]}});

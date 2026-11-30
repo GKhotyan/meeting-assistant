@@ -5,6 +5,7 @@ import { AISettings } from '../infrastructure/settings/ai';
 import { DeepgramSettings } from '../infrastructure/settings/deepgram';
 import { Transcriptions } from '../core/transcription/service';
 import { Summaries } from '../core/summary/service';
+import { WhisperProvider } from '../providers/stt/whisper';
 import { STTRegistry } from '../providers/stt/registry';
 import { DeepgramProvider } from '../providers/stt/deepgram';
 import { LLMRegistry } from '../providers/llm/registry';
@@ -24,12 +25,14 @@ export function meetingAccounts(root: string): MeetingAccountStore {
 export function composeServices(controller: Controller, options: {
     zoom?: ZoomConnection;
     deepgramFetch?: typeof fetch;
+    whisperOrigin?: string;
     aiFetch?: typeof fetch;
     schedules?: () => SummarySchedule[];
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
     const ai = new AISettings(controller.root), deepgram = new DeepgramSettings(controller.root);
-    const stt = new STTRegistry([new DeepgramProvider(deepgram, options.deepgramFetch)]);
+    const whisper = new WhisperProvider(options.whisperOrigin);
+    const stt = new STTRegistry([new DeepgramProvider(deepgram, options.deepgramFetch), whisper]);
     const llm = new LLMRegistry([new OpenAIProvider(() => !!ai.key('openai'), options.aiFetch), new ZaiProvider(() => !!ai.key('zai'), options.aiFetch)]);
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
     const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
@@ -39,5 +42,5 @@ export function composeServices(controller: Controller, options: {
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage));
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
-    return { zoom, ai, deepgram, stt, llm, transcriptions, summaries, plugins, ready, close: async () => { unsubscribe(); await plugins.close(); await zoom.close(); } };
+    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, plugins, ready, close: async () => { unsubscribe(); await plugins.close(); await zoom.close(); } };
 }
