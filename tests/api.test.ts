@@ -542,3 +542,58 @@ test("startup isolates damaged snapshots and rejects linked recording paths", as
   assert.equal(readFileSync(join(external, "session.json"), "utf8"), outsideSnapshot);
   assert.equal(readFileSync(join(external, "audio.webm"), "utf8"), "private");
 });
+
+test("project assignments preserve omitted fields, validate IDs and filter history before pagination", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "projects-api-"));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  for (let day = 1; day <= 12; day++) {
+    const id = "recording-" + day;
+    const dir = join(root, "recordings", id);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(join(dir, "session.json"), JSON.stringify({
+      id, meetingName: "Обзор", botName: "Notes", status: "completed", files: [],
+      createdAt: new Date(Date.UTC(2026, 0, day)).toISOString(),
+      ...(day < 4 ? {scheduleId: "weekly"} : {}),
+    }));
+  }
+  writeFileSync(join(root, "schedules.json"), JSON.stringify([{
+    id: "weekly", name: "Обзор", meetingUrl: "https://zoom.us/j/12345678901",
+    weekdays: [2], time: "10:00", timeZone: "UTC", recordingMode: "audio", enabled: false,
+    lastRun: {status: "started", sessionId: "recording-12", scheduledAt: "2026-01-12T00:00:00Z"},
+  }]));
+  const a = await app(undefined, root);
+  t.after(a.close);
+  const send = (path: string, method: string, value: unknown) => fetch(a.base + path, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(value),
+  });
+  const project = await (await send("/api/projects", "POST", {name: "Разработка"})).json();
+  assert.ok(project.id);
+  for (const projectId of ["missing-project", {}, false]) {
+    assert.equal((await send("/api/schedules/weekly", "PUT", {projectId})).ok, false);
+    assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId})).ok, false);
+    assert.equal((await send("/api/sessions", "POST", {meetingUrl: "https://zoom.us/j/12345678901", botName: "Assistant", projectId})).ok, false);
+  }
+  assert.equal(a.workers.length, 0);
+  assert.equal((await send("/api/schedules/weekly", "PUT", {projectId: project.id})).ok, true);
+  assert.equal((await send("/api/schedules/weekly", "PUT", {name: "Новое название"})).ok, true);
+  assert.equal((await send("/api/sessions/recording-1/project", "PUT", {projectId: null})).status, 409);
+  const legacy = await (await fetch(a.base + "/api/sessions/recording-12")).json();
+  assert.equal(legacy.projectId, null);
+  assert.equal(legacy.projectFromSchedule, false);
+  assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId: project.id})).ok, true);
+  assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId: null})).ok, true);
+  const secondPage = await (await fetch(a.base + "/api/projects/" + project.id + "?page=2&limit=2")).json();
+  assert.equal(secondPage.total, 3);
+  assert.deepEqual(secondPage.sessions.map((s: {id: string}) => s.id), ["recording-1"]);
+  const clear = await send("/api/schedules/weekly", "PUT", {projectId: null});
+  assert.equal(clear.ok, true);
+  assert.equal((await (await fetch(a.base + "/api/projects/" + project.id)).json()).total, 0);
+  const started = await send("/api/sessions", "POST", {
+    meetingUrl: "https://zoom.us/j/12345678901", botName: "Assistant", projectId: project.id,
+  });
+  assert.equal(started.status, 201);
+  const session = await started.json();
+  const detail = await (await fetch(a.base + "/api/sessions/" + session.id)).json();
+  assert.equal(detail.projectId, project.id);
+  assert.equal(detail.projectFromSchedule, false);
+});

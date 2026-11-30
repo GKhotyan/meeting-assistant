@@ -1,3 +1,4 @@
+import { Projects } from '../projects/projects';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -6,6 +7,7 @@ import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
 import { AppError, type RecordingMode } from "../meetings/types";
 export interface ScheduleInput {
+    projectId?: string | null;
     botName?: string;
     summaryPrompt?: string;
     name: string;
@@ -95,26 +97,29 @@ function validate(value: ScheduleInput): ScheduleInput & {
     };
 }
 export class Scheduler {
+    private projects: Projects;
     private rules: Schedule[];
     private timer?: ReturnType<typeof setInterval>;
     private running?: Promise<void>;
     private file: string;
     constructor(root: string, private controller: {
+        projects?: Projects;
         settings(): {
             botName: string;
         };
         startSession(input: Parameters<Controller["startSession"]>[0], scheduleId?: string): Promise<{
             id: string;
         }>;
-        associateSchedule?(sessionId: string, scheduleId: string): void;
+        associateSchedule?(sessionId: string, scheduleId: string, purpose: "legacy-summary"): void;
     }, private now: () => Date = () => new Date()) {
         mkdirSync(root, { recursive: true });
+        this.projects = controller.projects ?? new Projects(root);
         this.file = join(root, "schedules.json");
         this.rules = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
         for (const rule of this.rules) {
             Object.assign(rule, validate(rule));
             if (rule.lastRun?.status === "started" && rule.lastRun.sessionId)
-                this.controller.associateSchedule?.(rule.lastRun.sessionId, rule.id);
+                this.controller.associateSchedule?.(rule.lastRun.sessionId, rule.id, "legacy-summary");
             if (rule.lastRun?.status === "starting") {
                 rule.lastRun.status = "failed";
                 rule.lastRun.reason = "Service restarted during launch; automatic retry was skipped.";
@@ -125,10 +130,15 @@ export class Scheduler {
         writeFileSync(this.file + ".tmp", JSON.stringify(this.rules, null, 2), { mode: 0o600 });
         renameSync(this.file + ".tmp", this.file);
     }
+    projectRule(id?: string) {
+        const rule = id && this.rules.find(r => r.id === id);
+        return rule ? { projectId: rule.projectId } : undefined;
+    }
     list(): Schedule[] { return structuredClone(this.rules); }
     create(input: ScheduleInput): Schedule {
         const value = validate(input);
         const rule: Schedule = { ...value, id: randomUUID(),
+            ...(input.projectId !== undefined ? { projectId: this.projects.assignment(input.projectId) } : {}),
             nextRunAt: value.enabled ? nextOccurrence(value, this.now()) : undefined };
         this.rules.push(rule);
         try {
@@ -159,6 +169,7 @@ export class Scheduler {
         const changed = !old.enabled || old.time !== value.time || old.timeZone !== value.timeZone ||
             JSON.stringify(old.weekdays) !== JSON.stringify(value.weekdays);
         const rule: Schedule = { ...old, ...value,
+            ...(input.projectId !== undefined ? { projectId: this.projects.assignment(input.projectId) } : {}),
             nextRunAt: !value.enabled ? undefined : changed ? nextOccurrence(value, this.now()) : old.nextRunAt };
         this.rules[index] = rule;
         try {
@@ -174,6 +185,7 @@ export class Scheduler {
         const index = this.rules.findIndex(r => r.id === id);
         if (index < 0)
             throw new AppError(404, "Schedule not found");
+        this.projects.rememberDeletedSchedule(id, this.rules[index].projectId ?? null);
         const [removed] = this.rules.splice(index, 1);
         try {
             this.save();

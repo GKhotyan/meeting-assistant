@@ -25,6 +25,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:false}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if(path==='/api/sessions')return route.fulfill({json:{sessions:[]}});
+  if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(path==='/api/schedules')return route.fulfill({json:{schedules:[]}});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
  });

@@ -18,6 +18,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:true}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
+  if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(path==='/api/schedules')return route.fulfill({json:{schedules:[]}});
   if(path==='/api/sessions')return route.fulfill({json:{sessions:[{...session,transcription:{status:state.status}}]}});
   if(path==='/api/sessions/daily'){if(slowGet)await new Promise(resolve=>setTimeout(resolve,slowGet));return route.fulfill({json:session});}

@@ -296,30 +296,36 @@ async function refresh() {
   }
 }
 
+function navigateTab(name) {
+  const hash = name === "now" ? "" : "#" + name;
+  if (location.hash !== hash) location.hash = hash;
+  else MeetingView.route();
+}
+const workspaceTabs = ["now", "projects", "schedule", "settings"];
 function switchTab(name) {
   if (name === "schedule") void SummaryInstructions.refreshProvider();
   window.MeetingView?.close();
   $("panel-meeting").hidden = true;
-  if (location.hash.startsWith("#meeting/")) history.pushState(null, "", location.pathname + location.search);
-  const titles = { now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", "Make your assistant feel like part of the team."] };
+
+  const titles = { projects: ["Projects", ""], now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", "Make your assistant feel like part of the team."] };
   $("page-title").textContent = titles[name][0];
   $("page-description").textContent = titles[name][1];
-  for (const id of ["now", "schedule", "settings"]) {
+  for (const id of workspaceTabs) {
     const selected = id === name;
     $("tab-" + id).setAttribute("aria-selected", String(selected));
     $("tab-" + id).tabIndex = selected ? 0 : -1;
     $("panel-" + id).hidden = !selected;
   }
 }
-for (const name of ["now", "schedule", "settings"]) {
-  $("tab-" + name).addEventListener("click", () => switchTab(name));
+for (const name of workspaceTabs) {
+  $("tab-" + name).addEventListener("click", () => navigateTab(name));
   $("tab-" + name).addEventListener("keydown", event => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const tabs = ["now", "schedule", "settings"];
+    const tabs = workspaceTabs;
     const direction = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1;
     const target = event.key === "Home" ? "now" : event.key === "End" ? "settings" : tabs[(tabs.indexOf(name) + direction + tabs.length) % tabs.length];
-    switchTab(target);
+    navigateTab(target);
     $("tab-" + target).focus();
   });
 }
@@ -331,6 +337,7 @@ function scheduleDate(value, zone) {
 function editSchedule(rule) {
   editingScheduleId = rule?.id || null;
   $("schedule-form").reset();
+  void Projects.fillSelect($("schedule-project"), rule?.projectId);
   $("schedule-name").value = rule?.name || "";
   $("schedule-url").value = rule?.meetingUrl || "";
   $("schedule-bot").value = rule?.botName ?? "Engineering Assistant";
@@ -347,6 +354,7 @@ function editSchedule(rule) {
   $("schedule-name").focus();
 }
 function closeScheduleEditor() {
+  if (editingScheduleId && location.hash === "#schedule/" + editingScheduleId) history.replaceState(null, "", "#schedule");
   editingScheduleId = null;
   $("schedule-form").hidden = true;
   $("add-schedule").hidden = false;
@@ -436,7 +444,7 @@ function renderSchedules() {
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  switchTab("settings");
+  navigateTab("settings");
   $("tab-settings").focus();
 });
 $("add-schedule").addEventListener("click", () => editSchedule());
@@ -448,6 +456,7 @@ $("schedule-form").addEventListener("submit", async event => {
   if (!weekdays.length) { notice("Choose at least one weekday.", true); return; }
   const body = {
     name: $("schedule-name").value, meetingUrl: $("schedule-url").value,
+    ...Projects.assignment($("schedule-project")),
     botName: $("schedule-bot").value,
     weekdays, time: $("schedule-time").value, timeZone: $("schedule-zone").value,
     recordingMode: $("schedule-mode").value,
@@ -480,6 +489,7 @@ $("join").addEventListener("submit", async (event) => {
     await settingsQueue;
     await api("/api/settings", "PUT", { botName: $("botName").value, recordingMode: $("recordingMode").value });
     await api("/api/sessions", "POST", {
+      ...Projects.assignment($("record-project")),
       meetingName: $("meetingName").value,
       meetingUrl: $("meetingUrl").value,
       botName: $("botName").value,
@@ -641,6 +651,7 @@ $("meetings-next").addEventListener("click", () => {
 $("record-meeting").addEventListener("click", () => {
   $("record-notice").textContent = "";
   $("record-notice").hidden = true;
+  void Projects.fillSelect($("record-project"));
   $("record-dialog").showModal();
   $("meetingName").focus();
 });
@@ -649,4 +660,5 @@ $("record-dialog").addEventListener("close", () => $("record-meeting").focus());
 setInterval(updateTimer, 1000);
 
 void window.PluginUI.init();
+Projects.init();
 window.MeetingView.init();

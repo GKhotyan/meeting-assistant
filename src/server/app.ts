@@ -1,3 +1,4 @@
+import { projectsRoutes } from './routes/projects';
 import {transcriptionRoutes} from './routes/transcription';
 import {summaryRoutes} from './routes/summary';
 import { recordingsRoutes } from './routes/recordings';
@@ -101,6 +102,7 @@ export function createApp(
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
       const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,transcriptions,summaries};
       if (await settingsRoutes(context)) return;
+      if (await projectsRoutes(context)) return;
       if (await schedulesRoutes(context)) return;
       if (await providerSettingsRoutes(context)) return;
       if (await transcriptionRoutes(context)) return;
@@ -109,6 +111,7 @@ export function createApp(
       if (await recordingsRoutes(context)) return;
       const assets: Record<string, string> = {
         "/": "index.html",
+        "/projects.js": "projects.js",
         "/app.js": "app.js",
         "/schedule-summary.js": "schedule-summary.js",
         "/ai-settings.js": "ai-settings.js",

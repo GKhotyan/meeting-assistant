@@ -1,14 +1,35 @@
+import type { Session } from '../../core/meetings/types';
 import { AppError } from '../../core/meetings/types';
 import type { RouteContext } from './context';
 export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     const { path, req, body, json, controller, transcriptions, summaries } = context;
+    const assignment = (session: Session) => controller.projects.resolve(session, context.options.scheduler?.projectRule(session.scheduleId));
+    function present(session: Session) {
+        const { summaryScheduleId, ...recorded } = session;
+        return { ...recorded, scheduleId: recorded.scheduleId ?? summaryScheduleId, ...assignment(session) };
+    }
     if (path === "/api/sessions") {
         if (req.method === "GET")
-            json(200, { sessions: controller.list().map(session => ({ ...session, transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) })) });
-        else if (req.method === "POST")
-            json(201, await controller.startSession(await body()));
+            json(200, { sessions: controller.list().map(session => ({ ...present(session), transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) })) });
+        else if (req.method === "POST") {
+            const session = await controller.startSession(await body());
+            json(201, present(session));
+        }
         else
             throw new AppError(405, "Method not allowed");
+        return true;
+    }
+    const project = /^\/api\/sessions\/([a-zA-Z0-9-]+)\/project$/.exec(path);
+    if (project && req.method === 'PUT') {
+        const input = await body();
+        const session = controller.getRecordedSession(project[1]);
+        if (!session) throw new AppError(404, 'Session not found');
+        if (assignment(session).projectFromSchedule)
+            throw new AppError(409, 'Edit the schedule to change this project');
+        if (!input || !Object.hasOwn(input, 'projectId'))
+            throw new AppError(400, 'Choose a project or No project');
+        const updated = controller.setProject(session.id, input.projectId);
+        json(200, present(updated));
         return true;
     }
     const stop = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/stop$/);
@@ -32,10 +53,10 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
         return true;
     }
     if (detail && req.method === "GET") {
-        const session = controller.getSession(detail[1]);
+        const session = controller.getRecordedSession(detail[1]);
         if (!session)
             throw new AppError(404, "Session not found");
-        json(200, session);
+        json(200, present(session));
         return true;
     }
     return false;

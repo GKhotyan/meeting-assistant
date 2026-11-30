@@ -50,6 +50,7 @@ window.MeetingView = (() => {
     if (!id || !session) return;
     element('page-title').textContent = session.meetingName || 'Meeting';
     element('page-description').textContent = 'Recording, transcript and summary, together.';
+    Projects.meeting(session);
     element('meeting-meta').textContent = new Date(session.createdAt).toLocaleString('en-US') + ' · ' + session.botName + ' · ' + (labels[session.status] || session.status);
     const files = session.files.filter(file => file.status === 'ready');
     const key = JSON.stringify(files);
@@ -157,24 +158,28 @@ window.MeetingView = (() => {
     }
   }
   function route() {
-    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)$/.exec(location.hash);
-    if (!match) { switchTab(location.hash === '#settings' ? 'settings' : 'now'); return; }
+    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*)?))?$/.exec(location.hash);
+    if (!match) { Projects.routeWorkspace(); return; }
+    const back = element('meeting-back');
+    back.href = match[3] ? '#' + match[3] : '#';
+    element('meeting-back-label').textContent = match[3] ? 'Back to project' : 'Back to meetings';
     const available = ['recording','transcription','summary',...PluginUI.tabs().map(t => t.key)];
-    if (!available.includes(match[2])) { if (match[2].startsWith('plugin-') && !PluginUI.isReady()) return; location.replace('#meeting/' + match[1] + '/recording'); return; }
+    if (!available.includes(match[2])) { if (match[2].startsWith('plugin-') && !PluginUI.isReady()) return; location.replace('#meeting/' + match[1] + '/recording' + Projects.meetingSuffix()); return; }
     const changed = id !== match[1];
     if (changed) {
       close(); id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;
       element('page-title').textContent = 'Loading meeting…'; element('page-description').textContent = '';
+      Projects.resetMeeting();
       element('meeting-meta').textContent = ''; element('meeting-error').textContent = '';
       element('meeting-files').replaceChildren(); element('transcript-result').replaceChildren();
       element('transcription-file').replaceChildren(); element('transcription-language').value = 'ru'; element('transcription-diarize').checked = false;
       element('transcription-feedback').textContent = ''; element('transcription-status').textContent = 'Loading transcription…';
       element('transcription-submit').disabled = true; element('meeting-player').hidden = true;
     }
-    for (const name of ['now','schedule','settings']) element('panel-' + name).hidden = true;
+    for (const name of workspaceTabs) element('panel-' + name).hidden = true;
     element('tab-now').setAttribute('aria-selected','true');
     element('tab-now').tabIndex = 0;
-    for (const name of ['schedule','settings']) { element('tab-' + name).setAttribute('aria-selected','false'); element('tab-' + name).tabIndex = -1; }
+    for (const name of ['projects','schedule','settings']) { element('tab-' + name).setAttribute('aria-selected','false'); element('tab-' + name).tabIndex = -1; }
     element('panel-meeting').hidden = false;
     selectTab(match[2]);
     if (changed) { element('page-title').focus(); void refresh(); }
@@ -182,7 +187,7 @@ window.MeetingView = (() => {
   function init() {
     MeetingSummary.init();
     for (const name of ['recording','transcription','summary']) {
-      element('meeting-tab-' + name).addEventListener('click', () => { if (id) location.hash = 'meeting/' + id + '/' + name; });
+      element('meeting-tab-' + name).addEventListener('click', () => { if (id) location.hash = 'meeting/' + id + '/' + name + Projects.meetingSuffix(); });
 
     }
     document.querySelector('.meeting-tabs').addEventListener('keydown', event => {

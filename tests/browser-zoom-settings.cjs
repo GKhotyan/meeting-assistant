@@ -18,6 +18,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   }
   if(p==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if(p==='/api/sessions')return route.fulfill({json:{sessions:[]}});
+  if (p === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(p==='/api/schedules')return route.fulfill({json:{schedules:[]}});
   if(p.startsWith('/api/'))return route.fulfill({json:{configured:false}});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',p==='/'?'index.html':p.slice(1))),contentType:p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html'});

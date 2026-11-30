@@ -24,7 +24,7 @@ window.PluginUI = (() => {
       button.setAttribute('aria-controls', 'meeting-panel-' + tab.key); button.setAttribute('aria-selected', 'false'); button.tabIndex = -1;
       button.addEventListener('click', () => {
         const match = /^#meeting\/([a-zA-Z0-9-]+)\//.exec(location.hash);
-        if (match) location.hash = 'meeting/' + match[1] + '/' + tab.key;
+        if (match) location.hash = 'meeting/' + match[1] + '/' + tab.key + Projects.meetingSuffix();
       });
       const panel = document.createElement('section');
       panel.id = 'meeting-panel-' + tab.key; panel.dataset.pluginTab = tab.key; panel.hidden = true;

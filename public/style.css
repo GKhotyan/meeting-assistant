@@ -1117,3 +1117,21 @@ footer {
 @media (max-width: 600px) {
   .meeting-tabs button { flex: 1 0 auto; min-width: max-content; }
 }
+
+.page-header > div { min-width: 0; }
+#page-title { overflow-wrap: anywhere; }
+#panel-projects { max-width: 900px; }
+.project-form { align-items: end; margin: 1rem 0; }
+.project-form label { max-width: 100%; margin-bottom: 0; }
+#projects a, .project-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); min-height: 44px; }
+#projects a, .project-row a { font-weight: 600; overflow-wrap: anywhere; }
+.project-row { display: grid; grid-template-columns: 13rem minmax(0,1fr); gap: 1rem; }
+.project-row time { color: var(--muted); font-size: .85rem; }
+.project-row a { display: flex; align-items: center; min-height: 44px; }
+#meeting-project-label { display: flex; align-items: center; gap: .65rem; }
+#meeting-project { max-width: min(22rem, 72%); width: auto; }
+#meeting-project-feedback { font-size: .85rem; }
+@media (max-width: 600px) {
+  .project-row { grid-template-columns: 8rem minmax(0,1fr); gap: .6rem; }
+  .tabs button span { display: none; }
+}

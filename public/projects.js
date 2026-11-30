@@ -1,0 +1,194 @@
+const Projects = (() => {
+  let project = null;
+  let currentPage = 1;
+  let routeGeneration = 0;
+  let historyKey = "";
+  let updatingHistory = false;
+  let meetingKey = null;
+  let savingMeeting = null;
+  const limit = 10;
+  const historyRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*))?$/;
+  const meetingSuffix = () => location.hash.includes("?from=") ? location.hash.slice(location.hash.indexOf("?from=")) : "";
+  const pageHash = (id, page) => "#project/" + id + (page > 1 ? "/page/" + page : "");
+  const link = (name, href) => {
+    const a = document.createElement("a");
+    a.textContent = name;
+    a.href = href;
+    return a;
+  };
+  function options(select, projects, id) {
+    select.replaceChildren(new Option("No project", ""), ...projects.map(p => new Option(p.name, p.id)));
+    select.value = id || "";
+    select.disabled = false;
+    select.dataset.loaded = "true";
+  }
+  async function fillSelect(select, id) {
+    const request = String(Number(select.dataset.request || 0) + 1);
+    select.dataset.request = request;
+    select.disabled = true;
+    delete select.dataset.loaded;
+    try {
+      const { projects } = await api("/api/projects");
+      if (select.dataset.request === request) options(select, projects, id);
+    } catch (error) {
+      if (select.dataset.request !== request) return;
+      select.replaceChildren(new Option("Projects unavailable", ""));
+      notice(error.message, true);
+    }
+  }
+  function assignment(select) {
+    return select.dataset.loaded ? { projectId: select.value || null } : {};
+  }
+  function resetMeeting() {
+    meetingKey = null;
+    $("meeting-project-area").hidden = true;
+    $("meeting-project-feedback").textContent = "";
+  }
+  function meeting(session) {
+    const key = JSON.stringify([session.id, session.projectId, session.projectFromSchedule]);
+    if (key === meetingKey || savingMeeting === session.id) return;
+    meetingKey = key;
+    $("meeting-project-area").hidden = false;
+    $("meeting-project-label").hidden = !!session.projectFromSchedule;
+    $("meeting-project-inherited").hidden = !session.projectFromSchedule;
+    const select = $("meeting-project");
+    select.dataset.meetingId = session.id;
+    if (!session.projectFromSchedule) { void fillSelect(select, session.projectId); return; }
+    $("meeting-edit-schedule").href = "#schedule/" + session.scheduleId;
+    $("meeting-project-value").textContent = session.projectId ? "Loading…" : "No project";
+    if (session.projectId) {
+      api("/api/projects").then(({ projects }) => {
+        if (meetingKey !== key) return;
+        const p = projects.find(item => item.id === session.projectId);
+        if (p) $("meeting-project-value").replaceChildren(link(p.name, pageHash(p.id, 1)));
+      }).catch(error => { if (meetingKey === key) $("meeting-project-value").textContent = error.message; });
+    }
+  }
+  function editor(rename) {
+    $("project-form").hidden = !!project && !rename;
+    $("project-name").value = rename ? project.name : "";
+    $("project-submit").textContent = rename ? "Save name" : "Create project";
+    $("project-cancel").hidden = !rename;
+    if (rename) $("project-name").focus();
+  }
+  function historyRows(sessions) {
+    return sessions.map(s => {
+      const row = document.createElement("div");
+      row.className = "project-row";
+      const date = document.createElement("time");
+      date.dateTime = s.createdAt;
+      date.textContent = new Date(s.createdAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+      row.append(date, link(s.meetingName || "Meeting", "#meeting/" + s.id + "/recording?from=" + location.hash.slice(1)));
+      return row;
+    });
+  }
+  async function routeWorkspace() {
+    const generation = ++routeGeneration;
+    const hash = location.hash;
+    const match = historyRoute.exec(hash);
+    const edit = /^#schedule\/([a-zA-Z0-9-]+)$/.exec(hash);
+    const current = () => generation === routeGeneration && location.hash === hash;
+    try {
+      if (hash !== "#projects" && !match) {
+        switchTab(edit || hash === "#schedule" ? "schedule" : hash === "#settings" ? "settings" : "now");
+        if (edit) {
+          const { schedules } = await api("/api/schedules");
+          if (!current()) return;
+          const rule = schedules.find(s => s.id === edit[1]);
+          if (rule) editSchedule(rule);
+          else { closeScheduleEditor(); notice("Schedule unavailable.", true); }
+        }
+        return;
+      }
+      switchTab("projects");
+      project = null;
+      historyKey = "";
+      $("project-heading").hidden = true;
+      $("projects").replaceChildren();
+      $("project-history").replaceChildren();
+      $("project-status").textContent = "";
+      $("project-pagination").hidden = true;
+      editor(false);
+      if (!match) {
+        const { projects } = await api("/api/projects");
+        if (!current()) return;
+        $("projects").replaceChildren(...projects.map(p => link(p.name, pageHash(p.id, 1))));
+        if (!projects.length) $("project-status").textContent = "No projects yet.";
+        return;
+      }
+      $("project-form").hidden = true;
+      currentPage = Number(match[2] || 1);
+      await loadHistory(match[1], current);
+    } catch (error) {
+      if (current()) notice(error.message, true);
+    }
+  }
+  async function loadHistory(id, current) {
+    const result = await api("/api/projects/" + id + "?page=" + currentPage + "&limit=" + limit);
+    if (!current()) return;
+    project = result.project;
+    const pages = Math.max(1, Math.ceil(result.total / limit));
+    if (currentPage > pages) { location.replace(pageHash(project.id, pages)); return; }
+    $("page-title").textContent = project.name;
+    $("project-heading").hidden = false;
+    const key = JSON.stringify([currentPage, result.sessions, result.total]);
+    if (key === historyKey) return;
+    historyKey = key;
+    $("project-history").replaceChildren(...historyRows(result.sessions));
+    $("project-status").textContent = result.total ? "" : "No meetings in this project yet.";
+    $("project-pagination").hidden = pages <= 1;
+    $("project-previous").disabled = currentPage === 1;
+    $("project-next").disabled = currentPage >= pages;
+    $("project-page").textContent = "Page " + currentPage + " of " + pages;
+  }
+  async function refreshHistory() {
+    const hash = location.hash;
+    if (!project || !historyRoute.test(hash) || updatingHistory) return;
+    const generation = routeGeneration;
+    updatingHistory = true;
+    try {
+      await loadHistory(project.id, () => hash === location.hash && generation === routeGeneration);
+    } catch (error) {
+      if (hash === location.hash) notice(error.message, true);
+    } finally { updatingHistory = false; }
+  }
+  function init() {
+    setInterval(refreshHistory, 5000);
+    $("project-rename").onclick = () => editor(true);
+    $("project-cancel").onclick = () => editor(false);
+    $("project-previous").onclick = () => { location.hash = pageHash(project.id, currentPage - 1); };
+    $("project-next").onclick = () => { location.hash = pageHash(project.id, currentPage + 1); };
+    $("project-form").onsubmit = async event => {
+      event.preventDefault();
+      const submit = $("project-submit");
+      if (submit.disabled) return;
+      const hash = location.hash;
+      submit.disabled = true;
+      try {
+        const renamed = !!project;
+        const p = await api("/api/projects" + (renamed ? "/" + project.id : ""), renamed ? "PUT" : "POST", { name: $("project-name").value });
+        if (hash !== location.hash) return;
+        if (renamed) await routeWorkspace();
+        else location.hash = pageHash(p.id, 1);
+      } catch (error) { if (hash === location.hash) $("project-status").textContent = error.message; }
+      finally { submit.disabled = false; }
+    };
+    $("meeting-project").onchange = async event => {
+      const select = event.target;
+      const id = select.dataset.meetingId;
+      savingMeeting = id;
+      select.disabled = true;
+      try {
+        await api("/api/sessions/" + id + "/project", "PUT", assignment(select));
+        if (id === select.dataset.meetingId) $("meeting-project-feedback").textContent = "Project saved.";
+      } catch (error) {
+        if (id === select.dataset.meetingId) $("meeting-project-feedback").textContent = error.message;
+      } finally {
+        if (savingMeeting === id) savingMeeting = null;
+        meetingKey = null;
+        await MeetingView.refresh();
+      }
+    };
+  }
+  return { init, meeting, resetMeeting, routeWorkspace, fillSelect, assignment, meetingSuffix };
+})();

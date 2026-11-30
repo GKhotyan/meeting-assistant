@@ -21,6 +21,8 @@ export interface Session {
     id: string;
     meetingName: string;
     scheduleId?: string;
+    summaryScheduleId?: string;
+    projectId?: string | null;
     summaryPrompt?: string;
     summaryPromptSource?: "default" | "custom";
     botName: string;
@@ -35,6 +37,7 @@ export interface Session {
     nextRetryAt?: string;
 }
 export interface StartInput {
+    projectId?: string | null;
     meetingUrl: string;
     meetingName?: string;
     summaryPrompt?: string;

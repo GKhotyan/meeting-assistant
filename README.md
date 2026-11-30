@@ -68,6 +68,14 @@ data/recordings/<meeting-name>_<session-id>/
 
 Depending on the selected mode, it also contains video or screenshots with `.jpg.json` sidecars. Sidecars include `capturedAtMs`, `captureCompletedAtMs`, `audioStartedAtMs`, and `audioOffsetMs`. Timing uses recording clocks and a capture window; it is not sample-accurate synchronization. Files marked `.partial` are unfinished output.
 
+## Projects
+
+Open **Projects** in the sidebar to create your first project. A new installation starts with an empty project list. Open a project to browse its recordings from newest to oldest. **Rename** keeps the same project link and recording history.
+
+To include a recurring meeting, open **Schedule**, edit the meeting, choose its **Project**, and save. Its past and future recordings are grouped by the saved schedule ID. Moving the schedule moves its whole history. Selecting **No project** clears the assignment. Deleting the schedule keeps its recordings in their last project and lets you edit them individually.
+
+For a one-off meeting, choose a project in **Record a meeting**, or open the recording later and change **Project**. Older recordings without a saved schedule link can also be assigned individually. All recordings remain accessible from **Meetings**.
+
 ## Recurring meetings
 
 Choose when the bot joins each recurring meeting, with separate weekdays, times, time zones, and recording modes. The screenshot below uses fictional demonstration meetings.

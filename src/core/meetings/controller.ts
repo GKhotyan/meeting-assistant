@@ -1,3 +1,5 @@
+import { Projects } from '../projects/projects';
+import { writeJsonAtomic } from '../write-json';
 import { DomainEvents } from '../events/bus';
 import type { PluginEventType } from '../../plugin-sdk/events';
 export interface MeetingAccountStore {
@@ -12,7 +14,7 @@ export interface MeetingAccountStore {
     markExpired(): void;
 }
 const guest: MeetingAccountStore = { connectionSession: () => undefined, session: () => undefined, recoveryAccount: () => undefined, saveRecovered: () => false, markExpired: () => { } };
-import { constants, openSync, closeSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync, } from "node:fs";
+import { constants, openSync, closeSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -106,7 +108,7 @@ export class Controller {
         stopping?: Promise<void>;
     };
     private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
-    constructor(readonly root: string, private spawnWorker: (dir: string) => Worker, private accounts: () => MeetingAccountStore = () => guest, readonly events = new DomainEvents()) {
+    constructor(readonly root: string, private spawnWorker: (dir: string) => Worker, private accounts: () => MeetingAccountStore = () => guest, readonly events = new DomainEvents(), readonly projects = new Projects(root)) {
         mkdirSync(join(root, "recordings"), { recursive: true });
         this.recordingsRoot = realpathSync(join(root, "recordings"));
         if (existsSync(join(root, "settings.json")))
@@ -147,7 +149,7 @@ export class Controller {
                     s.status = "interrupted";
                     s.error = "The worker exited before recording finished";
                     problem = "cannot persist session.json recovery";
-                    this.atomic(join(this.checkedDirectory(directory), "session.json"), s);
+                    writeJsonAtomic(join(this.checkedDirectory(directory), "session.json"), s);
                 }
                 this.recordingDirectories.set(s.id, directory);
                 this.sessions.set(s.id, s);
@@ -165,15 +167,8 @@ export class Controller {
         } catch { /* Missing or inaccessible directory. */ }
         throw new AppError(404, "Session not found");
     }
-    private atomic(path: string, value: unknown) {
-        const temporary = path + "." + randomUUID() + ".tmp";
-        writeFileSync(temporary, JSON.stringify(value, null, 2), {
-            flag: "wx", mode: 0o600,
-        });
-        renameSync(temporary, path);
-    }
     private save(s: Session) {
-        this.atomic(join(this.getSessionDirectory(s.id), "session.json"), s);
+        writeJsonAtomic(join(this.getSessionDirectory(s.id), "session.json"), s);
     }
     getSessionDirectory(id: string) {
         if (!/^[a-zA-Z0-9-]+$/.test(id))
@@ -192,7 +187,7 @@ export class Controller {
             botName: value?.botName,
         }).botName;
         this.config = { botName, recordingMode: recordingMode(value.recordingMode ?? this.config.recordingMode) };
-        this.atomic(join(this.root, "settings.json"), this.config);
+        writeJsonAtomic(join(this.root, "settings.json"), this.config);
         return this.settings();
     }
     list() {
@@ -200,7 +195,24 @@ export class Controller {
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
             .map((s) => structuredClone(s));
     }
+    projectHistory(projectId: string, rules: ReadonlyMap<string, {projectId?: string | null}>) {
+        const result = [];
+        for (const session of this.sessions.values()) {
+            const rule = session.scheduleId ? rules.get(session.scheduleId) : undefined;
+            if (this.projects.resolve(session, rule).projectId === projectId) {
+                const { id, meetingName, createdAt } = session;
+                result.push({ id, meetingName, createdAt });
+            }
+        }
+        return result.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
+    }
     getSession(id: string) {
+        const session = this.getRecordedSession(id);
+        if (session?.summaryScheduleId && !session.scheduleId)
+            session.scheduleId = session.summaryScheduleId;
+        return session;
+    }
+    getRecordedSession(id: string) {
         const s = this.sessions.get(id);
         return s ? structuredClone(s) : undefined;
     }
@@ -214,15 +226,24 @@ export class Controller {
         this.sessions.delete(id);
         this.recordingDirectories.delete(id);
     }
-    associateSchedule(id: string, scheduleId: string) {
+    setProject(id: string, projectId: unknown) {
         const session = this.sessions.get(id);
-        if (!session || session.scheduleId)
+        if (!session) throw new AppError(404, "Session not found");
+        const next = { ...session, projectId: this.projects.assignment(projectId) };
+        this.save(next);
+        session.projectId = next.projectId;
+        return structuredClone(session);
+    }
+    associateSchedule(id: string, scheduleId: string, purpose: "meeting" | "legacy-summary" = "meeting") {
+        const session = this.sessions.get(id);
+        if (!session || session.scheduleId || (purpose === "legacy-summary" && session.summaryScheduleId))
             return;
         if (!/^[a-zA-Z0-9-]+$/.test(scheduleId))
             throw new AppError(400, "Invalid schedule identity.");
-        const linked = { ...session, scheduleId };
-        this.save(linked);
-        session.scheduleId = scheduleId;
+        // Older schedules retain a last-run reference for summary prompts only.
+        const field = purpose === "legacy-summary" ? "summaryScheduleId" : "scheduleId";
+        this.save({ ...session, [field]: scheduleId });
+        session[field] = scheduleId;
     }
     async startSession(raw: StartInput, scheduleId?: string) {
         const input = validateInput({ ...raw, recordingMode: raw?.recordingMode ?? this.config.recordingMode });
@@ -233,6 +254,7 @@ export class Controller {
         const s: Session = {
             id: randomUUID(),
             meetingName: input.meetingName!,
+            ...(raw.projectId !== undefined ? { projectId: this.projects.assignment(raw.projectId) } : {}),
             ...(scheduleId ? { scheduleId } : {}),
             summaryPrompt: input.summaryPrompt || DEFAULT_SUMMARY_PROMPT,
             summaryPromptSource: input.summaryPrompt ? "custom" : "default",

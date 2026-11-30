@@ -18,6 +18,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   if(path==='/api/settings/zoom')return route.fulfill({json:{status:'disconnected',connected:false}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:true}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
+  if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(path==='/api/schedules')return route.fulfill({json:{schedules:[schedule]}});
   if(path==='/api/schedules/daily-rule'){
    const input=req.postDataJSON();saves++;

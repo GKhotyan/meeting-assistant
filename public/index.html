@@ -9,6 +9,7 @@
 <script defer src="/meeting-summary.js"></script>
 <script defer src="/meeting.js"></script>
 <script defer src="/schedule-summary.js"></script>
+<script defer src="/projects.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/ai-settings.js"></script>
 <script defer src="/zoom-settings.js"></script>
@@ -20,6 +21,7 @@
   <span class="nav-caption">WORKSPACE</span>
   <nav class="tabs" role="tablist" aria-label="Workspace">
     <button id="tab-now" role="tab" aria-selected="true" aria-controls="panel-now"><span aria-hidden="true">▤</span>Meetings</button>
+    <button id="tab-projects" role="tab" aria-selected="false" aria-controls="panel-projects" tabindex="-1"><span aria-hidden="true">▱</span>Projects</button>
     <button id="tab-schedule" role="tab" aria-selected="false" aria-controls="panel-schedule" tabindex="-1"><span aria-hidden="true">▦</span>Schedule</button>
     <button id="tab-settings" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1"><span aria-hidden="true">⚙</span>Settings</button>
   </nav>
@@ -35,9 +37,22 @@
     <div class="overview"><div><span class="overview-icon" aria-hidden="true">▤</span><div><span class="metric" id="meeting-count">0</span><span class="metric-label">Recorded meetings</span></div></div><div><span class="overview-icon" aria-hidden="true">◷</span><div><span class="metric" id="schedule-count">0</span><span class="metric-label">Active schedules</span></div></div><div class="storage-note"><span class="local-dot"></span><div><strong>Stored on your server</strong><span class="metric-label">Audio, video & screenshots</span></div></div></div>
     <section class="library"><div class="section-title"><div><h2>All meetings <span id="result-count" class="count-pill">0</span></h2><p class="muted">Your conversations and recording files, in one place.</p></div><label class="search-label"><span class="sr-only">Search meetings</span><input id="meeting-search" type="search" placeholder="Search meetings…" /></label></div><div class="list-heading"><span>MEETING / FILES</span><span>STATUS</span></div><div id="sessions"></div><nav id="meetings-pagination" class="meetings-pagination" aria-label="Meeting list pages" hidden><button id="meetings-previous" type="button" disabled>Previous</button><span id="meetings-page" class="muted" role="status" aria-live="polite"></span><button id="meetings-next" type="button" disabled>Next</button></nav></section>
   </div>
+  <section id="panel-projects" role="tabpanel" aria-labelledby="tab-projects" hidden>
+    <div id="project-heading" class="section-title" hidden><a href="#projects" class="back-link">← All projects</a><button id="project-rename" type="button" class="secondary">Rename</button></div>
+    <form id="project-form" class="actions project-form"><label>Project name<input id="project-name" required maxlength="100" /></label><button id="project-submit">Create project</button><button id="project-cancel" type="button" class="secondary" hidden>Cancel</button></form>
+    <p role="status" id="project-status"></p>
+    <div id="projects"></div>
+    <div id="project-history"></div>
+    <nav id="project-pagination" class="meetings-pagination" aria-label="Project history pages" hidden><button id="project-previous">Previous</button><span id="project-page" role="status" class="muted"></span><button id="project-next">Next</button></nav>
+  </section>
   <section id="panel-meeting" hidden aria-label="Meeting details">
-    <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span>Back to meetings</a>
+    <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
     <p id="meeting-meta" class="muted"></p>
+    <div id="meeting-project-area" hidden>
+      <label id="meeting-project-label">Project<select id="meeting-project"></select></label>
+      <p id="meeting-project-inherited" hidden>Project: <span id="meeting-project-value"></span> · Set by schedule · <a id="meeting-edit-schedule">Edit schedule</a></p>
+      <span id="meeting-project-feedback" role="status"></span>
+    </div>
     <p id="meeting-error" class="error" role="status"></p>
     <nav class="meeting-tabs" role="tablist" aria-label="Meeting information">
       <button id="meeting-tab-recording" role="tab" aria-selected="true" aria-controls="meeting-panel-recording">Recording</button>
@@ -87,6 +102,7 @@
           <form id="schedule-form" class="schedule-editor" hidden>
             <h3 id="schedule-editor-title">Add recurring meeting</h3>
             <label>Meeting name<input id="schedule-name" maxlength="100" required placeholder="Daily standup" /></label>
+            <label>Project<select id="schedule-project"><option value="">No project</option></select></label>
             <label>Bot name<input id="schedule-bot" required maxlength="100" value="Engineering Assistant" /></label>
             <label>Zoom meeting link<input id="schedule-url" type="url" required autocomplete="off" placeholder="https://zoom.us/j/…" /></label>
             <fieldset class="weekdays">
@@ -229,6 +245,7 @@
         <p id="record-notice" role="status" aria-live="polite" hidden></p>
         <form id="join">
           <label>Meeting name<input id="meetingName" name="meetingName" maxlength="100" required value="Meeting" /></label>
+          <label>Project<select id="record-project"><option value="">No project</option></select></label>
           <label
             >Bot name<input
               id="botName"

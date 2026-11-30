@@ -1,3 +1,4 @@
+import { Projects } from '../core/projects/projects';
 import { composeServices, meetingAccounts } from "./composition";
 import { fork } from "node:child_process";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ mkdirSync(root, { recursive: true });
 const host = process.env.HOST || "127.0.0.1";
 if (process.env.ACCESS_MODE === "server" && !process.env.APP_PASSWORD)
   throw Error("Server mode requires APP_PASSWORD");
+const projects = new Projects(root);
 const controller = new Controller(root, (dir) => {
   const log = openSync(join(dir, "worker.log"), "a", 0o600);
   try {
@@ -21,7 +23,7 @@ const controller = new Controller(root, (dir) => {
   } finally {
     closeSync(log);
   }
-}, () => meetingAccounts(root));
+}, () => meetingAccounts(root), undefined, projects);
 const scheduler = new Scheduler(root, controller);
 const zoom = new ZoomConnection(root);
 const services=composeServices(controller,{zoom,schedules:()=>scheduler.list()});
