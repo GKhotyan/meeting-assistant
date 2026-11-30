@@ -7,6 +7,8 @@ export interface TranscriptSegment {
 export interface STTResult {
     provider: string;
     model: string;
+    /** Set when the model identity comes from deployment configuration or from the engine response. */
+    modelSource?: 'configuration' | 'response';
     text: string;
     language: string;
     segments: TranscriptSegment[];
@@ -23,6 +25,9 @@ export interface STTInput {
 export interface STTProvider {
     readonly id: string;
     readonly name: string;
+    readonly model?: string;
+    readonly mayIncurCharges?: boolean;
+    readonly configurationHint?: string;
     readonly capabilities: readonly string[];
     readonly languages?: readonly string[];
     availability(): {

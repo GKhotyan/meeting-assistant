@@ -21,6 +21,7 @@ docker compose up --build -d
 - Повторяющиеся встречи с часовыми поясами, сохранённым расписанием и правилами DST.
 - Необязательный Zoom-аккаунт и повторные попытки подключения в рамках существующих ограничений.
 - Ручная batch-транскрипция через Deepgram Nova-3: текст, язык, временные сегменты, необязательные анонимные номера спикеров.
+- Локальная batch-транскрипция завершённых записей на русском языке через whisper.cpp. [Инструкция установки и настройки для macOS](docs/whisper.md).
 - Ручное summary через OpenAI или z.ai: инструкции встречи/расписания, обработка длинных транскриптов, сохранённый результат и Markdown.
 - Каталог **Settings → Plugins** и встроенный **Transcript Statistics**, отключённый по умолчанию.
 
@@ -59,6 +60,6 @@ docker compose build
 
 Документация: [архитектура](docs/architecture.md), [провайдеры](docs/provider-development.md), [плагины](docs/plugin-development.md), [участие в разработке](CONTRIBUTING.md), [план рефакторинга](docs/refactoring-plan.md).
 
-Jira, Confluence, GitLab, RAG/Knowledge Base, OCR, Meeting Memory, Slack/Mattermost, Whisper, Ollama и live transcription — возможные будущие расширения, не реализованные функции. Marketplace, динамическая загрузка плагинов и гарантированная доставка событий отсутствуют.
+Jira, Confluence, GitLab, RAG/Knowledge Base, OCR, Meeting Memory, Slack/Mattermost, Ollama и live transcription — возможные будущие расширения, не реализованные функции. Marketplace, динамическая загрузка плагинов и гарантированная доставка событий отсутствуют.
 
 Лицензия: [Apache-2.0](LICENSE). Происхождение и модификации vendor-кода: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

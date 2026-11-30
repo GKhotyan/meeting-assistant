@@ -126,3 +126,11 @@ test('native fetch streams the audio body over HTTP with correct length',async()
     assert.equal(received,'audio');
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
+
+test('unknown and unsupported provider options cannot reach the default paid transport', () => {
+  const f = fixture(async () => { throw Error('Unexpected request'); });
+  for (const options of [{provider:'unregistered'}, {provider:null}, {provider:2}, {provider:'deepgram',model:'arbitrary'}, {endpoint:'http://example.invalid'}]) {
+    assert.throws(() => f.service.start('test-id',options), (error: any) => error.status === 400);
+    assert.equal(f.service.get('test-id').status, 'idle');
+  }
+});

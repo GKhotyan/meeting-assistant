@@ -13,6 +13,7 @@ export interface Transcript {
     diarize: boolean;
     provider?: string;
     model: string;
+    modelSource?: 'configuration' | 'response';
     createdAt: string;
     text: string;
     segments: {
@@ -23,6 +24,8 @@ export interface Transcript {
     }[];
 }
 interface Options {
+    provider?: string;
+    model?: string;
     audioFileId: string;
     language: string;
     diarize: boolean;
@@ -30,6 +33,7 @@ interface Options {
 export interface TranscriptionState {
     status: 'idle' | 'processing' | 'completed' | 'failed' | 'interrupted';
     options?: Options;
+    mayIncurCharges?: boolean;
     startedAt?: string;
     error?: string;
     transcript?: Transcript;
@@ -72,7 +76,9 @@ export class Transcriptions {
         }
         if (state.status === 'processing') {
             state.status = 'interrupted';
-            state.error = 'The server restarted during transcription. The provider may have processed and charged for this audio. Check before submitting again; no automatic retry was made.';
+            state.error = state.mayIncurCharges === false
+                ? 'The server restarted during transcription. Start a new transcription to try again.'
+                : 'The server restarted during transcription. The provider may have processed and charged for this audio. Check before submitting again; no automatic retry was made.';
             this.save(id, state);
         }
         return state;
@@ -95,23 +101,26 @@ export class Transcriptions {
             throw new AppError(409, 'Wait for the meeting recording to complete before transcribing it.');
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
             throw new AppError(400, 'Invalid transcription options.');
-        const provider = this.providers.get(this.defaultProvider);
         const input = raw as Partial<Options>;
+        if (Object.keys(raw).some(key => !['provider', 'audioFileId', 'language', 'diarize'].includes(key)) ||
+            (input.provider !== undefined && typeof input.provider !== 'string'))
+            throw new AppError(400, 'Invalid transcription options.');
+        const provider = this.providers.get(input.provider ?? this.defaultProvider);
         const audioFiles = session.files.filter(file => file.kind === 'audio' && file.status === 'ready');
-        const options = { audioFileId: input.audioFileId ?? (audioFiles.length === 1 ? audioFiles[0].id : ''), language: input.language ?? 'ru', diarize: input.diarize ?? false };
-        if (typeof options.language !== 'string' || (!/^[a-zA-Z][a-zA-Z0-9-]{0,31}$/.test(options.language) || (provider.languages && !provider.languages.includes(options.language))) || typeof options.diarize !== 'boolean' || typeof options.audioFileId !== 'string')
+        const options = { provider: provider.id, model: provider.model, audioFileId: input.audioFileId ?? (audioFiles.length === 1 ? audioFiles[0].id : ''), language: input.language ?? 'ru', diarize: input.diarize ?? false };
+        if (typeof options.language !== 'string' || (!/^[a-zA-Z][a-zA-Z0-9-]{0,31}$/.test(options.language) || (provider.languages && !provider.languages.includes(options.language))) || typeof options.diarize !== 'boolean' || (options.diarize && !provider.capabilities.includes('diarization')) || typeof options.audioFileId !== 'string')
             throw new AppError(400, 'Choose a supported language, audio file and diarization setting.');
         if (!audioFiles.some(file => file.id === options.audioFileId))
             throw new AppError(400, 'Choose a finalized audio file.');
         if (!provider.availability().configured)
-            throw new AppError(400, 'Save a transcription provider API key in Settings first.');
+            throw new AppError(400, provider.configurationHint ?? 'Configure the selected transcription provider in the installation settings first.');
         const previous = this.get(id);
         const audio = openReadyFile(this.controller, id, options.audioFileId);
         if (audio.size <= 0 || audio.size > 2000000000) {
             closeSync(audio.fd);
             throw new AppError(400, 'Audio must be nonempty and at most 2 GB.');
         }
-        const state: TranscriptionState = { status: 'processing', options, startedAt: new Date().toISOString(), ...(previous.transcript ? { transcript: previous.transcript } : {}) };
+        const state: TranscriptionState = { status: 'processing', options, mayIncurCharges: provider.mayIncurCharges ?? false, startedAt: new Date().toISOString(), ...(previous.transcript ? { transcript: previous.transcript } : {}) };
         try {
             this.save(id, state);
         }
@@ -127,8 +136,8 @@ export class Transcriptions {
         const stream = createReadStream('', { fd: audio.fd, autoClose: true });
         stream.on('error', () => { });
         try {
-            const result = await provider.transcribe({ audio: stream, size: audio.size, ...options });
-            const transcript: Transcript = { ...options, audioFile: audio.file.name, ...result };
+            const result = await provider.transcribe({ audio: stream, size: audio.size, language: options.language, diarize: options.diarize });
+            const transcript: Transcript = { ...options, audioFile: audio.file.name, ...result, modelSource: (result as typeof result & {modelSource?: 'configuration' | 'response'}).modelSource };
             // Preserve the previous result if writing the replacement fails.
             const completed: TranscriptionState = { ...state, status: 'completed', transcript };
             this.save(id, completed);
@@ -139,7 +148,7 @@ export class Transcriptions {
             catch { }
         }
         catch (error) {
-            const failed: TranscriptionState = { ...state, status: 'failed', error: error instanceof AppError ? error.message : 'Transcription failed or returned an invalid result. Check connectivity and the audio file. A failed request may still have been charged by the provider.' };
+            const failed: TranscriptionState = { ...state, status: 'failed', error: error instanceof AppError ? error.message : 'Transcription failed. Check the provider connection and the audio file.' };
             try {
                 this.save(id, failed);
             }

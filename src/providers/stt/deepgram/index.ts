@@ -3,6 +3,9 @@ import { ProviderError } from '../../errors';
 export class DeepgramProvider implements STTProvider {
     readonly id = 'deepgram';
     readonly name = 'Deepgram';
+    readonly model = 'nova-3';
+    readonly mayIncurCharges = true;
+    readonly configurationHint = 'Save a Deepgram API key in Settings first.';
     readonly capabilities = ['batch', 'diarization', 'timestamps'] as const;
     readonly languages = ['ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'uk', 'multi'] as const;
     constructor(private settings: {
@@ -15,7 +18,7 @@ export class DeepgramProvider implements STTProvider {
             throw new ProviderError(this.id, 'configuration', 'Save a Deepgram API key in Settings first.', 400);
         const stream = input.audio;
         try {
-            const query = new URLSearchParams({ model: 'nova-3', language: input.language, smart_format: 'true', utterances: 'true' });
+            const query = new URLSearchParams({ model: this.model, language: input.language, smart_format: 'true', utterances: 'true' });
             if (input.diarize)
                 query.set('diarize_model', 'latest');
             const response = await this.transport('https://api.deepgram.com/v1/listen?' + query, {
@@ -61,7 +64,7 @@ export class DeepgramProvider implements STTProvider {
                 return { start: item.start, end: item.end, text: item.transcript,
                     ...(input.diarize && Number.isInteger(item.speaker) && item.speaker >= 0 ? { speaker: item.speaker } : {}) };
             });
-            return { provider: this.id, model: 'nova-3', language: input.language, createdAt: new Date().toISOString(), text, segments };
+            return { provider: this.id, model: this.model, language: input.language, createdAt: new Date().toISOString(), text, segments };
         }
         catch (error) {
             if (error instanceof ProviderError)

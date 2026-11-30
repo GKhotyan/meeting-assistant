@@ -10,7 +10,7 @@ Return provider/model strings, full text, language, creation timestamp and finit
 
 Deepgram is the real example: `src/providers/stt/deepgram/index.ts` owns Nova-3, language parameters, utterances, diarization, authentication, redirect rejection, the 11-minute timeout and 64 MiB response ceiling. `check.ts` verifies authentication separately without uploading audio. Batch upload streaming does not implement streaming speech recognition. Add a distinct live-STT contract when a real engine requires it.
 
-Register the instance in `src/server/composition.ts` using `STTRegistry` and inject its ID into `Transcriptions`. Unknown/duplicate IDs fail explicitly. Adding another provider should require its adapter, registration, configuration mapping and appropriate selection UI, not a rewrite of job orchestration. The current UI selects Deepgram options; no Whisper engine is supplied.
+Register providers in `src/server/composition.ts` using `STTRegistry`; the meeting UI obtains provider capabilities and languages from the provider catalog and sends the selected ID with each transcription job. Deepgram and local Whisper are available for batch transcription. Whisper uses `WHISPER_SERVER_URL` to reach a separately running whisper.cpp server; see [the macOS setup guide](whisper.md). Its supported setup recognizes Russian without diarization. Unknown provider IDs fail explicitly, and unavailable Whisper never triggers an automatic Deepgram request.
 
 ## LLM
 

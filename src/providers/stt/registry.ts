@@ -9,5 +9,5 @@ export class STTRegistry {
     } }
     get(id: string) { const p = this.providers.get(id); if (!p)
         throw new ProviderError(id, 'configuration', 'Unknown STT provider.', 400); return p; }
-    list() { return [...this.providers.values()].map(p => ({ id: p.id, name: p.name, capabilities: [...p.capabilities], ...(p.languages ? {languages:[...p.languages]} : {}), ...p.availability() })); }
+    list() { return [...this.providers.values()].map(p => ({ id: p.id, name: p.name, model: p.model, capabilities: [...p.capabilities], ...(p.languages ? {languages:[...p.languages]} : {}), ...p.availability() })); }
 }

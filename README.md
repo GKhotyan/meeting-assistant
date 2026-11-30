@@ -2,7 +2,7 @@
 
 **An extensible, self-hosted AI meeting platform. Simple by default, powerful through plugins.**
 
-Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and turns completed recordings into readable transcripts through Deepgram Nova-3. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface; deploy locally with Docker or on your own Linux server.
+Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and turns completed recordings into readable transcripts through Deepgram Nova-3 or local Whisper. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface; deploy locally with Docker or on your own Linux server.
 
 Recordings, transcripts, and summaries are stored on your host. External processing is optional: audio is sent to Deepgram only when you start transcription, and transcript text is sent to OpenAI or z.ai only when you start summary generation. Recording itself requires no transcription API key.
 
@@ -19,6 +19,7 @@ Recordings, transcripts, and summaries are stored on your host. External process
 - **Recurring meetings** — choose weekdays, local time, time zone, bot name, and recording mode; the bot joins automatically while the service is running.
 - **Optional Zoom account** — sign in from Settings, complete additional verification in the server browser, and reuse an encrypted session across container restarts. Meeting names remain configurable when Zoom permits renaming.
 - **Deepgram transcription** — Nova-3 speech recognition with language selection, formatted text, timestamps, and optional speaker diarization. Click a timestamp to play the corresponding audio.
+- **Local Whisper transcription** — batch transcription of completed recordings in Russian with timed segments. [Install and configure whisper.cpp on macOS](docs/whisper.md).
 - **Persistent transcripts** — results and processing status are saved alongside each recording and remain available after a restart.
 - **Meeting summaries** — manually generate summaries through OpenAI or z.ai, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
 - **Built-in plugins** — enable Transcript Statistics in Settings to add word, segment and anonymous-speaker metrics to the meeting page. Disabled by default; no external requests or restart required.
@@ -235,7 +236,7 @@ Open http://localhost:8088 on your computer. Recordings reside on the server; do
 - The bot joins with its camera and microphone disabled. Guest-access restrictions, SSO, and CAPTCHA may prevent joining.
 - The bot leaves automatically after two uninterrupted minutes alone in a meeting when the participant count is available.
 - Transcription and summary generation are manual; external calendar integration is not available.
-- Jira, Confluence, GitLab, Knowledge Base/RAG, OCR, Meeting Memory, Slack/Mattermost, Whisper, Ollama and live transcription are future extension ideas, not implemented features. There is no plugin marketplace or runtime code download.
+- Jira, Confluence, GitLab, Knowledge Base/RAG, OCR, Meeting Memory, Slack/Mattermost, Ollama and live transcription are future extension ideas, not implemented features. There is no plugin marketplace or runtime code download.
 - No storage quota or automatic retention policy. Recovery chunks consume extra disk space.
 - Interrupted sessions are marked as interrupted after restart; existing files remain available on disk.
 - A real Zoom recording was validated on Apple Silicon on 2026-10-26. Linux VPS / amd64 validation remains pending. See [validation notes](docs/validation.md) for evidence and limitations.
