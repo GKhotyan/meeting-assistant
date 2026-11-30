@@ -6,7 +6,7 @@
  * Route structured logging through Meeting Assistant credential redaction.
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
-import {redact} from "../../../src/session/security";
+import {redact} from "../../../src/infrastructure/security/redact";
 /**
  * _host.ts — the ENTIRE contract between the isolated joining layer and the
  * outside world. Every file in this package imports host symbols from HERE and

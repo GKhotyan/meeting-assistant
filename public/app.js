@@ -26,8 +26,9 @@ const labels = {
   failed: "Failed",
   interrupted: "Interrupted",
 };
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, signal) {
   const response = await fetch(path, {
+    signal,
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -647,4 +648,5 @@ $("close-record").addEventListener("click", () => $("record-dialog").close());
 $("record-dialog").addEventListener("close", () => $("record-meeting").focus());
 setInterval(updateTimer, 1000);
 
+void window.PluginUI.init();
 window.MeetingView.init();

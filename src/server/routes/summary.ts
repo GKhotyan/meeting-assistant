@@ -1,0 +1,28 @@
+import { AppError } from '../../core/meetings/types';
+import type { RouteContext } from './context';
+export async function summaryRoutes(context: RouteContext): Promise<boolean> {
+    const { path, req, res, body, json, summaries } = context;
+    const summary = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/summary(\/download)?$/);
+    if (summary) {
+        if (summary[2]) {
+            if (req.method !== "GET")
+                throw new AppError(405, "Method not allowed");
+            const result = summaries.get(summary[1]).result;
+            if (!result)
+                throw new AppError(404, "No saved summary yet.");
+            res.writeHead(200, {
+                "Content-Type": "text/markdown; charset=utf-8",
+                "Content-Disposition": `attachment; filename="${summary[1]}-summary.md"`,
+            });
+            res.end(result.text);
+        }
+        else if (req.method === "GET")
+            json(200, summaries.get(summary[1]));
+        else if (req.method === "POST")
+            json(202, summaries.start(summary[1], await body()));
+        else
+            throw new AppError(405, "Method not allowed");
+        return true;
+    }
+    return false;
+}

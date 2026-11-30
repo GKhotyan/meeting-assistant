@@ -12,6 +12,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   let checks = [];
   await page.route('http://workspace.test/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/settings/zoom') return route.fulfill({json:{status:'not_connected',email:'',browserAvailable:false}});
+    if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
     if (path.startsWith('/api/settings/deepgram')) {
       if (delayed) { const pending = delayed; delayed = null; await pending; }

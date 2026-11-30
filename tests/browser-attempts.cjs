@@ -2,9 +2,9 @@
 const assert = require("node:assert/strict");
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require("node:fs");
 const { EventEmitter } = require("node:events");
-const { chromium } = require("/app/node_modules/playwright");
-const { Controller } = require("../dist/src/session/controller");
-const { Scheduler } = require("../dist/src/session/schedules");
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const { Controller } = require("../dist/src/core/meetings/controller");
+const { Scheduler } = require("../dist/src/core/scheduling/schedules");
 const { createApp } = require("../dist/src/server/app");
 (async () => {
   const root = mkdtempSync("/tmp/ea-attempts-");
@@ -16,11 +16,11 @@ const { createApp } = require("../dist/src/server/app");
     w.send = m => { if (m.type === "stop") setImmediate(() => { w.emit("message", { type: "done", files: [] }); w.emit("exit", 0); }); };
     w.kill = () => w.emit("exit", 0); workers.push(w); return w;
   });
-  const server = createApp(controller, { publicDir: "/work/public", scheduler: new Scheduler(root, controller) });
+  const server = createApp(controller, { publicDir: require("node:path").join(__dirname, "../public"), scheduler: new Scheduler(root, controller) });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const browser = await chromium.launch({ channel:process.env.PLAYWRIGHT_CHANNEL, headless: true, args: ["--no-sandbox"] });
   const page = await browser.newPage({ viewport: { width: 1100, height: 1000 } });
-  if (process.env.ATTEMPTS_OLD_UI) await page.route("**/app.js", route => route.fulfill({ body: readFileSync("/output/app-before.js"), contentType: "text/javascript" }));
+  if (process.env.ATTEMPTS_OLD_UI) await page.route("**/app.js", route => route.fulfill({ body: readFileSync("/tmp/app-before.js"), contentType: "text/javascript" }));
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   try {
@@ -54,7 +54,7 @@ const { createApp } = require("../dist/src/server/app");
     assert.equal(await card.locator(".retry-countdown").count(), 0);
     const ink = await details.locator("summary").evaluate(el => getComputedStyle(el).color);
     assert.match(ink, /^rgb\(/);
-    await page.screenshot({ path: "/output/attempts-desktop.png", fullPage: true });
+    await page.screenshot({ path: "/tmp/attempts-desktop.png", fullPage: true });
     workers[0].emit("message", { type: "done", files: [] }); workers[0].emit("exit", 0);
     await page.evaluate(() => refresh());
     assert.equal(await details.evaluate(el => el.open), true);
@@ -68,7 +68,7 @@ const { createApp } = require("../dist/src/server/app");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => refresh());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await page.screenshot({ path: "/output/attempts-mobile.png", fullPage: true });
+    await page.screenshot({ path: "/tmp/attempts-mobile.png", fullPage: true });
     assert.deepEqual(errors, []);
     console.log("PASS attempts: retry countdown, failure history, recovery, focus/open persistence, redaction, stop, old sessions, mobile");
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

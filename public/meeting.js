@@ -30,13 +30,15 @@ window.MeetingView = (() => {
   }
   function close() {
     cancelSeek();
+    window.PluginUI?.unmount();
     if (id) { element('meeting-audio').pause(); element('meeting-audio').removeAttribute('src'); element('meeting-audio').load(); }
     MeetingSummary.close();
     id = null; generation++; requestNumber++; pendingRefresh = null;
   }
   function selectTab(next) {
     tab = next;
-    for (const name of ['recording','transcription','summary']) {
+    void PluginUI.show(id,next);
+    for (const name of ['recording','transcription','summary', ...PluginUI.tabs().map(t => t.key)]) {
       const selected = name === tab;
       element('meeting-tab-' + name).setAttribute('aria-selected', String(selected));
       element('meeting-tab-' + name).tabIndex = selected ? 0 : -1;
@@ -155,8 +157,10 @@ window.MeetingView = (() => {
     }
   }
   function route() {
-    const match = /^#meeting\/([a-zA-Z0-9-]+)\/(recording|transcription|summary)$/.exec(location.hash);
+    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)$/.exec(location.hash);
     if (!match) { switchTab(location.hash === '#settings' ? 'settings' : 'now'); return; }
+    const available = ['recording','transcription','summary',...PluginUI.tabs().map(t => t.key)];
+    if (!available.includes(match[2])) { if (match[2].startsWith('plugin-') && !PluginUI.isReady()) return; location.replace('#meeting/' + match[1] + '/recording'); return; }
     const changed = id !== match[1];
     if (changed) {
       close(); id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;
@@ -179,12 +183,16 @@ window.MeetingView = (() => {
     MeetingSummary.init();
     for (const name of ['recording','transcription','summary']) {
       element('meeting-tab-' + name).addEventListener('click', () => { if (id) location.hash = 'meeting/' + id + '/' + name; });
-      element('meeting-tab-' + name).addEventListener('keydown', event => {
-        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-        event.preventDefault(); const target = event.key === 'Home' ? 'recording' : event.key === 'End' ? 'summary' : ['recording','transcription','summary'][(['recording','transcription','summary'].indexOf(name) + (event.key === 'ArrowLeft' ? 2 : 1)) % 3];
-        location.hash = 'meeting/' + id + '/' + target; element('meeting-tab-' + target).focus();
-      });
+
     }
+    document.querySelector('.meeting-tabs').addEventListener('keydown', event => {
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      const buttons = [...document.querySelectorAll('.meeting-tabs [role=tab]')];
+      const index = buttons.indexOf(event.target); if (index < 0) return;
+      event.preventDefault();
+      const target = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : buttons[(index + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length];
+      target.click(); target.focus();
+    });
     element('transcription-file').addEventListener('change',()=>player(element('transcription-file').value));
     element('transcription-form').addEventListener('submit',async event=>{
       event.preventDefault(); if (!id || submitting || element('transcription-submit').disabled) return;
@@ -201,6 +209,7 @@ window.MeetingView = (() => {
         if (current === generation && meetingId === id) { submitting = false; render(); }
       }
     });
+    window.addEventListener('plugins-changed', () => { if (location.hash.startsWith('#meeting/')) route(); });
     window.addEventListener('hashchange',route); route(); setInterval(refresh,2000);
   }
   return {init,route,refresh,close};

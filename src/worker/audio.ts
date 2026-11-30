@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { join } from "node:path";
-import { AudioWriter } from "../recordings/writer";
+import { AudioWriter } from "../core/recording/writer";
 export async function createAudioRecorder(
   page: Page,
   dir: string,

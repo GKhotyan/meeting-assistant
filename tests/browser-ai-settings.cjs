@@ -10,6 +10,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const keys={},checked=[];let release,hold=null,failLoad=false,failAction=false;
  await page.route('http://workspace.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
+  if(path==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(path.startsWith('/api/settings/ai')){
    if(req.method()==='GET')return failLoad?route.fulfill({status:500,json:{error:'Storage unavailable'}}):route.fulfill({json:state});
    if(failAction)return route.fulfill({status:500,json:{error:'Could not save settings'}});

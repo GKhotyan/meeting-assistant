@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, symlinkSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
+import { PluginStateStore } from '../../src/plugin-manager/state-store';
+import { statistics } from '../../src/plugins/transcript-statistics/backend';
+test('scoped data rejects traversal and symlinks at every level, keeps namespaces and atomically replaces', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-scoped-')), outside = mkdtempSync(join(tmpdir(), 'ma-outside-')), store = new ScopedStore(root);
+    store.write(['plugins', 'first', 'result.json'], { value: 1 });
+    store.write(['plugins', 'second', 'result.json'], { value: 2 });
+    store.write(['plugins', 'first', 'result.json'], { value: 3 });
+    assert.deepEqual(store.read(['plugins', 'first', 'result.json']), { value: 3 });
+    assert.deepEqual(store.read(['plugins', 'second', 'result.json']), { value: 2 });
+    assert.deepEqual(readdirSync(join(root, 'plugins', 'first')), ['result.json']);
+    assert.throws(() => store.write(['plugins', 'first', '../../escape'], {}), /Unsafe/);
+    assert.throws(() => store.read(['plugins', 'first', '..']), /Unsafe/);
+    symlinkSync(outside, join(root, 'plugins', 'linked'));
+    assert.throws(() => store.write(['plugins', 'linked', 'file.json'], {}), /Unsafe/);
+    writeFileSync(join(outside, 'file.json'), '{}');
+    symlinkSync(join(outside, 'file.json'), join(root, 'plugins', 'first', 'link.json'));
+    assert.throws(() => store.read(['plugins', 'first', 'link.json']), /Unsafe/);
+    assert.throws(() => store.write(['plugins', 'first', 'link.json'], {}), /Unsafe/);
+});
+test('damaged plugin settings discovered after startup cannot be overwritten by enable/disable', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-plugin-state-')), store = new PluginStateStore(root);
+    store.write({ 'test-plugin': { enabled: false, settings: { label: 'keep' } } });
+    writeFileSync(join(root, 'settings', 'plugins.json'), 'damaged');
+    assert.throws(() => store.write({ 'test-plugin': { enabled: true, settings: {} } }), /plugin settings/i);
+    assert.equal(readFileSync(join(root, 'settings', 'plugins.json'), 'utf8'), 'damaged');
+});
+test('statistics handles missing speakers, timings, language and empty speech without inventing meeting duration', () => {
+    assert.deepEqual(statistics(undefined), { available: false });
+    const s = statistics({ provider: 'deepgram', model: 'nova-3', language: '', text: '', segments: [] }) as any;
+    assert.equal(s.words, 0);
+    assert.equal(s.segments, 0);
+    assert.equal(s.speakers, null);
+    assert.equal(s.segmentRange, null);
+    assert.equal(s.language, null);
+    assert.equal('duration' in s, false);
+});

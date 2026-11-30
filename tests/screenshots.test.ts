@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordScreenshots } from "../src/recordings/screenshots";
+import { recordScreenshots } from "../src/core/recording/screenshots";
 
 for (const failFirst of [true, false]) {
   test(`font timeout is skipped and screenshots resume (${failFirst ? "startup" : "later"})`, async () => {

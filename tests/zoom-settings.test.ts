@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, symlinkSync, mkdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ZoomSettings } from '../src/integrations/zoom-settings';
-import { DeepgramSettings } from '../src/integrations/deepgram';
-import { CredentialStore } from '../src/integrations/credential-store';
+import { ZoomSettings } from '../src/infrastructure/settings/zoom-settings';
+import { DeepgramSettings } from '../src/infrastructure/settings/deepgram';
+import { CredentialStore } from '../src/infrastructure/security/credential-store';
 const root = () => mkdtempSync(join(tmpdir(), 'zoom-settings-'));
 const state = { cookies: [{name:'cred',value:'private-zoom-session',domain:'.zoom.us',path:'/',expires:-1,httpOnly:true,secure:true,sameSite:'Lax' as const}],origins:[] };
 test('saved Zoom password is encrypted, retained on expiration, and removed on disconnect', () => {

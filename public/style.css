@@ -1105,3 +1105,15 @@ footer {
   #panel-settings { gap: 16px; }
   #panel-settings > .settings-card { padding: 20px 16px; }
 }
+
+.plugins-catalog { display: grid; gap: 1rem; }
+.plugin-card { padding: 1rem; border: 1px solid var(--border, #dce2e8); border-radius: 12px; }
+.plugin-card h3 { margin: 0 0 .5rem; }
+.statistics-grid { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: .75rem 1rem; }
+.statistics-grid dt { font-weight: 600; }
+.statistics-grid dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .statistics-grid { grid-template-columns: 1fr; } .meeting-tabs { flex-wrap: wrap; } }
+
+@media (max-width: 600px) {
+  .meeting-tabs button { flex: 1 0 auto; min-width: max-content; }
+}

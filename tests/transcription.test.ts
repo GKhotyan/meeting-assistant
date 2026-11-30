@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Controller } from '../src/session/controller';
-import { DeepgramSettings } from '../src/integrations/deepgram';
-import { Transcriptions } from '../src/transcription/service';
+import { Controller } from './support/controller';
+import { DeepgramSettings } from '../src/infrastructure/settings/deepgram';
+import { Transcriptions } from './support/providers';
 
 const response = () => Response.json({results:{channels:[{alternatives:[{transcript:'Привет, команда.'}]}],utterances:[{start:1.2,end:3.4,transcript:'Привет, команда.',speaker:0}]}});
 function fixture(transport: typeof fetch = async () => response()) {

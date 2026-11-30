@@ -9,6 +9,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('http://workspace.test/**',async route=>{
   const r=route.request(),p=new URL(r.url()).pathname;
+  if(p==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(p.startsWith('/api/settings/zoom')){
    if(p.endsWith('/connect')){posted=r.postDataJSON();status={status:'action_required',email:posted.email,browserAvailable:true,message:'Complete sign-in in the browser.'};}
    if(r.method()==='DELETE'||p.endsWith('/cancel'))status={status:'not_connected',email:'',browserAvailable:false};

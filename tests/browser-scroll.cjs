@@ -15,6 +15,7 @@ const { chromium } = require("/app/node_modules/playwright");
     }));
     await page.route("http://scroll.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
+    if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
       if (path.startsWith("/api/")) return route.fulfill({ json: path === "/api/sessions" ? { sessions } : path === "/api/schedules" ? { schedules: [] } : {} });
       const file = path === "/" ? "index.html" : path.slice(1);
       return route.fulfill({ body: readFileSync("/work/public/" + file), contentType: file.endsWith("js") ? "text/javascript" : file.endsWith("css") ? "text/css" : "text/html" });

@@ -70,6 +70,8 @@ window.MeetingSummary = (() => {
     el('actions').hidden = !result;
     el('meta').hidden = !result;
     el('instructions').hidden = !result;
+    el('context-notice').hidden = !result?.contextWarnings?.length && !result?.additionalContext?.length;
+    el('context-notice').textContent = [...(result?.contextWarnings || []), ...(result?.additionalContext?.length ? ['Additional sources: ' + result.additionalContext.map(source => source.pluginId + ' · ' + source.source).join('; ')] : [])].join(' ');
     if (result) {
       el('meta').textContent = providerName(result.provider) + ' · ' + result.model + ' · ' + new Date(result.createdAt).toLocaleString('en-US') + ' · ' + result.requests + (result.requests === 1 ? ' request' : ' requests') + (result.contextFallback ? ' · Conservative context limit for an unlisted model' : '');
       el('download').href = endpoint() + '/download';

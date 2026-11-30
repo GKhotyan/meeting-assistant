@@ -13,3 +13,6 @@ docs/research/artifacts/
 coverage/
 playwright-report/
 test-results/
+
+# Generated plugin frontend bundles
+public/plugins/*.js

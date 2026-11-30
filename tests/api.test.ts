@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, symlinkSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { EventEmitter } from "node:events";
-import { Controller } from "../src/session/controller";
+import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
-import { Scheduler } from "../src/session/schedules";
+import { Scheduler } from "../src/core/scheduling/schedules";
 async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "ea-api-"));
   const workers: any[] = [];
@@ -494,4 +494,51 @@ test('summary API previews current schedule prompt and regeneration replaces an 
   for(let i=0;i<50;i++){updated=await(await send(path)).json();if(updated.status!=='processing')break;await new Promise(r=>setTimeout(r,5));}
   assert.equal(updated.result.prompt,'NEW FORMAT ONLY');assert.equal(updated.stale,false);assert.match(system,/NEW FORMAT ONLY/);
  }finally{await a.close();}
+});
+
+test("startup isolates damaged snapshots and rejects linked recording paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "meeting-discovery-"));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const recordings = join(root, "recordings");
+  const external = join(root, "outside");
+  mkdirSync(external);
+  mkdirSync(recordings);
+  const media = {id: "audio", name: "audio.webm", status: "ready", kind: "audio", bytes: 7};
+  const snapshot = (id: string) => JSON.stringify({id, createdAt: "2026", status: "completed", files: [media]});
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const named = "Daily_" + ids[1];
+  const broken = '{"private":"https://zoom.us/j/123456789?pwd=fixture"';
+  const invalid = JSON.stringify({id: "invalid", status: "queued", files: []});
+  for (const [folder, data] of [[ids[0], snapshot(ids[0])], [named, snapshot(ids[1])], ["broken", broken], ["invalid", invalid]]) {
+    mkdirSync(join(recordings, folder));
+    writeFileSync(join(recordings, folder, "session.json"), data);
+  }
+  const outsideSnapshot = snapshot("outside").replace("completed", "recording");
+  writeFileSync(join(external, "session.json"), outsideSnapshot);
+  writeFileSync(join(external, "audio.webm"), "private");
+  symlinkSync(external, join(recordings, "linked-directory"));
+  mkdirSync(join(recordings, "linked-file"));
+  symlinkSync(join(external, "session.json"), join(recordings, "linked-file", "session.json"));
+  const warnings = t.mock.method(console, "warn", () => {});
+  const a = await app(undefined, root);
+  t.after(a.close);
+  const response = await fetch(a.base + "/api/sessions");
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).sessions.map((s: {id: string}) => s.id).sort(), ids);
+  assert.equal(readFileSync(join(recordings, "broken/session.json"), "utf8"), broken);
+  assert.equal(readFileSync(join(recordings, "invalid/session.json"), "utf8"), invalid);
+  const messages = warnings.mock.calls.map(c => c.arguments.join(" ")).join("\n");
+  assert.match(messages, /invalid JSON in session\.json/);
+  assert.match(messages, /invalid fields in session\.json/);
+  assert.doesNotMatch(messages, /zoom|private|pwd|fixture/i);
+  for (const suffix of ["", "/files/audio"])
+    assert.equal((await fetch(a.base + "/api/sessions/outside" + suffix)).status, 404);
+  renameSync(join(recordings, named), join(root, "original"));
+  symlinkSync(external, join(recordings, named));
+  for (const suffix of ["/files/audio", "/transcription", "/summary"])
+    assert.equal((await fetch(a.base + "/api/sessions/" + ids[1] + suffix)).status, 404);
+  assert.throws(() => a.c.associateSchedule(ids[1], "schedule"));
+  assert.deepEqual(readdirSync(external).sort(), ["audio.webm", "session.json"]);
+  assert.equal(readFileSync(join(external, "session.json"), "utf8"), outsideSnapshot);
+  assert.equal(readFileSync(join(external, "audio.webm"), "utf8"), "private");
 });

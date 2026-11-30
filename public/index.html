@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Meeting Assistant</title>
 <link rel="stylesheet" href="/style.css" />
+<script defer src="/core/plugins.js"></script>
 <script defer src="/meeting-summary.js"></script>
 <script defer src="/meeting.js"></script>
 <script defer src="/schedule-summary.js"></script>
@@ -73,6 +74,7 @@
       <p id="summary-feedback" role="status" aria-live="polite"></p>
       <p id="summary-previous" class="muted" hidden>Previous successful summary</p>
       <p id="summary-stale" class="summary-notice" hidden>The transcript has changed or is being replaced. This summary uses an earlier transcript. Generate again after transcription completes to update it.</p>
+      <p id="summary-context-notice" class="muted" role="status" hidden></p>
       <p id="summary-meta" class="muted" hidden></p>
       <div id="summary-actions" class="actions" hidden><button id="summary-copy" type="button" class="secondary">Copy summary</button><a id="summary-download" class="download" href="#">Download Markdown</a></div>
       <div id="summary-result" class="summary-result"></div>
@@ -125,6 +127,10 @@
 
   </section>
   <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <section class="settings-card" aria-labelledby="plugins-title">
+      <h2 id="plugins-title">Plugins</h2><p class="muted">Enable built-in extensions without restarting the application. Providers remain available independently.</p>
+      <div id="plugins-catalog" class="plugins-catalog">Loading plugins…</div><p id="plugins-feedback" class="error" role="status"></p>
+    </section>
     <section class="settings-card" aria-labelledby="recording-settings-title">
     <h2 id="recording-settings-title">Recording preferences</h2><p class="muted">Defaults for your next meeting. Changes do not affect a recording in progress.</p>
     <form id="settings-form" class="settings-form"><label>Bot name<input id="settings-bot" required maxlength="100" /></label><label>Default recording mode<select id="settings-mode"><option value="video">Full video</option><option value="screenshots">Screenshots every 15 seconds</option><option value="audio">Audio only</option></select></label><p class="muted">Audio is recorded in every mode. Scheduled meetings use their own recording mode and bot name.</p><button type="submit">Save settings</button></form>

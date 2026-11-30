@@ -4,7 +4,7 @@ import { fork } from "node:child_process";
 import { join } from "node:path";
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { ZoomSettings } from '../src/integrations/zoom-settings';
+import { ZoomSettings } from '../src/infrastructure/settings/zoom-settings';
 async function run(scenario: string, action: (message: any, child: ReturnType<typeof fork>) => void) {
   const child = fork(join(__dirname, "fixtures/worker-connection.cjs"), [], {
     execArgv: ["--require", "tsx/cjs"],

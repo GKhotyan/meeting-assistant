@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeepgramSettings, checkDeepgram } from "../src/integrations/deepgram";
+import { DeepgramSettings, checkDeepgram } from "../src/infrastructure/settings/deepgram";
 
 const root = () => mkdtempSync(join(tmpdir(), "deepgram-"));
 test("credentials survive restart encrypted with private permissions and can be removed", () => {

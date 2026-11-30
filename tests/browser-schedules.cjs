@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const { mkdtempSync, readFileSync } = require("node:fs");
 const { EventEmitter } = require("node:events");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
-const { Controller } = require("../dist/src/session/controller");
-const { Scheduler } = require("../dist/src/session/schedules");
+const { Controller } = require("../dist/src/core/meetings/controller");
+const { Scheduler } = require("../dist/src/core/scheduling/schedules");
 const { createApp } = require("../dist/src/server/app");
 
 (async () => {
