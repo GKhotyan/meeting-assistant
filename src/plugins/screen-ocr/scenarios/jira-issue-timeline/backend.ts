@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
-import { isJiraTimelineReport, jiraTimelineReportKey } from './report';
+import { audioOffsets, isJiraTimelineReport, jiraTimelineReportKey } from './report';
+import { PluginRouteConflict } from '../../../../plugin-sdk';
 import type { PluginContext, ReadyScreenshot } from '../../../../plugin-sdk';
 
 const sourceDirectory = existsSync(join(__dirname, 'jira_ocr')) ? __dirname :
@@ -71,7 +72,7 @@ async function analyze(frames: readonly ReadyScreenshot[], signal: AbortSignal, 
 }
 
 export function createJiraTimeline() {
-    let running: { meetingId: string; abort: AbortController; done: Promise<void>; progress: { processed: number; total: number } } | undefined;
+    let running: { meetingId: string; abort: AbortController; done: Promise<Awaited<ReturnType<typeof analyze>> | undefined>; progress: { processed: number; total: number } } | undefined;
     let failure: { meetingId: string; error?: 'invalid-report' } | undefined;
     let activation = 0;
     const status = (context: PluginContext, id: string, engineAvailable: boolean) => ({
@@ -89,34 +90,56 @@ export function createJiraTimeline() {
         if (!signal.aborted) lastProbe = { until: Date.now() + 15000, ready };
         return ready;
     }
+    async function launch(context: PluginContext, id: string, signal: AbortSignal, automatic = false) {
+        const current = activation;
+        if (running) return { status: status(context, id, true) };
+        const available = await probe(signal, true);
+        signal.throwIfAborted();
+        if (current !== activation || !available || running) return { status: status(context, id, available) };
+        const frames = context.screenshots?.list(id) ?? [];
+        if (!frames.length) return { status: { ...status(context, id, true), status: 'no-frames' } };
+        const abort = new AbortController();
+        const jobSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(60 * 60 * 1000), ...(automatic ? [signal] : [])]);
+        failure = undefined;
+        const progress = { processed: 0, total: frames.length };
+        const done = analyze(frames, jobSignal, (processed, total) => {
+            if (total === progress.total && processed >= progress.processed && processed <= total)
+                progress.processed = processed;
+        }).then(result => {
+            jobSignal.throwIfAborted();
+            context.storage.write(jiraTimelineReportKey(id), result);
+            return result;
+        }).catch(error => {
+            if (!abort.signal.aborted)
+                failure = { meetingId: id, error: error instanceof InvalidOcrReport ? 'invalid-report' : undefined };
+            return undefined;
+        }).finally(() => { running = undefined; });
+        running = { meetingId: id, abort, done, progress };
+        return { status: status(context, id, true), done };
+    }
     return {
         async status(context: PluginContext, id: string, signal: AbortSignal) {
             return status(context, id, await probe(signal));
         },
         async start(context: PluginContext, id: string, signal: AbortSignal) {
-            const current = activation;
-            if (running) return status(context, id, true);
-            const available = await probe(signal, true);
-            signal.throwIfAborted();
-            if (current !== activation || !available || running) return status(context, id, available);
-            const frames = context.screenshots?.list(id) ?? [];
-            if (!frames.length) return { ...status(context, id, true), status: 'no-frames' };
-            const abort = new AbortController();
-            const jobSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(60 * 60 * 1000)]);
-            failure = undefined;
-            const progress = { processed: 0, total: frames.length };
-            const done = analyze(frames, jobSignal, (processed, total) => {
-                if (total === progress.total && processed >= progress.processed && processed <= total)
-                    progress.processed = processed;
-            }).then(result => {
-                jobSignal.throwIfAborted();
-                context.storage.write(jiraTimelineReportKey(id), result);
-            }).catch(error => {
-                if (!abort.signal.aborted)
-                    failure = { meetingId: id, error: error instanceof InvalidOcrReport ? 'invalid-report' : undefined };
-            }).finally(() => { running = undefined; });
-            running = { meetingId: id, abort, done, progress };
-            return status(context, id, true);
+            return (await launch(context, id, signal)).status;
+        },
+        async automate(context: PluginContext, id: string, signal: AbortSignal) {
+            const job = await launch(context, id, signal, true);
+            if (!job.status.engineAvailable) throw new PluginRouteConflict('The Screen OCR engine is unavailable.');
+            if (job.status.status === 'no-frames') throw new PluginRouteConflict('This recording has no screenshots for Screen OCR.');
+            if (!job.done) throw new PluginRouteConflict('A Screen OCR job is already running.');
+            const report = await job.done;
+            if (!report) throw new PluginRouteConflict('Screen OCR could not finish.');
+            const source = 'Screen OCR · Jira issue timeline';
+            if (!report.intervals.length) return [];
+            const intervals = report.intervals.slice(0, 20).map(({ issueKey, startMs, endMs, endEstimated, audio }) => ({
+                issueKey, firstSeenUnixMs: startMs, endCaptureUnixMs: endMs, endEstimated, ...audioOffsets(audio),
+            }));
+            return [{ source, content: JSON.stringify({
+                firstCaptureUnixMs: report.firstCaptureMs, timingNote: report.timingNote,
+                omittedIntervals: report.intervals.length - intervals.length, intervals,
+            }) }];
         },
         async stop() {
             activation++;

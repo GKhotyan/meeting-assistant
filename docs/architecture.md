@@ -64,6 +64,12 @@ Core retains conservative UTF-8 byte budgeting, output/reasoning reserves, the 6
 
 Additional context is JSON-encoded in a user message labelled untrusted source data, never inserted into system instructions. Core admits at most 16 KiB including metadata, and only uses spare space after reserving each complete original transcript part. It never adds source parts merely to make room for plugins. Each merge uses the original grouping budget and drops supplementary context if needed, so context alone never creates extra merge requests. Accepted fragments and source links are saved as provenance; omitted material produces a saved `contextWarnings` notice. With no active hooks, messages and chunking match the original algorithm. Plugins do not initiate retries or paid generation.
 
+## Schedule automation
+
+`src/core/automation` validates ordered workflow settings, executes a snapshot of the saved steps after a linked scheduled recording completes, and records the outcome in `automation.json` beside the recording. The server composition connects it to finalized meeting events and the existing job services. Schedule owns saving the user's selection. The active plugin catalog supplies choices for the editor and an availability check before each step.
+
+Automation is off by default. Overlapping recordings queue for processing in completion order while the server is running. Jira uses the saved Jira issue timeline and adds keys, titles and statuses. Screen OCR contributes capture intervals and audio offsets when available. The final summary request receives this attributed context within the model budget. A run stops at the first unavailable or failed step, and its status is visible on the meeting. A persisted run prevents replay after restart or duplicate completion notifications. Changes to schedule configuration apply when the next workflow starts. There is no automatic replay of interrupted provider jobs or webhook deliveries.
+
 ## Plugin lifecycle and delivery
 
 All code ships with the application. Missing `settings/plugins.json` means every plugin is disabled, regardless of manifest defaults. Enabled state persists independently of activation success; activation/configuration errors are sanitized and displayed without stopping core operations. Disabling keeps settings and generated data. Duplicate IDs, unsupported API versions, unsafe routes and unsupported dependency declarations fail registration.

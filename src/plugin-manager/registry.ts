@@ -16,6 +16,18 @@ export class PluginRegistry {
                 throw Error('Duplicate plugin ID: ' + manifest.id);
             if (manifest.dependencies?.length)
                 throw Error('Plugin dependencies are not supported yet');
+            const steps = new Set<string>();
+            for (const step of plugin.automationSteps ?? []) {
+                if (manifest.id === 'core' || !pluginIdPattern.test(step.id) || step.id.length > 80 ||
+                    typeof step.title !== 'string' || !step.title.trim() || step.title.length > 120 ||
+                    steps.has(step.id) || typeof step.run !== 'function' ||
+                    (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 1 || step.timeoutMs > 3605000)) ||
+                    (step.choices && (!step.choices.length || new Set(step.choices.map(choice => choice.id)).size !== step.choices.length ||
+                        step.choices.some(choice => !pluginIdPattern.test(choice.id) || choice.id.length > 80 ||
+                            typeof choice.title !== 'string' || !choice.title.trim() || choice.title.length > 120))))
+                    throw Error('Invalid plugin automation step');
+                steps.add(step.id);
+            }
             const routes = new Map<string, { scope: string; methods: Set<string> }>();
             for (const route of plugin.routes ?? []) {
                 const scope = route.scope ?? 'meeting', method = route.method ?? 'GET';

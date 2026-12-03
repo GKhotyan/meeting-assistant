@@ -9,6 +9,7 @@ export const MAX_SUMMARY_REQUESTS = 64;
 export interface SummaryInput {
     contextWarnings?: string[];
     additionalContext?: ContextFragment[];
+    finalContext?: readonly ContextFragment[];
     provider: AIProvider;
     model: string;
     effort: string;
@@ -57,16 +58,23 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
     const spare = budget - Math.max(...initial.map(part => Buffer.byteLength(part)));
     const selected = selectContext(input.additionalContext ?? [], Math.max(0, spare));
     const warnings = new Set([...(input.contextWarnings ?? []), ...selected.contextWarnings]);
-    const contextMetadata = () => ({ ...selected.additionalContext.length ? { additionalContext: selected.additionalContext } : {}, ...warnings.size ? { contextWarnings: [...warnings] } : {} });
+    let accepted = selected.additionalContext;
+    const contextMetadata = () => ({ ...accepted.length ? { additionalContext: accepted } : {}, ...warnings.size ? { contextWarnings: [...warnings] } : {} });
     const usage = { inputTokens: 0, outputTokens: 0 };
     let requests = 0;
-    async function request(text: string, stage: keyof typeof tasks, parts: number): Promise<string> {
+    async function request(text: string, stage: keyof typeof tasks, parts: number, final = false): Promise<string> {
         if (requests >= MAX_SUMMARY_REQUESTS)
             throw new AppError(400, 'Summary request limit reached. Choose a model with a larger context window. No transcript was silently truncated.');
         progress({ stage, completedRequests: requests, parts });
         requests++;
         try {
-            const supplementary = selectContext(selected.additionalContext, Math.max(0, budget - Buffer.byteLength(text)));
+            const fragments = final && input.finalContext?.length
+                ? [...input.finalContext, ...selected.additionalContext] : selected.additionalContext;
+            const supplementary = selectContext(fragments, Math.max(0, budget - Buffer.byteLength(text)));
+            if (final && input.finalContext?.length) {
+                const used = [...selected.additionalContext, ...supplementary.additionalContext];
+                accepted = [...new Map(used.map(fragment => [JSON.stringify(fragment), fragment])).values()];
+            }
             for (const warning of supplementary.contextWarnings)
                 warnings.add(warning);
             const context = supplementary.context;
@@ -85,7 +93,7 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
     if (initial.length + (initial.length > 1 ? 1 : 0) > MAX_SUMMARY_REQUESTS)
         throw new AppError(400, 'This transcript requires too many summary requests. Choose a model with a larger context window.');
     if (initial.length === 1)
-        return { text: await request(input.transcript, 'summarizing', 1), requests, contextFallback: policy.contextFallback, usage, ...contextMetadata() };
+        return { text: await request(input.transcript, 'summarizing', 1, true), requests, contextFallback: policy.contextFallback, usage, ...contextMetadata() };
     let notes: string[] = [];
     for (const part of initial)
         notes.push(await request(part, 'extracting', initial.length));
@@ -99,5 +107,5 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
         if (Buffer.byteLength(combined) >= previousBytes)
             throw new AppError(502, 'The model could not reduce notes to fit the context window. Choose another model. No notes were silently truncated.');
     }
-    return { text: await request(combined, 'merging', notes.length), requests, contextFallback: policy.contextFallback, usage, ...contextMetadata() };
+    return { text: await request(combined, 'merging', notes.length, true), requests, contextFallback: policy.contextFallback, usage, ...contextMetadata() };
 }

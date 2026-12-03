@@ -142,6 +142,7 @@ export class Summaries {
         return this.readSavedContent(id) ?? undefined;
     }
     isRunning(id: string) { return this.active.has(id); }
+    isBusy() { return this.active.size > 0; }
     private readState(id: string): SummaryState {
         const path = this.path(id);
         let state = this.active.get(id);
@@ -190,7 +191,7 @@ export class Summaries {
             return { status: 'failed' as const, stale: false };
         }
     }
-    start(id: string, raw: unknown): SummaryState {
+    start(id: string, raw: unknown, suppliedContext?: readonly ContextFragment[]): SummaryState {
         const session = this.controller.getSession(id);
         if (!session)
             throw new AppError(404, 'Session not found');
@@ -227,10 +228,10 @@ export class Summaries {
         const state: SummaryState = { status: 'processing', startedAt: new Date().toISOString(), job, ...(previous.result ? { result: previous.result } : {}) };
         this.save(id, state);
         this.active.set(id, state);
-        void this.run(id, source, apiKey, job, state);
+        void this.run(id, source, apiKey, job, state, suppliedContext);
         return this.get(id);
     }
-    private async run(id: string, transcript: string, apiKey: string | undefined, job: Provenance, state: SummaryState) {
+    private async run(id: string, transcript: string, apiKey: string | undefined, job: Provenance, state: SummaryState, suppliedContext?: readonly ContextFragment[]) {
         try {
             // Hooks finish before the first paid request. They cannot modify the job or prompt.
             let context: SummaryContext = { fragments: [], warnings: [] };
@@ -240,7 +241,7 @@ export class Summaries {
             catch {
                 context.warnings.push('Some plugin context could not be loaded. The summary uses available sources.');
             }
-            const generated = await generateSummary({ ...job, transcript, apiKey, additionalContext: context.fragments, contextWarnings: context.warnings }, this.providers, progress => {
+            const generated = await generateSummary({ ...job, transcript, apiKey, additionalContext: context.fragments, finalContext: suppliedContext, contextWarnings: context.warnings }, this.providers, progress => {
                 state.progress = progress;
                 this.save(id, state);
             });

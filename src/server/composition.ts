@@ -20,6 +20,8 @@ import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks'
 import { jiraConnection } from '../infrastructure/settings/jira';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
 import type { SummarySchedule } from '../core/summary/instructions';
+import type { AutomationConfig } from '../core/automation/workflow';
+import { composeAutomation } from './automation';
 import type { PluginEvent } from '../plugin-sdk';
 import {createPluginContext} from './plugin-context';
 export function meetingAccounts(root: string): MeetingAccountStore {
@@ -33,7 +35,7 @@ export function composeServices(controller: Controller, options: {
     whisperOrigin?: string;
     aiFetch?: typeof fetch;
     jiraFetch?: typeof fetch;
-    schedules?: () => SummarySchedule[];
+    schedules?: () => (SummarySchedule & { automation?: AutomationConfig })[];
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
     const ai = new AISettings(controller.root), deepgram = new DeepgramSettings(controller.root);
@@ -49,6 +51,7 @@ export function composeServices(controller: Controller, options: {
     const jira = {
         connection: jiraConnection(controller.root),
         issueKeys: screenOcrIssueKeys.read,
+        hasIssueTimeline: screenOcrIssueKeys.hasReport,
     };
     const outgoingWebhooks = {
         connection: webhookConnection(controller.root),
@@ -60,5 +63,6 @@ export function composeServices(controller: Controller, options: {
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined));
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
-    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, overviews, plugins, ready, close: async () => { unsubscribe(); await plugins.close(); await zoom.close(); } };
+    const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);
+    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, overviews, plugins, automation, ready, close: async () => { closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

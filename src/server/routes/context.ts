@@ -24,5 +24,6 @@ export interface RouteContext {
     transcriptions: ReturnType<typeof composeServices>['transcriptions'];
     overviews: ReturnType<typeof composeServices>['overviews'];
     plugins: ReturnType<typeof composeServices>['plugins'];
+    automation: ReturnType<typeof composeServices>['automation'];
     summaries: ReturnType<typeof composeServices>['summaries'];
 }

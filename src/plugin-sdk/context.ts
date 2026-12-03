@@ -57,6 +57,7 @@ export interface PluginContext {
             save(connection: JiraCloudConnection): void;
         };
         issueKeys(meetingId: string): readonly string[];
+        hasIssueTimeline(meetingId: string): boolean;
     };
     /** Present only for plugins declaring screenshots:read. */
     readonly screenshots?: {

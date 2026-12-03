@@ -109,8 +109,9 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 ? { valid: true, message: 'Jira connection successful.' }
                 : { valid: false, message: 'Jira did not return an authenticated account.' };
         },
-        async issue(key: string) {
-            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=summary,status,description');
+        async issue(key: string, includeDescription = true) {
+            const fieldsQuery = includeDescription ? 'summary,status,description' : 'summary,status';
+            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=' + fieldsQuery);
             const issue = result.data as { key?: unknown; fields?: {
                 summary?: unknown; status?: { name?: unknown }; description?: unknown;
             } } | undefined;
@@ -123,7 +124,7 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 url: config.baseUrl + '/browse/' + canonicalKey,
                 summary: redact(fields.summary).slice(0, 1000),
                 status: typeof fields.status?.name === 'string' ? redact(fields.status.name).slice(0, 200) : null,
-                description: redact(descriptionText(fields.description, redact)),
+                description: includeDescription ? redact(descriptionText(fields.description, redact)) : '',
             };
         },
         get expired() { return deadline.aborted; },

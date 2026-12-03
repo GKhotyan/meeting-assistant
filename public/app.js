@@ -344,7 +344,10 @@ function navigateTab(name) {
 }
 const workspaceTabs = ["now", "projects", "schedule", "settings"];
 function switchTab(name) {
-  if (name === "schedule") void SummaryInstructions.refreshProvider();
+  if (name === "schedule") {
+    void SummaryInstructions.refreshProvider();
+    void ScheduleAutomation.refresh();
+  }
   window.MeetingView?.close();
   $("panel-meeting").hidden = true;
 
@@ -387,6 +390,8 @@ function editSchedule(rule) {
   $("schedule-zone").value = rule?.timeZone || "Europe/Moscow";
   $("schedule-mode").value = rule?.recordingMode || $("recordingMode").value || "video";
   SummaryInstructions.reset(rule?.summaryPrompt || "");
+  ScheduleAutomation.reset(rule?.automation);
+  void ScheduleAutomation.refresh();
   for (const input of document.querySelectorAll('input[name="weekday"]')) {
     input.checked = (rule?.weekdays || []).includes(Number(input.value));
   }
@@ -407,6 +412,7 @@ function closeScheduleEditor() {
   $("add-schedule").hidden = false;
   $("schedule-form").reset();
   SummaryInstructions.reset();
+  ScheduleAutomation.reset();
   renderSchedules();
   const card = [...$("schedules").children].find(node => node.dataset.scheduleId === previousId);
   (card?.querySelector("button") || $("add-schedule")).focus();
@@ -467,7 +473,10 @@ function renderSchedules() {
     const instructions = document.createElement("p");
     instructions.className = "muted";
     instructions.textContent = "Summary: " + (rule.summaryPrompt?.trim() ? "Custom instructions" : "Default instructions");
-    card.append(title, badge, summary, bot, next, instructions);
+    const automation = document.createElement("p");
+    automation.className = "muted schedule-automation-line";
+    automation.textContent = ScheduleAutomation.describe(rule.automation);
+    card.append(title, badge, summary, bot, next, instructions, automation);
     if (rule.lastRun) {
       const result = document.createElement("p");
       const statuses = { starting: "Starting", started: "Started", skipped: "Skipped", failed: "Failed to start" };
@@ -510,6 +519,11 @@ function renderSchedules() {
     if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
   });
 }
+window.addEventListener("automation-catalog-changed", () => {
+  $("schedules").querySelectorAll(".schedule-automation-line").forEach((line, index) => {
+    line.textContent = ScheduleAutomation.describe(schedules[index].automation);
+  });
+});
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
@@ -530,11 +544,13 @@ $("schedule-form").addEventListener("submit", async event => {
     weekdays, time: $("schedule-time").value, timeZone: $("schedule-zone").value,
     recordingMode: $("schedule-mode").value,
     summaryPrompt: $("schedule-prompt").value,
+    ...ScheduleAutomation.payload(),
   };
   const id = editingScheduleId;
   scheduleBusy = true;
-  const controls = [...$("schedule-form").elements];
+  const controls = [...$("schedule-form").elements].filter(control => !$("automation-controls").contains(control));
   for (const control of controls) control.disabled = true;
+  ScheduleAutomation.setBusy(true);
   $("add-schedule").disabled = true;
   renderSchedules();
   try {
@@ -547,6 +563,7 @@ $("schedule-form").addEventListener("submit", async event => {
     scheduleBusy = false;
     const projectSelect = $("schedule-project");
     for (const control of controls) control.disabled = control === projectSelect && !projectSelect.dataset.loaded;
+    ScheduleAutomation.setBusy(false);
     $("add-schedule").disabled = false;
     await refresh();
   }

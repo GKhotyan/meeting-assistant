@@ -73,7 +73,8 @@ window.PluginUI = (() => {
       const title = document.createElement('h3'); title.textContent = plugin.name;
       const description = document.createElement('p'); description.className = 'muted'; description.textContent = plugin.description;
       const status = document.createElement('p'); status.textContent = 'Version ' + plugin.version + ' · ' + (plugin.status === 'active' ? 'Enabled' : plugin.status === 'error' ? 'Error' : 'Disabled');
-      const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'secondary';
+      const toggle = document.createElement('button'); toggle.type = 'button';
+      toggle.className = plugin.enabled ? 'plugin-disable' : 'plugin-enable';
       toggle.textContent = plugin.enabled ? 'Disable' : 'Enable'; toggle.disabled = pending.has(plugin.id);
       toggle.setAttribute('aria-label', toggle.textContent + ' ' + plugin.name);
       toggle.addEventListener('click', async () => {

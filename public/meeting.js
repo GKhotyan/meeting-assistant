@@ -56,6 +56,7 @@ window.MeetingView = (() => {
     element('page-description').textContent = 'Recording, transcript and summary, together.';
     Projects.meeting(session);
     element('meeting-meta').textContent = new Date(session.createdAt).toLocaleString('en-US') + ' · ' + session.botName + ' · ' + (labels[session.status] || session.status);
+    ScheduleAutomation.renderRun(session.automation);
     const files = session.files.filter(file => file.status === 'ready');
     const key = JSON.stringify(files);
     if (key !== fileKey) {
@@ -198,11 +199,20 @@ window.MeetingView = (() => {
   }
   function route() {
     const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*|\/overview)?))?$/.exec(location.hash);
-    if (!match) { Projects.routeWorkspace(); return; }
+    if (!match) {
+      const settings = /^#settings(?:\/([a-z][a-z0-9-]*))?$/.exec(location.hash);
+      if (settings) {
+        switchTab('settings');
+        if (settings[1]) element('plugin-settings-' + settings[1])?.scrollIntoView();
+      } else {
+        void Projects.routeWorkspace();
+      }
+      return;
+    }
+    PluginUI.settingsVisible(false);
     const back = element('meeting-back');
     back.href = match[3] ? '#' + match[3] : '#';
     element('meeting-back-label').textContent = match[3] ? 'Back to project' : 'Back to meetings';
-    PluginUI.settingsVisible(false);
     const changed = id !== match[1];
     if (changed) {
       close(); id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;

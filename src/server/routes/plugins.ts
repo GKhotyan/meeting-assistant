@@ -1,12 +1,14 @@
+import type { Automation } from '../../core/automation/workflow';
 import type { PluginManager } from '../../plugin-manager/manager';
 import { AppError } from '../../core/meetings/types';
-export async function pluginRoutes({ path, method, url, body, json, plugins }: {
+export async function pluginRoutes({ path, method, url, body, json, plugins, automation }: {
     path: string;
     method: string;
     url: URL;
     body: () => Promise<any>;
     json: (status: number, data: unknown) => void;
     plugins: PluginManager;
+    automation: Pick<Automation, 'isRunning'>;
 }): Promise<boolean> {
     if (path === '/api/plugins') {
         if (method !== 'GET')
@@ -47,6 +49,8 @@ export async function pluginRoutes({ path, method, url, body, json, plugins }: {
             if (!input || typeof input !== 'object' || Array.isArray(input) ||
                 (expectsEmpty && Object.keys(input).length))
                 throw new AppError(400, expectsEmpty ? 'Expected an empty JSON object' : 'Expected a JSON object');
+            if (scope === 'meeting' && automation.isRunning(ids[0]))
+                throw new AppError(409, 'Wait for automation to finish before running this action.');
             return input;
         };
         json(200, await plugins.route(id, endpoint, ids[0] ?? '', method, readInput));

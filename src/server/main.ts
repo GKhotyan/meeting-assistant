@@ -45,6 +45,7 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  services.automation.close();
   server.close();
   await zoom.close();
   await scheduler.stop();

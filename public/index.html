@@ -9,6 +9,7 @@
 <script defer src="/meeting-summary.js"></script>
 <script defer src="/meeting.js"></script>
 <script defer src="/schedule-summary.js"></script>
+<script defer src="/schedule-automation.js"></script>
 <script defer src="/project-overview.js"></script>
 <script defer src="/projects.js"></script>
 <script defer src="/app.js"></script>
@@ -86,6 +87,7 @@
   <section id="panel-meeting" hidden aria-label="Meeting details">
     <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
     <p id="meeting-meta" class="muted"></p>
+    <p id="meeting-automation" class="muted" role="status" hidden></p>
     <div id="meeting-project-area" hidden>
       <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
       <p id="meeting-project-inherited" hidden>Project: <span id="meeting-project-value"></span> · Set by schedule · <a id="meeting-edit-schedule">Edit schedule</a></p>
@@ -176,6 +178,20 @@
                 <p class="muted">These instructions apply the next time you generate or regenerate a summary for a linked recording, including existing recordings. Saving does not send meeting content to an AI provider or change saved summaries.</p>
                 <p id="schedule-prompt-feedback" role="status" aria-live="polite"></p>
               </div>
+            </details>
+            <details id="schedule-automation" class="summary-instructions">
+              <summary>Automation <span id="schedule-automation-state" class="instruction-state">Off</span></summary>
+              <fieldset id="automation-controls" class="summary-instructions-body">
+                <legend class="sr-only">Automation settings</legend>
+                <label class="automation-toggle"><input id="automation-enabled" type="checkbox" role="switch" /> Enable automation</label>
+                <p class="muted">Run these steps in order after the recording completes.</p>
+                <ol id="automation-steps" class="automation-steps"></ol>
+                <div class="actions automation-add">
+                  <select id="automation-step-picker" aria-label="Available automation steps"></select>
+                  <button id="automation-add" type="button" class="secondary">Add step</button>
+                </div>
+                <p id="automation-feedback" role="status" class="muted" hidden></p>
+              </fieldset>
             </details>
             <div class="actions"><button id="save-schedule" type="submit">Save meeting</button><button id="cancel-schedule" type="button" class="secondary">Cancel</button></div>
           </form>

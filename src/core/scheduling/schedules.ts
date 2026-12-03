@@ -2,6 +2,7 @@ import { Projects } from '../projects/projects';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { parseAutomation, type AutomationConfig } from '../automation/workflow';
 import { summaryPrompt } from "../summary/prompt";
 import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
@@ -10,6 +11,7 @@ export interface ScheduleInput {
     projectId?: string | null;
     botName?: string;
     summaryPrompt?: string;
+    automation?: AutomationConfig;
     name: string;
     meetingUrl: string;
     weekdays: number[]; // ISO weekdays: Monday=1, Sunday=7
@@ -91,6 +93,7 @@ function validate(value: ScheduleInput): ScheduleInput & {
     const input = validateInput({ meetingUrl: value.meetingUrl, recordingMode: value.recordingMode, botName: value.botName === undefined ? "Engineering Assistant" : value.botName });
     return {
         summaryPrompt: summaryPrompt(value.summaryPrompt),
+        ...(value.automation === undefined ? {} : { automation: parseAutomation(value.automation) }),
         name: value.name.trim(), meetingUrl: input.meetingUrl, botName: input.botName,
         weekdays: [...new Set(value.weekdays)].sort((a, b) => a - b),
         time: value.time, timeZone, recordingMode: input.recordingMode!, enabled: value.enabled ?? true,

@@ -1,5 +1,5 @@
 const { spawnSync } = require('node:child_process');
-const tests = ['plugins', 'screen-ocr', 'jira', 'outgoing-webhooks', 'workspace', 'projects', 'integration-review', 'transcription', 'whisper', 'summary', 'deepgram', 'ai-settings', 'recording-files', 'compact-meetings', 'schedules', 'attempts', 'zoom-settings'];
+const tests = ['plugins', 'screen-ocr', 'jira', 'outgoing-webhooks', 'workspace', 'projects', 'integration-review', 'transcription', 'whisper', 'summary', 'deepgram', 'ai-settings', 'recording-files', 'compact-meetings', 'schedules', 'automation', 'attempts', 'zoom-settings'];
 for (const name of tests) {
   console.log('Browser regression: ' + name);
   const result = spawnSync(process.execPath, ['tests/browser-' + name + '.cjs'], { stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_MODULE: require.resolve('playwright') } });

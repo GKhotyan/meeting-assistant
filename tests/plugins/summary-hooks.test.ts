@@ -36,3 +36,15 @@ test('plugin context never creates additional paid merge requests', async () => 
     assert.ok(result.contextWarnings?.length);
     assert.equal(result.additionalContext?.length, 1);
 });
+test('scheduled workflow context reaches the final merge without changing source chunks', async () => {
+    const baseline = fixture(), automation = fixture();
+    const transcript = 'x'.repeat(24000);
+    const jira = { pluginId: 'jira', source: 'Jira Cloud', content: 'ABC-42 Delivery check' };
+    await generateSummary({ ...input, transcript }, baseline.providers);
+    const result = await generateSummary({ ...input, transcript, finalContext: [jira] }, automation.providers);
+    assert.ok(automation.requests.length > 2);
+    assert.deepEqual(automation.requests.slice(0, -1), baseline.requests.slice(0, -1));
+    assert.equal(automation.requests.length, baseline.requests.length);
+    assert.match(automation.requests.at(-1)!.messages[1].content, /ABC-42 Delivery check/);
+    assert.deepEqual(result.additionalContext, [jira]);
+});

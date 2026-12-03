@@ -73,7 +73,7 @@ function retryConfirmation(input: unknown): string {
     throw new PluginRouteConflict(retryMessage);
 }
 
-function createDeliveryRoutes(): MeetingPluginRoute[] {
+function createDelivery() {
     const inFlight = new Set<string>();
     const unconfirmed = () => ({ sent: false, status: 'unconfirmed', message: unconfirmedMessage });
 
@@ -133,7 +133,7 @@ function createDeliveryRoutes(): MeetingPluginRoute[] {
         }
     }
 
-    return [
+    const routes: MeetingPluginRoute[] = [
         {
             path: 'status',
             handle(context, meetingId) {
@@ -151,11 +151,21 @@ function createDeliveryRoutes(): MeetingPluginRoute[] {
             handle: (context, meetingId, signal, input) => send(context, meetingId, signal, retryConfirmation(input)),
         },
     ];
+    return { send, routes };
 }
 
 export function createOutgoingWebhooks(): Plugin {
+    const delivery = createDelivery();
     return {
         manifest,
+        automationSteps: [{
+            id: 'send', title: 'Send summary to n8n', timeoutMs: 16000,
+            async run(context, meetingId, _, signal) {
+                const result = await delivery.send(context, meetingId, signal);
+                if (!result.sent) throw new PluginRouteConflict(result.message);
+                return [];
+            },
+        }],
         meetingTabAvailable(context, meetingId) {
             const access = context.outgoingWebhooks!;
             return Boolean(read(access) && typeof access.savedSummary(meetingId)?.text === 'string');
@@ -182,7 +192,7 @@ export function createOutgoingWebhooks(): Plugin {
                     return { valid: true, ...metadata(config) };
                 },
             },
-            ...createDeliveryRoutes(),
+            ...delivery.routes,
         ],
     };
 }

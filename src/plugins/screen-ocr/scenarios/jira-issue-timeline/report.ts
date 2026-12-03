@@ -11,6 +11,7 @@ interface JiraTimelineReport {
         startMs: number;
         endMs: number;
         endEstimated: boolean;
+        audio?: unknown;
     }[];
     firstCaptureMs: number;
     timingNote: string;
@@ -40,4 +41,12 @@ export function readJiraTimelineKeys(storage: Pick<PluginContext['storage'], 're
     const report = storage.read(jiraTimelineReportKey(meetingId)) as { issueKeys?: unknown } | undefined;
     if (!Array.isArray(report?.issueKeys)) return [];
     return Object.freeze([...new Set(report.issueKeys.filter(isIssueKey))]);
+}
+
+export function audioOffsets(audio: unknown) {
+    if (!isRecord(audio) || !isTimestamp(audio.startMs)) return {};
+    return {
+        audioStartOffsetMs: audio.startMs,
+        ...(isTimestamp(audio.endMs) ? { audioEndOffsetMs: audio.endMs } : {}),
+    };
 }

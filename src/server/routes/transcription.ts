@@ -8,6 +8,8 @@ export async function transcriptionRoutes(context: RouteContext): Promise<boolea
             json(200, transcriptions.get(transcription[1]));
         else if (req.method === "POST") {
             const value = await body();
+            if (context.automation.isRunning(transcription[1]))
+                throw new AppError(409, "Wait for automation to finish before transcribing this meeting.");
             if (summaries.isRunning(transcription[1]))
                 throw new AppError(409, "Wait for summary generation to finish before transcribing this meeting again.");
             json(202, transcriptions.start(transcription[1], value));

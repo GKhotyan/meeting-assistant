@@ -2,7 +2,7 @@ import type { Session } from '../../core/meetings/types';
 import { AppError } from '../../core/meetings/types';
 import type { RouteContext } from './context';
 export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
-    const { path, req, body, json, controller, transcriptions, summaries } = context;
+    const { path, req, body, json, controller, transcriptions, summaries, automation } = context;
     const assignment = (session: Session) => controller.projects.resolve(session, context.options.scheduler?.projectRule(session.scheduleId));
     function present(session: Session) {
         const { summaryScheduleId, ...recorded } = session;
@@ -44,6 +44,8 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     }
     const detail = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)$/);
     if (detail && req.method === "DELETE") {
+        if (automation.isRunning(detail[1]))
+            throw new AppError(409, "Wait for automation to finish before deleting this meeting.");
         if (transcriptions.isRunning(detail[1]))
             throw new AppError(409, "Wait for transcription to finish before deleting this meeting.");
         if (summaries.isRunning(detail[1]))
@@ -57,7 +59,8 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
         if (!session)
             throw new AppError(404, "Session not found");
         const pluginTabs = context.plugins.meetingTabs(session.id);
-        json(200, pluginTabs ? { ...present(session), pluginTabs } : present(session));
+        const automationRun = session.scheduleId ? automation.status(session.id) : undefined;
+        json(200, { ...present(session), ...(pluginTabs ? { pluginTabs } : {}), ...(automationRun ? { automation: automationRun } : {}) });
         return true;
     }
     return false;

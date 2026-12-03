@@ -577,6 +577,10 @@ article .muted {
 .schedule-card .delete-session {
   margin:0;
 }
+.schedule-automation-line {
+  white-space:nowrap;
+  overflow-x:auto;
+}
 .settings-form {
   max-width:460px;
   margin-top:28px;
@@ -1109,6 +1113,10 @@ footer {
 .plugins-catalog { display: grid; gap: 1rem; }
 .plugin-card { padding: 1rem; border: 1px solid var(--border, #dce2e8); border-radius: 12px; }
 .plugin-card h3 { margin: 0 0 .5rem; }
+.plugin-card .plugin-enable { background: #157347; }
+.plugin-card .plugin-enable:enabled:hover { background: #0f5d38; }
+.plugin-card .plugin-disable { background: #b42332; }
+.plugin-card .plugin-disable:enabled:hover { background: #941b29; }
 .statistics-grid { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: .75rem 1rem; }
 .statistics-grid dt { font-weight: 600; }
 .statistics-grid dd { margin: 0; overflow-wrap: anywhere; }
@@ -1117,6 +1125,37 @@ footer {
 @media (max-width: 600px) {
   :is(.meeting-tabs, .project-tabs) button { flex: 1 0 auto; min-width: max-content; }
 }
+
+/* Compact meeting overview; secondary recording information stays on demand. */
+#sessions > .meeting-card { padding: 14px 16px; }
+.meeting-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+#sessions .meeting-heading .meeting-title { max-width: 100%; min-width: 0; }
+.meeting-heading .badge { float: none; margin: 0; }
+.meeting-card .meeting-meta { margin: 6px 0; overflow-wrap: anywhere; }
+.meeting-date { font-size: 13px; font-weight: 600; color: var(--ink); }
+.meeting-results { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.meeting-results .transcription-link { display: inline; margin: 0; }
+.meeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
+.meeting-actions button { margin: 0; padding: 6px 10px; font-size: 11px; }
+.meeting-details { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); cursor: auto; }
+.meeting-technical { overflow-wrap: anywhere; }
+
+.jira-settings { margin-top: 1rem; }
+.jira-settings [role="status"]:empty { display: none; }
+.jira-issues { list-style: none; margin: 0; padding: 0; }
+.jira-issues li { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 0; overflow-wrap: anywhere; }
+.jira-issues details { flex-basis: 100%; }
+.jira-issues details p { white-space: pre-wrap; }
+
+#automation-controls { border: 0; min-width: 0; }
+#automation-controls .automation-toggle { display: flex; align-items: center; gap: 8px; }
+#automation-enabled { width: auto; margin: 0; }
+.automation-steps { padding-left: 1.5rem; }
+.automation-steps li { padding: 8px 0; border-top: 1px solid var(--line); }
+.automation-steps li > .muted { display: block; }
+.automation-steps .actions, .automation-add { flex-wrap: wrap; }
+.automation-add select { width: auto; max-width: 100%; }
+#meeting-automation[hidden] { display: none; }
 
 .page-header > div { min-width: 0; }
 #page-title { overflow-wrap: anywhere; }

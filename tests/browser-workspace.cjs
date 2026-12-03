@@ -26,6 +26,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
       }
       return route.fulfill({json:settings});
     }
+    if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[]}});
     if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
     if (path === '/api/schedules') return route.fulfill({json:{schedules:[]}});
     if (path === '/api/sessions') {

@@ -52,6 +52,7 @@ export class Transcriptions {
         renameSync(temporary, path);
     }
     isRunning(id: string) { return this.active.has(id); }
+    isBusy() { return this.active.size > 0; }
     get(id: string): TranscriptionState {
         const path = this.path(id);
         const active = this.active.get(id);

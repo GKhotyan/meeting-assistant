@@ -98,9 +98,9 @@ export function createApp(
         }
       };
       await services.ready;
-      if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins})) return;
+      if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins,automation:services.automation})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,whisper,transcriptions,summaries,overviews,plugins};
+      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,whisper,transcriptions,summaries,overviews,plugins,automation:services.automation};
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
       if (await schedulesRoutes(context)) return;
@@ -115,6 +115,7 @@ export function createApp(
         "/project-overview.js": "project-overview.js",
         "/app.js": "app.js",
         "/schedule-summary.js": "schedule-summary.js",
+        "/schedule-automation.js": "schedule-automation.js",
         "/ai-settings.js": "ai-settings.js",
         "/zoom-settings.js": "zoom-settings.js",
         "/meeting.js": "meeting.js",

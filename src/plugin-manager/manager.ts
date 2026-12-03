@@ -1,4 +1,4 @@
-import type { Plugin, PluginContext, PluginEvent, ContextFragment, SummaryContext } from '../plugin-sdk';
+import type { Plugin, PluginContext, PluginEvent, ContextFragment, SummaryContext, AutomationStepDescriptor } from '../plugin-sdk';
 import { PluginRouteConflict } from '../plugin-sdk';
 import { PluginRegistry } from './registry';
 import { PluginStateStore, type PluginState } from './state-store';
@@ -162,6 +162,45 @@ export class PluginManager {
             }
         }
         return { fragments, warnings: [...warnings] };
+    }
+    automationCatalog(): AutomationStepDescriptor[] {
+        if (this.closing) return [];
+        return [...this.active.keys()].flatMap(id => (this.plugin(id).automationSteps ?? []).map(step => ({
+            id: id + ':' + step.id, title: step.title,
+            ...(step.choices ? { choices: structuredClone(step.choices) } : {}),
+        })));
+    }
+    async runAutomationStep(id: string, meetingId: string, choice: string | undefined, workflowSignal: AbortSignal): Promise<ContextFragment[]> {
+        const [pluginId, stepId] = id.split(':');
+        const plugin = this.plugin(pluginId), activation = this.active.get(pluginId);
+        if (this.closing || !activation) throw new AppError(409, 'Plugin is disabled.');
+        const step = plugin.automationSteps?.find(step => step.id === stepId);
+        if (!step || (step.choices ? !step.choices.some(item => item.id === choice) : choice !== undefined))
+            throw new AppError(409, 'This automation step or scenario is unavailable.');
+        const context = this.context(pluginId);
+        if (!context.meetings.get(meetingId)) throw new AppError(404, 'Session not found');
+        try {
+            const result = await bounded(signal => {
+                const taskSignal = AbortSignal.any([signal, workflowSignal, activation.signal]);
+                taskSignal.throwIfAborted();
+                return step.run(context, meetingId, choice, taskSignal);
+            }, step.timeoutMs ?? this.timeout);
+            if (this.closing || activation.signal.aborted) throw new AppError(409, 'Plugin is disabled.');
+            workflowSignal.throwIfAborted();
+            let bytes = 0;
+            return result.slice(0, 64).flatMap(item => {
+                if (typeof item.source !== 'string' || typeof item.content !== 'string' || !item.content.trim()) return [];
+                const fragment = { pluginId, source: item.source, content: item.content };
+                const size = Buffer.byteLength(JSON.stringify(fragment));
+                if (size > 8192 || bytes + size > 16384) return [];
+                bytes += size;
+                return [fragment];
+            });
+        } catch (error) {
+            if (activation.signal.aborted) throw new AppError(409, 'Plugin is disabled.');
+            if (error instanceof PluginRouteConflict) throw new AppError(409, error.message);
+            throw new AppError(502, 'The plugin automation step failed.');
+        }
     }
     meetingTabs(meetingId: string): string[] | undefined {
         const tabs: string[] = [];

@@ -1,4 +1,4 @@
-import type { JiraCloudConnection, Plugin, PluginContext } from '../../plugin-sdk';
+import { PluginRouteConflict, type JiraCloudConnection, type Plugin, type PluginContext } from '../../plugin-sdk';
 import { jiraClient, parseConnection } from './client';
 import { manifest } from './manifest';
 
@@ -14,8 +14,45 @@ function savedConnection(context: PluginContext) {
 }
 
 export function createJira(transport: typeof fetch = fetch): Plugin {
+    async function loadMeetingIssues(context: PluginContext, meetingId: string, signal: AbortSignal, includeDescription = true) {
+        const keys = context.jira?.issueKeys(meetingId) ?? [];
+        const connection = savedConnection(context);
+        if (!connection || !keys.length)
+            return { configured: Boolean(connection), issues: [], unavailable: [] };
+
+        const client = jiraClient(transport, connection, signal);
+        const results: Awaited<ReturnType<typeof client.issue>>[] = [];
+        let next = 0;
+        async function loadIssues() {
+            while (next < keys.length && !client.expired) {
+                const index = next++;
+                results[index] = await client.issue(keys[index], includeDescription);
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(6, keys.length) }, loadIssues));
+        return {
+            configured: true,
+            issues: results.filter(issue => issue !== undefined),
+            unavailable: keys.filter((_, index) => !results[index]),
+        };
+    }
     return {
         manifest,
+        automationSteps: [{
+            id: 'issues', title: 'Fetch Jira issues', timeoutMs: 16000,
+            async run(context, meetingId, _, signal) {
+                if (!context.jira?.hasIssueTimeline(meetingId))
+                    throw new PluginRouteConflict('Run the Jira issue timeline scenario in Screen OCR before fetching Jira issues.');
+                const result = await loadMeetingIssues(context, meetingId, signal, false);
+                if (!result.configured) throw new PluginRouteConflict('Save a Jira connection first.');
+                if (result.unavailable.length)
+                    throw new PluginRouteConflict('Some Jira issues could not be loaded. Check the Jira connection and project permissions.');
+                return result.issues.map(({ key, summary, status }) => ({
+                    source: 'Jira Cloud',
+                    content: JSON.stringify({ key, title: summary, status }),
+                }));
+            },
+        }],
         meetingTabAvailable: (context, meetingId) => Boolean(context.jira?.issueKeys(meetingId).length),
         routes: [
             {
@@ -44,26 +81,7 @@ export function createJira(transport: typeof fetch = fetch): Plugin {
             {
                 path: 'issues', method: 'POST', timeoutMs: 16000,
                 async handle(context, meetingId, signal) {
-                    const keys = context.jira?.issueKeys(meetingId) ?? [];
-                    const connection = savedConnection(context);
-                    if (!connection || !keys.length)
-                        return { configured: Boolean(connection), issues: [], unavailable: [] };
-
-                    const client = jiraClient(transport, connection, signal);
-                    const results: Awaited<ReturnType<typeof client.issue>>[] = [];
-                    let next = 0;
-                    async function loadIssues() {
-                        while (next < keys.length && !client.expired) {
-                            const index = next++;
-                            results[index] = await client.issue(keys[index]);
-                        }
-                    }
-                    await Promise.all(Array.from({ length: Math.min(6, keys.length) }, loadIssues));
-                    return {
-                        configured: true,
-                        issues: results.filter(issue => issue !== undefined),
-                        unavailable: keys.filter((_, index) => !results[index]),
-                    };
+                    return loadMeetingIssues(context, meetingId, signal);
                 },
             },
         ],
