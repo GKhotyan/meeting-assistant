@@ -6,6 +6,23 @@ window.MeetingView = (() => {
   const element = id => document.getElementById(id);
   const endpoint = () => '/api/sessions/' + encodeURIComponent(id);
   const fileUrl = (sessionId, fileId) => '/api/sessions/' + encodeURIComponent(sessionId) + '/files/' + encodeURIComponent(fileId);
+  const transcriptionCopy = {
+    deepgram: {
+      note: 'The selected audio is sent to Deepgram using your saved key. Provider charges may apply.',
+      missing: 'Save a Deepgram API key in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure Deepgram in Settings',
+    },
+    whisper: {
+      note: 'Audio is processed locally by the configured Whisper server. No Deepgram key is required.',
+      missing: 'Set the Whisper server URL in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure Whisper in Settings',
+    },
+    gigaam: {
+      note: 'GigaAM-v3 processes Russian audio on your configured server and returns timestamped segments.',
+      missing: 'Set the GigaAM-v3 server URL in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure GigaAM-v3 in Settings',
+    },
+  };
   const time = seconds => {
     const whole = Math.max(0, Math.floor(seconds));
     const hours = Math.floor(whole / 3600);
@@ -96,15 +113,17 @@ window.MeetingView = (() => {
       language.append(option);
     }
     if ([...language.options].some(option => option.value === previousLanguage)) language.value = previousLanguage;
-    element('transcription-provider-note').textContent = provider?.id === 'whisper'
-      ? 'Audio is processed locally by the configured Whisper server. No Deepgram key is required.'
-      : 'The selected audio is sent to Deepgram using your saved key. Provider charges may apply.';
+    const providerCopy = transcriptionCopy[provider?.id] || transcriptionCopy.deepgram;
+    element('transcription-provider-note').textContent = providerCopy.note;
     element('transcription-submit').disabled = !loaded || locked || !available || !configured;
     element('transcription-submit').textContent = running ? 'Transcribing…' : ['failed','interrupted'].includes(state?.status) ? 'Retry transcription' : state?.transcript ? 'Transcribe again' : 'Get transcription';
-    element('transcription-settings').hidden = !loaded || configured;
+    const settings = element('transcription-settings');
+    settings.hidden = !loaded || configured;
+    settings.href = provider?.id === 'gigaam' ? '#settings/gigaam' : '#settings';
+    settings.textContent = providerCopy.settingsLabel;
     const status = element('transcription-status');
     status.className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' : state?.error || (!available ? 'Transcription is available after recording completes with a finalized audio file.' : !configured ? (provider?.id === 'whisper' ? 'Configure the local Whisper server in the installation settings.' : 'Save a Deepgram API key in Settings to transcribe this meeting.') : state?.status === 'completed' ? 'Transcript ready.' : 'No transcription yet.');
+    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' : state?.error || (!available ? 'Transcription is available after recording completes with a finalized audio file.' : !configured ? providerCopy.missing : state?.status === 'completed' ? 'Transcript ready.' : 'No transcription yet.');
     const transcript = state?.transcript;
     const nextKey = JSON.stringify(transcript || null);
     if (nextKey !== resultKey) {
@@ -169,10 +188,10 @@ window.MeetingView = (() => {
   async function load() {
     const current = generation, meetingId = id, request = ++requestNumber;
     try {
-      const [meeting, transcription, catalog, settings] = await Promise.all([api(endpoint()),api(endpoint() + '/transcription'),api('/api/providers'),api('/api/settings/deepgram')]);
+      const [meeting, transcription, catalog] = await Promise.all([api(endpoint()),api(endpoint() + '/transcription'),api('/api/providers')]);
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       const first = !loaded;
-      session = meeting; state = transcription; providers = catalog.stt || []; configured = settings.configured; loaded = true;
+      session = meeting; state = transcription; providers = catalog.stt || []; loaded = true;
       if (first && state.options?.provider) selectedProvider = state.options.provider;
       const providerSelect = element('transcription-provider');
       const oldProvider = selectedProvider;
@@ -203,7 +222,10 @@ window.MeetingView = (() => {
       const settings = /^#settings(?:\/([a-z][a-z0-9-]*))?$/.exec(location.hash);
       if (settings) {
         switchTab('settings');
-        if (settings[1]) element('plugin-settings-' + settings[1])?.scrollIntoView();
+        if (settings[1]) {
+          const target = settings[1] === 'gigaam' ? element('gigaam-form') : element('plugin-settings-' + settings[1]);
+          target?.scrollIntoView();
+        }
       } else {
         void Projects.routeWorkspace();
       }

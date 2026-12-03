@@ -42,24 +42,27 @@ Start the server on the Mac loopback interface:
 
 Leave this process running while using local transcription. In its startup output, verify `GPU name: Apple M1 Pro` and `using Metal backend` on the tested M1 Pro. The model identity is supplied by installation configuration because the HTTP response does not identify the loaded weights.
 
-## Connect Docker Compose
+## Connect Meeting Assistant
 
-Docker Desktop for Mac exposes the host to the app container as `host.docker.internal`. In the Compose installation environment, set:
+Open **Settings → Whisper (local)** next to **Deepgram**. Choose **Use Docker Desktop address** to fill in `http://host.docker.internal:18178`. Docker Desktop for Mac uses this hostname to reach the Mac from the app container. For a native Meeting Assistant process on the same Mac, enter `http://127.0.0.1:18178`.
+
+Select **Check connection** to check the entered address from the backend. When the model is ready, select **Save address** to use it for new transcription jobs immediately. **Reset address** restores the installation address if one was supplied. Keep port 18178 on Mac loopback.
+
+For deployments that supply the initial address through Compose, set this in the existing installation environment file:
 
 ```dotenv
 WHISPER_SERVER_URL=http://host.docker.internal:18178
 ```
 
-Set this in the existing environment file used by your installation. The setting contains only the local server address, not a credential. Recreate the app service so it receives the environment value. Do not publish port 18178 to the network. The server itself listens only on Mac loopback.
+Recreate the app service after changing its environment. A URL saved in Settings takes precedence.
 
-Check connectivity from the app container, replacing `meeting-assistant-app-1` with its name if needed:
+You can also check connectivity from the app container:
 
 ```sh
-docker exec meeting-assistant-app-1 \
-  curl -i http://host.docker.internal:18178/health
+docker compose exec -T app curl -i http://host.docker.internal:18178/health
 ```
 
-HTTP 200 with `{"status":"ok"}` means the model is ready. HTTP 503 with `{"status":"loading model"}` means wait for model loading and check again. Meeting Assistant also provides **Settings → Whisper → Check connection**, which runs the readiness check from the backend.
+HTTP 200 with `{"status":"ok"}` means the model is ready. HTTP 503 with `{"status":"loading model"}` means wait for model loading and check again. To check the server in a browser on the Mac, open `http://127.0.0.1:18178/health`.
 
 ## Run the first transcription
 

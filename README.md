@@ -2,13 +2,11 @@
 
 **An extensible, self-hosted AI meeting platform. Simple by default, powerful through plugins.**
 
-Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and turns completed recordings into readable transcripts through Deepgram Nova-3 or local Whisper. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface; deploy locally with Docker or on your own Linux server.
+Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and transcribes completed recordings with Deepgram Nova-3, local Whisper, or local GigaAM-v3. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface. Deploy locally with Docker or on your own Linux server.
 
 Recordings, transcripts, and summaries are stored on your host. External processing is optional: audio is sent to Deepgram only when you start transcription, and transcript text is sent to OpenAI or z.ai only when you start summary generation. Recording itself requires no transcription API key.
 
 [Architecture](docs/architecture.md) · [Plugin development](docs/plugin-development.md) · [Provider development](docs/provider-development.md) · [Contributing](CONTRIBUTING.md) · [Validation notes](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-![Manual meeting recording through Record a meeting, with a demonstration meeting name, Zoom link, bot name, and capture mode](docs/images/manual-recording.png)
 
 ## Features
 
@@ -19,13 +17,13 @@ Recordings, transcripts, and summaries are stored on your host. External process
 - **Recurring meetings** — choose weekdays, local time, time zone, bot name, and recording mode; the bot joins automatically while the service is running.
 - **Optional Zoom account** — sign in from Settings, complete additional verification in the server browser, and reuse an encrypted session across container restarts. Meeting names remain configurable when Zoom permits renaming.
 - **Deepgram transcription** — Nova-3 speech recognition with language selection, formatted text, timestamps, and optional speaker diarization. Click a timestamp to play the corresponding audio.
-- **Local Whisper transcription** — batch transcription of completed recordings in Russian with timed segments. [Install and configure whisper.cpp on macOS](docs/whisper.md).
+- **Local transcription** — Whisper and GigaAM-v3 can transcribe completed recordings in Russian with timed segments. [Set up Whisper](docs/whisper.md) · [Set up GigaAM-v3](docs/gigaam.md)
 - **Persistent transcripts** — results and processing status are saved alongside each recording and remain available after a restart.
 - **Meeting summaries** — manually generate summaries through OpenAI or z.ai, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
 - **Built-in plugins** — enable Transcript Statistics in Settings to add word, segment and anonymous-speaker metrics to the meeting page. Disabled by default; no external requests or restart required.
-- **Optional external processing** — recording works without a Vexa account or transcription API key; configure your own Deepgram key when you need transcripts.
+- **Optional external processing** — recording and local transcription work without a Vexa account or transcription API key. Configure a Deepgram key to use cloud transcription.
 
-The default participant name is **Engineering Assistant**. You can change it in the interface independently of the application name.
+Scheduled meetings let you choose the participant name and recording mode in **Schedule**. The default name for a new schedule is **Engineering Assistant**.
 
 ## Quick start
 
@@ -35,7 +33,9 @@ Install and start Docker Desktop (macOS), or Docker Engine with Compose (Linux),
 docker compose up --build -d
 ```
 
-Open **http://localhost:8088**, click **Record a meeting**, enter a meeting name and Zoom meeting link, choose a recording mode, and start recording. Admit **Engineering Assistant** from the waiting room if needed. The host machine must remain awake and Docker must keep running.
+Open **http://localhost:8088**, click **Record a meeting**, and enter a Zoom meeting link. The default bot name is **Assistant** and the default mode is **Audio only**. Start recording and admit the bot from the waiting room if needed. The host machine must remain awake and Docker must keep running.
+
+Choose a meeting under **From Schedule** to fill in its Zoom link, bot name, project, and recording mode. The template supplies the recording title.
 
 To stop the application gracefully:
 

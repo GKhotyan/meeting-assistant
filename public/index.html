@@ -14,6 +14,7 @@
 <script defer src="/projects.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/ai-settings.js"></script>
+<script defer src="/local-stt-settings.js"></script>
 <script defer src="/zoom-settings.js"></script>
 </head>
 <body>
@@ -43,6 +44,7 @@
     <nav id="project-tabs" class="project-tabs" role="tablist" aria-label="Project information" hidden>
       <button id="project-tab-meetings" role="tab" aria-selected="true" aria-controls="project-meetings">Meetings</button>
       <button id="project-tab-overview" role="tab" aria-selected="false" aria-controls="project-overview" tabindex="-1">Overview</button>
+      <button id="project-tab-jira" role="tab" aria-selected="false" aria-controls="project-jira" tabindex="-1" hidden>Jira</button>
     </nav>
     <div id="project-heading" class="section-title" hidden><a href="#projects" class="back-link">← All projects</a><button id="project-rename" type="button" class="secondary">Rename</button></div>
     <form id="project-form" class="actions project-form"><label>Project name<input id="project-name" required maxlength="100" /></label><button id="project-submit">Create project</button><button id="project-cancel" type="button" class="secondary" hidden>Cancel</button></form>
@@ -83,6 +85,7 @@
         </nav>
       </section>
     </section>
+    <section id="project-jira" role="tabpanel" aria-labelledby="project-tab-jira" hidden></section>
   </section>
   <section id="panel-meeting" hidden aria-label="Meeting details">
     <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
@@ -204,10 +207,6 @@
       <h2 id="plugins-title">Plugins</h2><p class="muted">Enable built-in extensions without restarting the application. Providers remain available independently.</p>
       <div id="plugins-catalog" class="plugins-catalog">Loading plugins…</div><p id="plugins-feedback" class="error" role="status"></p>
     </section>
-    <section class="settings-card" aria-labelledby="recording-settings-title">
-    <h2 id="recording-settings-title">Recording preferences</h2><p class="muted">Defaults for your next meeting. Changes do not affect a recording in progress.</p>
-    <form id="settings-form" class="settings-form"><label>Bot name<input id="settings-bot" required maxlength="100" /></label><label>Default recording mode<select id="settings-mode"><option value="video">Full video</option><option value="screenshots">Screenshots every 15 seconds</option><option value="audio">Audio only</option></select></label><p class="muted">Audio is recorded in every mode. Scheduled meetings use their own recording mode and bot name.</p><button type="submit">Save settings</button></form>
-    </section>
     <form id="zoom-form" class="settings-form integration-settings settings-card" aria-labelledby="zoom-title">
       <div class="zoom-field-heading"><h2 id="zoom-title">Zoom account <span class="muted">Optional</span></h2><span class="field-help"><button class="field-help-button" type="button" aria-label="About the bot Zoom account" aria-describedby="zoom-account-help">?</button><span class="field-help-tooltip" id="zoom-account-help" role="tooltip">Use the email and password of a separate Zoom account registered specifically for your bot. Signing up is straightforward. Connecting an account is optional, but may improve the bot’s chances of passing Zoom’s checks and joining meetings. It does not guarantee admission.</span></span></div>
       <p class="muted">Connect an account for future meetings, or leave disconnected to join as a guest. Each meeting keeps its own bot name when Zoom permits it.</p>
@@ -228,6 +227,38 @@
       <p id="deepgram-help" class="muted">Keys are encrypted on this server. Leave the field empty to check the saved key. Checking a new key does not save it or send recordings.</p>
       <div class="actions"><button id="deepgram-save" type="submit" disabled>Save key</button><button id="deepgram-check" class="secondary" type="button" disabled>Check connection</button><button id="deepgram-remove" class="secondary" type="button" disabled>Remove key</button></div>
       <p id="deepgram-feedback" role="status" aria-live="polite"></p>
+    </form>
+    <form id="whisper-form" class="settings-form integration-settings settings-card" aria-labelledby="whisper-title">
+      <h2 id="whisper-title">Whisper (local)</h2>
+      <p class="muted">Transcribe completed recordings through your own whisper.cpp server.</p>
+      <label for="whisper-address">Whisper server URL</label>
+      <input id="whisper-address" type="url" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://host.docker.internal:18178" aria-describedby="whisper-help" required disabled />
+      <p id="whisper-help" class="muted">Enter the address Meeting Assistant can use to reach whisper.cpp. If Meeting Assistant runs in Docker Desktop and Whisper runs directly on the same computer, use the Docker Desktop address.</p>
+      <p id="whisper-loopback" class="muted" role="status" hidden>If Meeting Assistant runs in Docker, this address points to the app container itself. Use the Docker Desktop address to reach Whisper on the host computer.</p>
+      <div class="actions">
+        <button id="whisper-preset" class="secondary" type="button" disabled>Use Docker Desktop address</button>
+        <button id="whisper-check" class="secondary" type="button" disabled>Check connection</button>
+        <button id="whisper-save" type="submit" disabled>Save address</button>
+        <button id="whisper-reset" class="secondary" type="button" hidden>Reset address</button>
+      </div>
+      <p id="whisper-status" class="muted" role="status">Loading Whisper settings…</p>
+      <p id="whisper-feedback" role="status" aria-live="polite"></p>
+    </form>
+    <form id="gigaam-form" class="settings-form integration-settings settings-card" aria-labelledby="gigaam-title">
+      <h2 id="gigaam-title">GigaAM-v3 (local)</h2>
+      <p class="muted">Transcribe completed Russian-language recordings through your own gigastt server.</p>
+      <label for="gigaam-address">GigaAM-v3 server URL</label>
+      <input id="gigaam-address" type="url" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://localhost:9876" aria-describedby="gigaam-help" required disabled />
+      <p id="gigaam-help" class="muted">Enter the address Meeting Assistant can use to reach gigastt. If both run directly on the same computer, use http://localhost:9876. If Meeting Assistant runs in Docker Desktop and gigastt runs on the host computer, use the Docker Desktop address.</p>
+      <p id="gigaam-loopback" class="muted" role="status" hidden>If Meeting Assistant runs in Docker, this address points to the app container itself. Use the Docker Desktop address to reach gigastt on the host computer.</p>
+      <div class="actions">
+        <button id="gigaam-preset" class="secondary" type="button" disabled>Use Docker Desktop address</button>
+        <button id="gigaam-check" class="secondary" type="button" disabled>Check connection</button>
+        <button id="gigaam-save" type="submit" disabled>Save address</button>
+        <button id="gigaam-reset" class="secondary" type="button" hidden>Reset address</button>
+      </div>
+      <p id="gigaam-status" class="muted" role="status">Loading GigaAM-v3 settings…</p>
+      <p id="gigaam-feedback" role="status" aria-live="polite"></p>
     </form>
     <section id="ai-settings" class="integration-settings ai-settings settings-card" aria-labelledby="ai-title">
       <h2 id="ai-title">AI models</h2>
@@ -298,19 +329,15 @@
   <p id="expanded-prompt-count" class="prompt-count">0 / 8,000 characters</p>
   <div class="actions"><button id="apply-summary-prompt" type="button">Use instructions</button><button id="cancel-summary-prompt" type="button" class="secondary">Cancel</button></div>
 </dialog>
-<dialog id="record-dialog" aria-labelledby="record-title"><div class="drawer-heading"><div><span class="eyebrow">NEW MEETING</span><h2 id="record-title">Record a meeting</h2></div><button type="button" id="close-record" class="icon-button" aria-label="Close recording panel">×</button></div><p class="muted drawer-intro">Invite your assistant. Stay in the conversation.</p>
+<dialog id="record-dialog" aria-labelledby="record-title"><div class="drawer-heading"><div><span class="eyebrow">NEW MEETING</span><h2 id="record-title">Record a meeting</h2></div><button type="button" id="close-record" class="icon-button" aria-label="Close recording panel">×</button></div><p class="muted drawer-intro">Every recording mode includes audio.</p>
+        <fieldset id="record-presets" hidden>
+          <legend>From Schedule</legend>
+          <div id="record-preset-buttons"></div>
+          <p id="record-preset-feedback" class="error" role="status" hidden></p>
+        </fieldset>
         <p id="record-notice" role="status" aria-live="polite" hidden></p>
         <form id="join">
-          <label>Meeting name<input id="meetingName" name="meetingName" maxlength="100" required value="Meeting" /></label>
-          <label>Project<select id="record-project" aria-describedby="record-project-feedback"><option value="">No project</option></select><span id="record-project-feedback" class="error" role="status"></span></label>
           <label
-            >Bot name<input
-              id="botName"
-              name="botName"
-              maxlength="100"
-              required
-              value="Engineering Assistant" /></label
-          ><label
             >Zoom meeting link<input
               id="meetingUrl"
               name="meetingUrl"
@@ -319,14 +346,15 @@
               autocomplete="off"
               required
           /></label>
-          <label>Screen capture
-            <select id="recordingMode" name="recordingMode">
+          <label>Bot name<input id="record-bot" name="botName" maxlength="100" required value="Assistant" /></label>
+          <label>Project<select id="record-project" aria-describedby="record-project-feedback"><option value="">No project</option></select><span id="record-project-feedback" class="error" role="status"></span></label>
+          <label>Recording mode
+            <select id="record-mode">
+              <option value="audio">Audio only</option>
               <option value="video">Full video</option>
               <option value="screenshots">Screenshots every 15 seconds</option>
-              <option value="audio">Audio only</option>
             </select>
           </label>
-          <p class="muted">Audio is recorded in every mode. Audio only saves no video or screenshots. Your choice is saved for future meetings.</p>
           <div class="actions">
             <button id="start" type="submit">Join and record</button
             >
@@ -334,7 +362,7 @@
         </form>
         <p class="muted">
           One meeting at a time. Recording continues if you close this
-          page. Video and screenshots capture the Zoom meeting screen.
+          page.
         </p>
 
 </dialog>

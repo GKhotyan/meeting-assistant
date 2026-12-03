@@ -1,17 +1,11 @@
 import { PluginRouteConflict, type JiraCloudConnection, type Plugin, type PluginContext } from '../../plugin-sdk';
-import { jiraClient, parseConnection } from './client';
+import { jiraClient, parseConnection, savedConnection } from './client';
 import { manifest } from './manifest';
+import { projectRoutes } from './project';
 
 const metadata = (config?: JiraCloudConnection) => ({
     configured: Boolean(config), baseUrl: config?.baseUrl ?? '', email: config?.email ?? '',
 });
-
-function savedConnection(context: PluginContext) {
-    const saved = context.jira?.connection.get();
-    const validated = parseConnection(saved);
-    if (saved && !validated) throw Error('Invalid saved Jira connection');
-    return validated;
-}
 
 export function createJira(transport: typeof fetch = fetch): Plugin {
     async function loadMeetingIssues(context: PluginContext, meetingId: string, signal: AbortSignal, includeDescription = true) {
@@ -55,6 +49,7 @@ export function createJira(transport: typeof fetch = fetch): Plugin {
         }],
         meetingTabAvailable: (context, meetingId) => Boolean(context.jira?.issueKeys(meetingId).length),
         routes: [
+            ...projectRoutes(transport),
             {
                 scope: 'settings', path: 'connection', method: 'GET',
                 handle: context => metadata(savedConnection(context)),

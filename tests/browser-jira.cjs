@@ -53,6 +53,11 @@ async function run() {
       if (req.headers.authorization !== 'Basic ' + Buffer.from('user@example.com:' + token).toString('base64'))
         return send(401, { message: 'private upstream error' });
       if (req.url === '/rest/api/2/myself') return send(200, { accountId: 'fixture' });
+      if (req.url === '/rest/api/3/project/PIM')
+        return send(200, { id: '10001', key: 'PIM', name: 'Product Information' });
+      if (req.url === '/rest/api/3/project/10001/statuses')
+        return send(200, [{ name: 'Bug', statuses: [{ name: 'Open' }, { name: 'Verified' }] },
+          { name: 'Task', statuses: [{ name: 'Open' }] }]);
       if (req.url.startsWith('/rest/api/3/issue/ABC-1?')) {
         issueStarted?.();
         await holdIssue;
@@ -66,6 +71,8 @@ async function run() {
     });
     const mockUrl = await listen(mock);
     const controller = new Controller(root, () => { throw Error('No Zoom joins allowed'); });
+    const pim = controller.projects.create('PIM');
+    const hrm = controller.projects.create('HRM');
     app = createApp(controller, { publicDir: join(__dirname, '../public'), password: 'app-fixture',
       jiraFetch: (url, init) => {
         const target = new URL(url);
@@ -221,8 +228,38 @@ async function run() {
     await open('with-frames');
     await fetchButton.waitFor();
     assert.equal(await page.getByText('Checkout', { exact: true }).count(), 0);
+
+    const projectUrl = project => url + '/#project/' + project.id;
+    await page.goto(projectUrl(pim));
+    const tabs = page.getByRole('tablist', { name: 'Project information' });
+    const projectTab = tabs.getByRole('tab', { name: 'Jira', exact: true });
+    await projectTab.click();
+    await page.waitForURL(projectUrl(pim) + '/jira');
+    const projectKey = page.getByLabel('Jira project key');
+    const loadStatuses = page.getByRole('button', { name: 'Load statuses' });
+    await projectKey.fill('pim');
+    await page.getByRole('button', { name: 'Save project link' }).click();
+    await page.getByText('Product Information (PIM)', { exact: true }).waitFor();
+    assert.equal(calls.at(-1), '/rest/api/3/project/PIM');
+    await loadStatuses.click();
+    await page.getByRole('heading', { name: 'Bug' }).waitFor();
+    await page.getByRole('heading', { name: 'Task' }).waitFor();
+    await page.getByText('Verified', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Open', { exact: true }).count(), 2);
+    await page.reload();
+    await projectKey.waitFor();
+    assert.equal(await projectKey.inputValue(), 'PIM');
+    await page.goto(projectUrl(hrm) + '/jira');
+    await projectKey.waitFor();
+    assert.equal(await projectKey.inputValue(), '');
+    assert.equal(await loadStatuses.isDisabled(), true);
+    assert.equal((await toggle(false)).status(), 200);
+    await page.evaluate(() => PluginUI.refresh());
+    await page.waitForURL(projectUrl(hrm));
+    assert.equal(await projectTab.isVisible(), false);
+    assert.equal(await projectKey.count(), 0);
     assert.deepEqual(errors, []);
-    console.log('Jira browser smoke passed: encrypted settings, saved keys with OCR disabled, explicit fetch and disable race.');
+    console.log('Jira browser smoke passed: meeting issues, project binding, grouped statuses and activation gating.');
   } finally {
     await browser?.close();
     if (app?.listening) await close(app);

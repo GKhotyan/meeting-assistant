@@ -7,8 +7,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   let failStart = false;
-  let releaseSettings, settingsPending;
-  let settings = { botName: 'Workspace bot', recordingMode: 'video' };
+  const legacySettings = { botName: 'Workspace bot', recordingMode: 'video' };
+  const recordingSettingsRequests = [];
+  const savedSchedules = [
+    { id: 'planning', name: 'Weekly planning', meetingUrl: 'https://zoom.us/j/12345678901',
+      projectId: 'product', botName: 'Planning bot', recordingMode: 'video', enabled: false,
+      weekdays: [1], time: '10:00', timeZone: 'Europe/Moscow' },
+    { id: 'design', name: 'Design sync', meetingUrl: 'https://zoom.us/j/12345678902',
+      recordingMode: 'audio', enabled: true, weekdays: [2], time: '10:00', timeZone: 'Europe/Moscow' },
+  ];
   let sessions = [
     { id:'daily', meetingName:'Product standup', botName:'Workspace bot', status:'completed', createdAt:'2026-10-28T07:00:00Z', endedAt:'2026-10-28T07:30:00Z', files:[{id:'audio',kind:'audio',bytes:1048576}] },
     { id:'review', meetingName:'Design review', botName:'Workspace bot', status:'completed', createdAt:'2026-10-27T12:00:00Z', endedAt:'2026-10-27T13:00:00Z', files:[] }
@@ -19,16 +26,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     if (path === '/api/settings/zoom') return route.fulfill({json:{status:'disconnected',connected:false}});
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
     if (path === '/api/settings/deepgram') return route.fulfill({json:{configured:false}});
+    if (path === '/api/settings/whisper' || path === '/api/settings/gigaam') return route.fulfill({json:{address:'',source:null}});
     if (path === '/api/settings') {
-      if (request.method() === 'PUT') {
-        if (settingsPending) { const pending = settingsPending; settingsPending = null; await pending; }
-        settings = {...settings, ...request.postDataJSON()};
-      }
-      return route.fulfill({json:settings});
+      recordingSettingsRequests.push(request.method());
+      return route.fulfill({json:legacySettings});
     }
     if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[]}});
-    if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
-    if (path === '/api/schedules') return route.fulfill({json:{schedules:[]}});
+    if (path === '/api/projects') return route.fulfill({json:{projects:[{id:'product',name:'Product'}]}});
+    if (path === '/api/schedules') return route.fulfill({json:{schedules:savedSchedules}});
     if (path === '/api/sessions') {
       if (request.method() === 'POST' && failStart) return route.fulfill({status:409,json:{error:'A meeting is already active.'}});
       if (request.method() === 'POST') sessions.unshift({id:'active', ...request.postDataJSON(),status:'joining',createdAt:new Date().toISOString(),files:[]});
@@ -49,42 +54,63 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     await page.getByText('No matching meetings',{exact:true}).waitFor();
     await page.getByRole('searchbox').fill('');
     await page.getByRole('button',{name:'Record a meeting',exact:true}).click();
-    await page.locator('#meetingName').fill('Weekly planning');
+    const dialog = page.getByRole('dialog',{name:'Record a meeting'});
+    const mode = dialog.getByLabel('Recording mode');
+    await mode.waitFor({timeout:3000});
+    assert.equal(await mode.inputValue(),'audio');
+    const bot = dialog.getByLabel('Bot name');
+    await bot.waitFor({timeout:3000});
+    assert.equal(await bot.inputValue(),'Assistant');
+    assert.equal(await dialog.getByLabel('Meeting name').count(),0);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#record-dialog').isVisible(),false);
     assert.equal(await page.getByRole('button',{name:'Record a meeting',exact:true}).evaluate(e=>e===document.activeElement),true);
-    settingsPending = new Promise(resolve => { releaseSettings = resolve; });
-    await page.getByRole('button',{name:'Record a meeting',exact:true}).click();
-    await page.locator('#botName').fill('Pending bot');
-    await page.locator('#meetingName').focus();
-    await page.keyboard.press('Escape');
-    await page.getByRole('tab',{name:'Settings',exact:true}).click();
-    await page.locator('#settings-bot').fill('Unsaved draft');
-    releaseSettings();
-    await page.waitForFunction(()=>document.getElementById('notice').textContent.includes('Settings saved'));
-    assert.equal(await page.locator('#settings-bot').inputValue(),'Unsaved draft');
-    await page.locator('#settings-bot').fill('New assistant');
-    await page.locator('#settings-mode').selectOption('audio');
-    await page.getByRole('button',{name:'Save settings',exact:true}).click();
-    await page.getByText('Settings saved for future meetings.',{exact:true}).waitFor();
-    assert.equal(settings.botName,'New assistant');
     await page.getByRole('tab',{name:'Schedule',exact:true}).click();
     await page.getByRole('button',{name:'Add meeting',exact:true}).click();
     await page.locator('#schedule-name').fill('Keep this draft');
+    assert.equal(await page.locator('#schedule-mode').inputValue(),'video');
     await page.evaluate(() => refresh());
     assert.equal(await page.locator('#schedule-name').inputValue(),'Keep this draft');
     await page.getByRole('tab',{name:'Meetings',exact:true}).click();
     await page.screenshot({path:(process.env.OUTPUT_DIR || '/tmp') + '/workspace-desktop.png',fullPage:true});
     await page.getByRole('button',{name:'Record a meeting',exact:true}).click();
-    assert.equal(await page.locator('#botName').inputValue(),'New assistant');
-    await page.locator('#meetingUrl').fill('https://zoom.us/j/12345678901');
+    const planning = dialog.getByRole('button',{name:'Weekly planning',exact:true});
+    const design = dialog.getByRole('button',{name:'Design sync',exact:true});
+    await planning.click({timeout:3000});
+    assert.equal(await planning.getAttribute('aria-pressed'),'true');
+    assert.equal(await bot.inputValue(),'Planning bot');
+    assert.equal(await page.locator('#meetingUrl').inputValue(),'https://zoom.us/j/12345678901');
+    assert.equal(await page.locator('#record-project').inputValue(),'product');
+    assert.equal(await mode.inputValue(),'video');
+    await design.press('Enter');
+    assert.equal(await planning.getAttribute('aria-pressed'),'false');
+    assert.equal(await design.getAttribute('aria-pressed'),'true');
+    assert.equal(await bot.inputValue(),'Assistant');
+    assert.equal(await page.locator('#meetingUrl').inputValue(),'https://zoom.us/j/12345678902');
+    assert.equal(await page.locator('#record-project').inputValue(),'');
+    assert.equal(await mode.inputValue(),'audio');
+    await page.locator('#meetingUrl').fill('https://zoom.us/j/12345678903');
+    assert.equal(await design.getAttribute('aria-pressed'),'false');
+    await planning.click();
+    await bot.fill('One-off assistant');
+    await mode.selectOption('screenshots');
+    assert.equal(await planning.getAttribute('aria-pressed'),'true');
+    assert.equal(sessions.length,2);
     failStart = true;
     await page.getByRole('button',{name:'Join and record',exact:true}).click();
     await page.locator('#record-notice').filter({hasText:'A meeting is already active.'}).waitFor({timeout:3000});
     failStart = false;
     await page.getByRole('button',{name:'Join and record',exact:true}).click();
     await page.locator('#active-session').waitFor();
+    assert.equal(sessions[0].botName,'One-off assistant');
+    assert.equal(sessions[0].recordingMode,'screenshots');
+    assert.equal(sessions[0].meetingName,'Weekly planning');
+    assert.equal(sessions[0].meetingUrl,'https://zoom.us/j/12345678901');
+    assert.equal(sessions[0].projectId,'product');
+    assert.equal(sessions[0].scheduleId,undefined);
+    assert.deepEqual(recordingSettingsRequests,[]);
     await page.getByRole('tab',{name:'Settings',exact:true}).click();
+    assert.equal(await page.getByRole('heading',{name:'Recording preferences'}).count(),0);
     assert.equal(await page.locator('#stop').isVisible(),true);
     await page.getByRole('tab',{name:'Meetings',exact:true}).click();
     await page.getByRole('searchbox').fill('no-match');
@@ -96,9 +122,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     await page.screenshot({path:(process.env.OUTPUT_DIR || '/tmp') + '/workspace-mobile.png',fullPage:true});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await page.getByRole('button',{name:'Record a meeting',exact:true}).click();
-    assert.equal(await page.evaluate(()=>document.querySelector('dialog').getBoundingClientRect().right>innerWidth),false);
+    await planning.waitFor();
+    assert.equal(await mode.inputValue(),'audio');
+    assert.equal(await bot.inputValue(),'Assistant');
+    assert.equal(await dialog.evaluate(element =>
+      element.getBoundingClientRect().right > innerWidth || element.scrollWidth > element.clientWidth),false);
     await page.keyboard.press('Escape');
     assert.deepEqual(errors,[]);
-    console.log('WORKSPACE_PASS: navigation, search/polling, keyboard drawer, settings, start/stop, mobile');
+    console.log('WORKSPACE_PASS: navigation, search/polling, keyboard drawer, schedule presets, settings, start/stop, mobile');
   } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

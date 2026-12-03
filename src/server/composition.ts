@@ -3,11 +3,13 @@ import type { Controller, MeetingAccountStore } from '../core/meetings/controlle
 import { ZoomSettings, validateZoomState } from '../infrastructure/settings/zoom-settings';
 import { AISettings } from '../infrastructure/settings/ai';
 import { DeepgramSettings } from '../infrastructure/settings/deepgram';
+import { LocalSTTSettings } from '../infrastructure/settings/local-stt';
 import { Transcriptions } from '../core/transcription/service';
 import { ProjectAnswerHistory } from '../core/projects/answer-history';
 import { ProjectOverviews } from '../core/projects/overview';
 import { Summaries } from '../core/summary/service';
 import { WhisperProvider } from '../providers/stt/whisper';
+import { GigaAMProvider } from '../providers/stt/gigaam';
 import { STTRegistry } from '../providers/stt/registry';
 import { DeepgramProvider } from '../providers/stt/deepgram';
 import { LLMRegistry } from '../providers/llm/registry';
@@ -33,14 +35,22 @@ export function composeServices(controller: Controller, options: {
     zoom?: ZoomConnection;
     deepgramFetch?: typeof fetch;
     whisperOrigin?: string;
+    gigaamOrigin?: string;
     aiFetch?: typeof fetch;
     jiraFetch?: typeof fetch;
     schedules?: () => (SummarySchedule & { automation?: AutomationConfig })[];
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
     const ai = new AISettings(controller.root), deepgram = new DeepgramSettings(controller.root);
-    const whisper = new WhisperProvider(options.whisperOrigin);
-    const stt = new STTRegistry([new DeepgramProvider(deepgram, options.deepgramFetch), whisper]);
+    const whisperSettings = new LocalSTTSettings(controller.root, 'whisper', options.whisperOrigin);
+    const whisper = new WhisperProvider(() => whisperSettings.address());
+    const gigaamSettings = new LocalSTTSettings(controller.root, 'gigaam', options.gigaamOrigin);
+    const gigaam = new GigaAMProvider(() => gigaamSettings.address());
+    const localSTT = {
+        whisper: { provider: whisper, settings: whisperSettings },
+        gigaam: { provider: gigaam, settings: gigaamSettings },
+    };
+    const stt = new STTRegistry([new DeepgramProvider(deepgram, options.deepgramFetch), whisper, gigaam]);
     const llm = new LLMRegistry([new OpenAIProvider(() => !!ai.key('openai'), options.aiFetch), new ZaiProvider(() => !!ai.key('zai'), options.aiFetch)]);
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
     const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
@@ -64,5 +74,5 @@ export function composeServices(controller: Controller, options: {
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);
-    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, overviews, plugins, automation, ready, close: async () => { closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
+    return { zoom, ai, deepgram, localSTT, stt, llm, transcriptions, summaries, overviews, plugins, automation, ready, close: async () => { closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

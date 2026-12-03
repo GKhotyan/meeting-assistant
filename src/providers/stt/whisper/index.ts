@@ -3,28 +3,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProviderError } from '../../errors';
+import { normalizeLocalSTTOrigin, readBoundedJSON } from '../local-http';
 import type { STTInput, STTProvider, STTResult, TranscriptSegment } from '../types';
 import { convertToWav } from './audio';
 
-const unreachable = 'Cannot reach local Whisper. Start whisper-server on the Mac and check its connection in Settings.';
+const unreachable = 'Cannot reach local Whisper. Make sure whisper-server is running and reachable at this address.';
 
-async function readJson(response: Response, limit: number) {
-    const reader = response.body?.getReader();
-    if (!reader) throw Error();
+export function normalizeWhisperOrigin(origin: string): string {
     try {
-        if (Number(response.headers.get('content-length')) > limit) throw Error();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > limit) throw Error();
-            chunks.push(value);
-        }
-        return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
-    } finally {
-        await reader.cancel();
+        return normalizeLocalSTTOrigin(origin);
+    } catch {
+        throw new Error('Whisper requires an HTTP(S) origin without credentials, a path, query or fragment.');
     }
 }
 
@@ -39,30 +28,33 @@ export class WhisperProvider implements STTProvider {
     readonly name = 'Whisper (local)';
     readonly capabilities = ['batch', 'timestamps'] as const;
     readonly languages = ['ru'] as const;
+    readonly configurationHint = 'Set the Whisper server URL in Settings to transcribe this meeting.';
     readonly model = 'large-v3-turbo';
     readonly modelSource = 'configuration' as const;
-    private readonly origin?: string;
+    private readonly origin: () => string | undefined;
 
-    constructor(origin?: string, private readonly transport: typeof fetch = fetch) {
-        if (origin) {
-            try {
-                const url = new URL(origin);
-                if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
-                    || url.pathname !== '/' || url.search || url.hash) throw Error();
-                this.origin = url.origin;
-            } catch {
-                throw new Error('Whisper requires an HTTP(S) origin without credentials, a path, query or fragment.');
-            }
+    constructor(origin?: string | (() => string | undefined), private readonly transport: typeof fetch = fetch) {
+        if (typeof origin === 'function') this.origin = origin;
+        else {
+            const fixedOrigin = origin ? normalizeWhisperOrigin(origin) : undefined;
+            this.origin = () => fixedOrigin;
         }
     }
 
-    availability() { return { configured: !!this.origin }; }
-
-    async check() {
-        if (!this.origin) return { configured: false, ready: false, message: 'Configure the local Whisper server address in the installation settings.' };
+    availability() {
         try {
-            const response = await this.transport(this.origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(5000) });
-            const data = await readJson(response, 4096);
+            return { configured: !!this.origin() };
+        } catch {
+            // The Settings endpoint reports storage errors independently of the provider catalog.
+            return { configured: false };
+        }
+    }
+
+    async check(origin = this.origin()) {
+        if (!origin) return { configured: false, ready: false, message: 'Enter the Whisper server address in Settings.' };
+        try {
+            const response = await this.transport(origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+            const data = await readBoundedJSON(response, 4096);
             if (response.status === 503 && data?.status === 'loading model')
                 return { configured: true, ready: false, message: 'Whisper is loading its model. Check again when it is ready.' };
             if (!response.ok || data?.status !== 'ok') throw Error();
@@ -73,7 +65,8 @@ export class WhisperProvider implements STTProvider {
     }
 
     async transcribe(input: STTInput): Promise<STTResult & { modelSource: 'configuration' }> {
-        if (!this.origin) throw new ProviderError(this.id, 'configuration', 'Configure the local Whisper server address first.', 400);
+        const origin = this.origin();
+        if (!origin) throw new ProviderError(this.id, 'configuration', 'Configure the local Whisper server address first.', 400);
         if (input.language !== 'ru' || input.diarize)
             throw new ProviderError(this.id, 'configuration', 'Local Whisper supports Russian audio without speaker identification.', 400);
 
@@ -89,14 +82,14 @@ export class WhisperProvider implements STTProvider {
             form.set('file', await openAsBlob(path, { type: 'audio/wav' }), 'audio.wav');
             form.set('language', input.language);
             form.set('response_format', 'verbose_json');
-            const response = await this.transport(this.origin + '/inference', { method: 'POST', body: form, redirect: 'error', signal })
+            const response = await this.transport(origin + '/inference', { method: 'POST', body: form, redirect: 'error', signal })
                 .catch(() => { throw new ProviderError(this.id, 'request', unreachable); });
             if (!response.ok) {
                 await response.body?.cancel();
                 throw new ProviderError(this.id, 'request', 'Local Whisper could not process this audio. Check its connection and model.');
             }
             try {
-                const data = await readJson(response, 64 * 1024 * 1024);
+                const data = await readBoundedJSON(response, 64 * 1024 * 1024);
                 if (typeof data?.text !== 'string' || !Array.isArray(data.segments)) throw Error();
                 return { provider: this.id, model: this.model, modelSource: this.modelSource, language: input.language,
                     text: data.text.trim(), segments: data.segments.map(segment), createdAt: new Date().toISOString() };

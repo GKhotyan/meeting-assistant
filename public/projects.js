@@ -6,8 +6,10 @@ const Projects = (() => {
   let updatingHistory = false;
   let meetingKey = null;
   let savingMeeting = null;
+  let jiraAbort = null;
+  const tabs = ["meetings", "overview", "jira"];
   const limit = 10;
-  const projectRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*)|\/(overview))?$/;
+  const projectRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*)|\/(overview|jira))?$/;
   const meetingSuffix = () => location.hash.includes("?from=") ? location.hash.slice(location.hash.indexOf("?from=")) : "";
   const pageHash = (id, page) => "#project/" + id + (page > 1 ? "/page/" + page : "");
   const link = (name, href) => {
@@ -86,7 +88,26 @@ const Projects = (() => {
       return row;
     });
   }
+  function closeJira() {
+    jiraAbort?.abort();
+    jiraAbort = null;
+    $("project-jira").replaceChildren();
+    $("project-jira").hidden = true;
+  }
+  async function openJira(projectId) {
+    jiraAbort = new AbortController();
+    const { signal } = jiraAbort;
+    const element = $("project-jira");
+    element.textContent = "Loading Jira…";
+    try {
+      const { mountProject } = await import("/plugins/jira.js");
+      if (!signal.aborted) await mountProject({ element, projectId, api, signal });
+    } catch (error) {
+      if (!signal.aborted) element.textContent = error.message;
+    }
+  }
   async function routeWorkspace() {
+    closeJira();
     const generation = ++routeGeneration;
     const hash = location.hash;
     const match = projectRoute.exec(hash);
@@ -127,7 +148,7 @@ const Projects = (() => {
       }
       $("project-form").hidden = true;
       currentPage = Number(match[2] || 1);
-      await loadProject(match[1], current, !!match[3]);
+      await loadProject(match[1], current, match[3]);
     } catch (error) {
       if (!current()) return;
       if (hash === "#projects" || match) {
@@ -136,23 +157,31 @@ const Projects = (() => {
       } else notice(error.message, true);
     }
   }
-  async function loadProject(id, current, overview = false) {
+  async function loadProject(id, current, view = "meetings") {
     const result = await api("/api/projects/" + id + "?page=" + currentPage + "&limit=" + limit);
     if (!current()) return;
+    if (view === "jira" && !PluginUI.isReady()) return;
+    const jiraActive = PluginUI.isActive("jira");
+    if (view === "jira" && !jiraActive) { location.replace(pageHash(id, 1)); return; }
     project = result.project;
     const pages = Math.max(1, Math.ceil(result.total / limit));
     if (currentPage > pages) { location.replace(pageHash(project.id, pages)); return; }
     $("page-title").textContent = project.name;
     $("project-heading").hidden = false;
     $("project-tabs").hidden = false;
-    for (const name of ["meetings", "overview"]) {
-      const active = name === (overview ? "overview" : "meetings");
+    $("project-tab-jira").hidden = !jiraActive;
+    for (const name of tabs) {
+      const active = name === view;
       const tab = $("project-tab-" + name);
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
       $("project-" + name).hidden = !active;
     }
-    if (overview) {
+    if (view === "jira") {
+      void openJira(id);
+      return;
+    }
+    if (view === "overview") {
       ProjectOverview.open(project.id);
       return;
     }
@@ -179,16 +208,32 @@ const Projects = (() => {
   }
   function init() {
     ProjectOverview.init();
-    for (const name of ["meetings", "overview"]) {
+    window.addEventListener("hashchange", closeJira);
+    window.addEventListener("plugins-changed", () => {
+      const active = PluginUI.isActive("jira");
+      $("project-tab-jira").hidden = !active;
+      const match = projectRoute.exec(location.hash);
+      if (match?.[3] !== "jira") return;
+      if (!active && PluginUI.isReady()) {
+        closeJira();
+        location.replace(pageHash(match[1], 1));
+      } else if (active && !jiraAbort) {
+        void routeWorkspace();
+      }
+    });
+    for (const name of tabs) {
       const tab = $("project-tab-" + name);
       tab.onclick = () => {
         if (project && tab.getAttribute("aria-selected") !== "true")
-          location.hash = pageHash(project.id, 1) + (name === "overview" ? "/overview" : "");
+          location.hash = pageHash(project.id, 1) + (name === "meetings" ? "" : "/" + name);
       };
       tab.onkeydown = event => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
-        const target = event.key === "Home" ? "meetings" : event.key === "End" ? "overview" : name === "meetings" ? "overview" : "meetings";
+        const visible = tabs.filter(item => !$("project-tab-" + item).hidden);
+        const direction = event.key === "ArrowLeft" ? -1 : 1;
+        const target = event.key === "Home" ? visible[0] : event.key === "End" ? visible.at(-1) :
+          visible[(visible.indexOf(name) + direction + visible.length) % visible.length];
         $("project-tab-" + target).focus();
         $("project-tab-" + target).click();
       };

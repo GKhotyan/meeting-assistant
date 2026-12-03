@@ -95,6 +95,94 @@ function settingsLink() {
   return link;
 }
 
+export async function mountProject({ element, projectId, api, signal }) {
+  const path = '/api/projects/' + encodeURIComponent(projectId) + '/jira';
+  const binding = await api(path, 'GET', undefined, signal);
+  if (signal.aborted) return;
+  if (!binding.configured) {
+    element.replaceChildren(settingsLink());
+    return;
+  }
+
+  let linked = binding.project;
+  let busy = false;
+  const form = node('form', '', 'settings-form');
+  const key = field('Jira project key', 'text', 128, 'off');
+  key.input.required = true;
+  key.input.placeholder = 'PIM';
+  key.input.value = linked?.key ?? '';
+  const save = node('button', 'Save project link');
+  save.type = 'submit';
+  const load = node('button', 'Load statuses', 'secondary');
+  load.type = 'button';
+  const actions = node('div', '', 'actions');
+  actions.append(save, load);
+  const projectName = node('p');
+  const feedback = status();
+  const results = node('div');
+  form.append(key.label, actions);
+  element.replaceChildren(form, projectName, feedback, results);
+
+  function updateControls() {
+    const draft = key.input.value.trim().toUpperCase();
+    key.input.disabled = busy;
+    save.disabled = busy || !draft || draft === linked?.key;
+    load.disabled = busy || !linked || draft !== linked.key;
+    projectName.hidden = !linked;
+    projectName.textContent = linked ? linked.name + ' (' + linked.key + ')' : '';
+  }
+  updateControls();
+
+  async function run(pending, action) {
+    if (busy || signal.aborted) return;
+    busy = true;
+    updateControls();
+    feedback.className = 'muted';
+    feedback.textContent = pending;
+    try {
+      await action();
+    } catch (error) {
+      if (!signal.aborted) {
+        feedback.className = 'error';
+        feedback.textContent = error.message;
+      }
+    } finally {
+      busy = false;
+      if (!signal.aborted) updateControls();
+    }
+  }
+
+  key.input.addEventListener('input', updateControls, { signal });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    void run('Checking Jira project…', async () => {
+      const data = await api(path, 'PUT', { key: key.input.value }, signal);
+      if (signal.aborted) return;
+      linked = data.project;
+      key.input.value = linked.key;
+      results.replaceChildren();
+      feedback.textContent = 'Project link saved.';
+    });
+  }, { signal });
+  load.addEventListener('click', () => {
+    void run('Loading statuses…', async () => {
+      results.replaceChildren();
+      const { issueTypes } = await api(path + '/statuses', 'POST', { revision: linked.revision }, signal);
+      if (signal.aborted) return;
+      const groups = issueTypes.map(type => {
+        const group = node('section');
+        const list = node('ul');
+        list.append(...type.statuses.map(name => node('li', name)));
+        group.append(node('h3', type.name), type.statuses.length ? list : node('p', 'No statuses available.', 'muted'));
+        return group;
+      });
+      results.replaceChildren(...(groups.length ? [node('h2', 'Project statuses'), ...groups] : []));
+      feedback.textContent = groups.length ? '' : 'Jira returned no issue types for this project.';
+    });
+  }, { signal });
+}
+
 function issueItem(issue) {
   const item = node('li');
   const link = node('a', issue.key);

@@ -7,12 +7,11 @@ let activeSession = null;
 let busy = false;
 const deleting = new Set();
 let schedules = [];
+let recordPreset = null;
 let editingScheduleId = null;
 let scheduleBusy = false;
 let renderedSessionsKey = null;
 let renderedSchedulesKey = null;
-let settingsQueue = Promise.resolve();
-const settingsDirty = { drawer: false, settings: false };
 const dayNames = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const modeNames = { video: "Full video", screenshots: "Screenshots", audio: "Audio only" };
 const labels = {
@@ -388,7 +387,7 @@ function editSchedule(rule) {
   $("schedule-bot").value = rule?.botName ?? "Engineering Assistant";
   $("schedule-time").value = rule?.time || "10:00";
   $("schedule-zone").value = rule?.timeZone || "Europe/Moscow";
-  $("schedule-mode").value = rule?.recordingMode || $("recordingMode").value || "video";
+  $("schedule-mode").value = rule?.recordingMode || "video";
   SummaryInstructions.reset(rule?.summaryPrompt || "");
   ScheduleAutomation.reset(rule?.automation);
   void ScheduleAutomation.refresh();
@@ -573,16 +572,18 @@ $("join").addEventListener("submit", async (event) => {
   busy = true;
   $("start").disabled = true;
   try {
-    await settingsQueue;
-    await api("/api/settings", "PUT", { botName: $("botName").value, recordingMode: $("recordingMode").value });
     await api("/api/sessions", "POST", {
       ...Projects.assignment($("record-project")),
-      meetingName: $("meetingName").value,
+      meetingName: recordPreset?.name,
       meetingUrl: $("meetingUrl").value,
-      botName: $("botName").value,
-      recordingMode: $("recordingMode").value,
+      botName: $("record-bot").value,
+      recordingMode: $("record-mode").value,
     });
     $("meetingUrl").value = "";
+    $("record-bot").value = $("record-bot").defaultValue;
+    $("record-project").value = "";
+    $("record-mode").value = "audio";
+    clearRecordPreset();
     $("record-dialog").close();
     notice(
       "The bot is starting. Admit it from the waiting room if needed.",
@@ -594,38 +595,6 @@ $("join").addEventListener("submit", async (event) => {
     await refresh();
   }
 });
-async function saveSettings(event) {
-  const fromSettings = event?.type === "submit";
-  event?.preventDefault();
-  const button = $("settings-form").querySelector("button");
-  if (fromSettings) button.disabled = true;
-  const values = {
-    botName: $(fromSettings ? "settings-bot" : "botName").value,
-    recordingMode: $(fromSettings ? "settings-mode" : "recordingMode").value,
-  };
-  const source = fromSettings ? "settings" : "drawer";
-  const target = fromSettings ? "drawer" : "settings";
-  const save = settingsQueue.then(() => api("/api/settings", "PUT", values));
-  settingsQueue = save.catch(() => {});
-  try {
-    await save;
-    if (!settingsDirty[target]) {
-      $(fromSettings ? "botName" : "settings-bot").value = values.botName;
-      $(fromSettings ? "recordingMode" : "settings-mode").value = values.recordingMode;
-    }
-    if ($(fromSettings ? "settings-bot" : "botName").value === values.botName &&
-        $(fromSettings ? "settings-mode" : "recordingMode").value === values.recordingMode) settingsDirty[source] = false;
-    notice("Settings saved for future meetings.");
-  } catch (e) {
-    notice(e.message, true);
-  } finally {
-    button.disabled = false;
-  }
-}
-for (const id of ["settings-bot", "settings-mode", "botName", "recordingMode"]) {
-  $(id).addEventListener("input", () => { settingsDirty[id.startsWith("settings-") ? "settings" : "drawer"] = true; });
-}
-$("settings-form").addEventListener("submit", saveSettings);
 let deepgramConfigured = false;
 let deepgramBusy = false;
 let deepgramLoading = true;
@@ -698,8 +667,6 @@ api("/api/settings/deepgram").then(value => {
   $("deepgram-feedback").className = "error";
   $("deepgram-feedback").textContent = error.message;
 }).finally(() => { deepgramLoading = false; deepgramControls(); });
-$("botName").addEventListener("change", saveSettings);
-$("recordingMode").addEventListener("change", saveSettings);
 $("stop").addEventListener("click", async () => {
   if (!activeId) return;
   busy = true;
@@ -714,12 +681,6 @@ $("stop").addEventListener("click", async () => {
     await refresh();
   }
 });
-api("/api/settings")
-  .then((s) => {
-    $("botName").value = $("settings-bot").value = s.botName;
-    $("recordingMode").value = $("settings-mode").value = s.recordingMode || "video";
-  })
-  .catch((e) => notice(e.message, true));
 refresh();
 setInterval(refresh, 2000);
 
@@ -735,15 +696,75 @@ $("meetings-next").addEventListener("click", () => {
   meetingsPage += 1;
   render(latestSessions);
 });
+let recordPresetsRequest;
+function clearRecordPreset() {
+  recordPreset = null;
+  $("record-preset-buttons").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+}
+async function loadRecordPresets(projectsReady, signal) {
+  const section = $("record-presets");
+  const buttons = $("record-preset-buttons");
+  const feedback = $("record-preset-feedback");
+  section.hidden = feedback.hidden = true;
+  buttons.replaceChildren();
+  try {
+    const [{ schedules: rules }] = await Promise.all([
+      api("/api/schedules", "GET", undefined, signal),
+      projectsReady,
+    ]);
+    if (signal.aborted || !rules.length) return;
+    for (const rule of rules) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = rule.name;
+      button.setAttribute("aria-pressed", String(recordPreset?.id === rule.id));
+      button.addEventListener("click", () => {
+        clearRecordPreset();
+        recordPreset = { id: rule.id, name: rule.name };
+        button.setAttribute("aria-pressed", "true");
+        $("meetingUrl").value = rule.meetingUrl;
+        const bot = $("record-bot");
+        bot.value = rule.botName ?? bot.defaultValue;
+        $("record-mode").value = rule.recordingMode;
+        const project = $("record-project");
+        if (project.dataset.loaded) {
+          project.value = rule.projectId || "";
+          const missingProject = project.selectedIndex === -1;
+          if (missingProject) project.value = "";
+          $("record-project-feedback").textContent = missingProject ? "The saved project is unavailable." : "";
+        }
+      });
+      buttons.append(button);
+    }
+    section.hidden = false;
+  } catch {
+    if (signal.aborted) return;
+    feedback.textContent = "Could not load saved schedules.";
+    section.hidden = feedback.hidden = false;
+  }
+}
+$("meetingUrl").addEventListener("input", clearRecordPreset);
+$("record-project").addEventListener("change", () => {
+  $("record-project-feedback").textContent = "";
+});
 $("record-meeting").addEventListener("click", () => {
   $("record-notice").textContent = "";
   $("record-notice").hidden = true;
-  void Projects.fillSelect($("record-project"), undefined, $("record-project-feedback"));
+  const project = $("record-project");
+  const projectsReady = Projects.fillSelect(project, project.value, $("record-project-feedback"));
+  recordPresetsRequest?.abort();
+  recordPresetsRequest = new AbortController();
+  void loadRecordPresets(projectsReady, recordPresetsRequest.signal);
   $("record-dialog").showModal();
-  $("meetingName").focus();
+  $("meetingUrl").focus();
 });
 $("close-record").addEventListener("click", () => $("record-dialog").close());
-$("record-dialog").addEventListener("close", () => $("record-meeting").focus());
+$("record-dialog").addEventListener("close", () => {
+  if ($("record-dialog").open) return;
+  recordPresetsRequest?.abort();
+  $("record-meeting").focus();
+});
 setInterval(updateTimer, 1000);
 
 void window.PluginUI.init();

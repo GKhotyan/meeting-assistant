@@ -9,12 +9,35 @@ function positiveInteger(value: string | null, fallback: number) {
     return number;
 }
 
-export async function projectsRoutes({ path, req, res, url, body, json, controller, overviews, options }: RouteContext): Promise<boolean> {
+export async function projectsRoutes({ path, req, res, url, body, json, controller, overviews, options, plugins }: RouteContext): Promise<boolean> {
     const projects = controller.projects;
     if (path === '/api/projects') {
         if (req.method === 'GET') json(200, { projects: projects.list() });
         else if (req.method === 'POST') json(201, projects.create((await body())?.name));
         else throw new AppError(405, 'Method not allowed');
+        return true;
+    }
+    const jira = /^\/api\/projects\/([a-zA-Z0-9-]+)\/jira(\/statuses)?$/.exec(path);
+    if (jira) {
+        const [, projectId, statuses] = jira;
+        projects.get(projectId);
+        const method = req.method;
+        if (statuses ? method !== 'POST' : method !== 'GET' && method !== 'PUT')
+            throw new AppError(405, 'Method not allowed');
+        json(200, await plugins.route('jira', statuses ? 'project-statuses' : 'project-link', '', method, async () => {
+            if (method === 'GET') return { projectId };
+            const input = await body();
+            if (statuses) {
+                const revision = input?.revision;
+                if (typeof revision !== 'string' || !/^[0-9a-f-]{36}$/.test(revision) || Object.keys(input).length !== 1)
+                    throw new AppError(400, 'Reopen the Jira tab and try again.');
+                return { projectId, revision };
+            }
+            const key = typeof input?.key === 'string' ? input.key.trim() : '';
+            if (!/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/.test(key) || Object.keys(input).length !== 1)
+                throw new AppError(400, 'Enter a Jira project key, such as PIM.');
+            return { projectId, key: key.toUpperCase() };
+        }));
         return true;
     }
     const saved = /^\/api\/projects\/([a-zA-Z0-9-]+)\/overview\/history(?:\/([a-zA-Z0-9-]+))?$/.exec(path);

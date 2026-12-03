@@ -23,6 +23,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   }
   if(path==='/api/settings/zoom')return route.fulfill({json:{status:'disconnected',connected:false}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:false}});
+  if(path==='/api/settings/whisper'||path==='/api/settings/gigaam')return route.fulfill({json:{address:'',source:null}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if(path==='/api/sessions')return route.fulfill({json:{sessions:[]}});
   if (path === '/api/projects') return route.fulfill({json:{projects:[]}});

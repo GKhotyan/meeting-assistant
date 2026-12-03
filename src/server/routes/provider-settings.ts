@@ -1,14 +1,27 @@
 import { AppError } from '../../core/meetings/types';
 import { aiProvider, checkAI } from '../../infrastructure/settings/ai';
 import { checkDeepgram, cleanKey } from '../../infrastructure/settings/deepgram';
+import { localSTTAddress } from '../../infrastructure/settings/local-stt';
 import type { RouteContext } from './context';
 export async function providerSettingsRoutes(context: RouteContext): Promise<boolean> {
-    const { path, req, body, json, controller, options, ai, deepgram } = context;
-    if (path === "/api/settings/whisper/check" && req.method === "POST") {
-        const value = await body();
-        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length)
-            throw new AppError(400, 'The connection check takes no parameters.');
-        json(200, await context.whisper.check());
+    const { path, req, body, json, controller, options, ai, deepgram, localSTT } = context;
+    const route = /^\/api\/settings\/(whisper|gigaam)(\/check)?$/.exec(path);
+    if (route) {
+        const { provider, settings } = route[1] === 'whisper' ? localSTT.whisper : localSTT.gigaam;
+        if (route[2]) {
+            if (req.method !== 'POST') return false;
+            const value = await body();
+            if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => key !== 'address'))
+                throw new AppError(400, route[1] === 'whisper'
+                    ? 'Enter a Whisper server URL to check or use the configured address.'
+                    : 'Enter a GigaAM-v3 server URL to check or use the configured address.');
+            json(200, await provider.check(Object.hasOwn(value, 'address') ? localSTTAddress(value.address) : undefined));
+        } else if (req.method === 'GET') json(200, settings.metadata());
+        else if (req.method === 'PUT') json(200, settings.save((await body())?.address));
+        else if (req.method === 'DELETE') {
+            await body();
+            json(200, settings.reset());
+        } else throw new AppError(405, 'Method not allowed');
         return true;
     }
     if (path === "/api/settings/ai/check" && req.method === "POST") {

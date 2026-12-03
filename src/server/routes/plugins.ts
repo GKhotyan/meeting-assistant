@@ -20,6 +20,8 @@ export async function pluginRoutes({ path, method, url, body, json, plugins, aut
     if (!match)
         return false;
     const [, id, endpoint] = match;
+    if (id === 'jira' && (endpoint === 'project-link' || endpoint === 'project-statuses'))
+        throw new AppError(404, 'Plugin endpoint not found');
     plugins.get(id);
     if (!endpoint) {
         if (method !== 'GET')

@@ -79,11 +79,11 @@ async function main() {
   let app, browser;
   try {
     const dir = prepareMeeting(root, real && args[2]);
-    const whisperOrigin = real ? args[1] : await listen(engine.server);
+    const whisperOrigin = real ? new URL(args[1]).origin : await listen(engine.server);
     const messages = [];
     const controller = new Controller(root, () => { throw Error('Unexpected recording worker'); });
     app = createApp(controller, {
-      whisperOrigin, publicDir: join(__dirname, '../public'), scheduler: new Scheduler(root, controller),
+      whisperOrigin: real ? args[1] : undefined, publicDir: join(__dirname, '../public'), scheduler: new Scheduler(root, controller),
       deepgramFetch: () => { throw Error('Unexpected Deepgram call'); },
       aiFetch: async (_url, options) => {
         messages.push(...JSON.parse(options.body).messages.filter(item => item.role === 'user'));
@@ -102,13 +102,47 @@ async function main() {
       return response.json();
     };
     assert.equal((await get(base + '/api/settings/deepgram')).configured, false);
-    const check = await request(base + '/api/settings/whisper/check', 'POST', {});
+    const settings = base + '/api/settings/whisper';
+    const configured = async () => (await get(base + '/api/providers')).stt.find(provider => provider.id === 'whisper').configured;
+    assert.deepEqual(await get(settings), { address: real ? whisperOrigin : '', source: real ? 'environment' : null });
+    assert.equal(await configured(), real);
+    const check = await request(settings + '/check', 'POST', {});
     assert.equal(check.status, 200);
-    assert.equal((await check.json()).ready, true);
+    assert.equal((await check.json()).ready, real);
+    for (const address of ['file:///tmp/whisper', 'http://user:secret@example.invalid', whisperOrigin + '/health']) {
+      assert.equal((await request(settings, 'PUT', { address })).status, 400);
+      assert.equal((await request(settings + '/check', 'POST', { address })).status, 400);
+    }
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
     await page.goto(base);
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    const card = page.getByRole('form', { name: 'Whisper (local)', exact: true });
+    const address = card.getByLabel('Whisper server URL');
+    await card.getByRole('button', { name: 'Use Docker Desktop address' }).click();
+    assert.equal(await address.inputValue(), 'http://host.docker.internal:18178');
+    assert.equal(await address.getAttribute('aria-describedby'), 'whisper-help');
+    await address.fill('http://127.0.0.1:18178');
+    await card.locator('#whisper-loopback').waitFor();
+    assert.equal(await address.getAttribute('aria-describedby'), 'whisper-help whisper-loopback');
+    await address.fill(whisperOrigin);
+    await card.getByRole('button', { name: 'Check connection' }).click();
+    await card.getByText('Local Whisper is ready.', { exact: true }).waitFor();
+    assert.equal(await configured(), real, 'Checking the draft must not save it');
+    await card.getByRole('button', { name: 'Save address' }).click();
+    await card.getByText('Address saved.', { exact: true }).waitFor();
+    assert.deepEqual(await get(settings), { address: whisperOrigin, source: 'saved' });
+    assert.equal(await configured(), true);
+    await page.reload();
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await card.getByRole('button', { name: 'Reset address' }).click();
+    await card.getByText('Address reset.', { exact: true }).waitFor();
+    assert.deepEqual(await get(settings), { address: real ? whisperOrigin : '', source: real ? 'environment' : null });
+    await address.fill(whisperOrigin);
+    await card.getByRole('button', { name: 'Save address' }).click();
+    await card.getByText('Address saved.', { exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'Meetings', exact: true }).click();
     await page.getByRole('link', { name: title, exact: true }).click();
     await page.getByRole('tab', { name: 'Transcription', exact: true }).click();
     await page.locator('#transcription-provider').selectOption({ label: 'Whisper (local)' });

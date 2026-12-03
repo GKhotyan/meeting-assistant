@@ -4,7 +4,7 @@ export const manifest: PluginManifest = {
     id: 'jira',
     name: 'Jira Cloud',
     version: '1.0.0',
-    description: 'View Jira issues identified by Screen OCR in meeting screenshots.',
+    description: 'View project workflow statuses and Jira issues identified by Screen OCR.',
     enabledByDefault: false,
     pluginApiVersion: 1,
     capabilities: ['jira-timeline:read', 'jira-cloud:read'],

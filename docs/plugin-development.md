@@ -68,6 +68,8 @@ Enable **Jira Cloud** under **Settings → Plugins**, save the HTTPS `atlassian.
 
 An enabled Jira plugin can read the last successful report after Screen OCR is disabled or a later analysis fails. Reading saved keys works without an OCR engine. A missing report or a successful report with no keys leaves the Jira tab hidden.
 
+On a project page, open **Jira**, enter a Jira project key and choose **Save project link**. **Load statuses** lists the Jira workflow statuses for each issue type in the linked project. The link stores the Jira site and project ID in the plugin's scoped storage. Switching Jira sites requires a link for the new site. The host checks that the local project exists before dispatching these built-in operations through the plugin activation gate.
+
 ## Outgoing Webhooks
 
 In **Settings → Plugins**, enable **Outgoing Webhooks** and save an n8n webhook URL and its **X-API-Key token**. Use HTTPS for a remote instance. An HTTP URL reachable from the application server can be used for a local self-hosted instance. When running in Docker, use the address as seen by the application container. Changing the URL requires entering a token for the new destination.

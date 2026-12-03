@@ -10,7 +10,7 @@ Return provider/model strings, full text, language, creation timestamp and finit
 
 Deepgram is the real example: `src/providers/stt/deepgram/index.ts` owns Nova-3, language parameters, utterances, diarization, authentication, redirect rejection, the 11-minute timeout and 64 MiB response ceiling. `check.ts` verifies authentication separately without uploading audio. Batch upload streaming does not implement streaming speech recognition. Add a distinct live-STT contract when a real engine requires it.
 
-Register providers in `src/server/composition.ts` using `STTRegistry`; the meeting UI obtains provider capabilities and languages from the provider catalog and sends the selected ID with each transcription job. Deepgram and local Whisper are available for batch transcription. Whisper uses `WHISPER_SERVER_URL` to reach a separately running whisper.cpp server; see [the macOS setup guide](whisper.md). Its supported setup recognizes Russian without diarization. Unknown provider IDs fail explicitly, and unavailable Whisper never triggers an automatic Deepgram request.
+Register providers in `src/server/composition.ts` using `STTRegistry`. The meeting UI obtains provider capabilities and languages from the provider catalog and sends the selected ID with each transcription job. Deepgram, Whisper and GigaAM-v3 have independent adapters. Whisper talks to whisper.cpp and GigaAM-v3 talks to gigastt. Each local provider has its own saved server address and installation fallback. Both support Russian without diarization. An unavailable local provider fails its job explicitly. [Whisper setup](whisper.md) · [GigaAM-v3 setup](gigaam.md)
 
 ## LLM
 

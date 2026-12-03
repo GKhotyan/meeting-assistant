@@ -1,4 +1,4 @@
-import type { JiraCloudConnection } from '../../plugin-sdk';
+import type { JiraCloudConnection, PluginContext } from '../../plugin-sdk';
 
 const maxResponseBytes = 4 * 1024 * 1024;
 const requestTimeout = 15000;
@@ -21,6 +21,13 @@ export function parseConnection(input: unknown, saved?: JiraCloudConnection): Ji
     const token = apiToken.trim() || (sameAccount ? saved.apiToken : '');
     if (!token || /[\s\u0000-\u001f\u007f]/u.test(token)) return;
     return { baseUrl: origin, email: account, apiToken: token };
+}
+
+export function savedConnection(context: PluginContext) {
+    const saved = context.jira?.connection.get();
+    const validated = parseConnection(saved);
+    if (saved && !validated) throw Error('Invalid saved Jira connection');
+    return validated;
 }
 
 interface DocumentNode {
@@ -101,6 +108,33 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
         }
     }
     return {
+        async project(key: string) {
+            const result = await request('/rest/api/3/project/' + encodeURIComponent(key));
+            if (result.message) return { message: result.message };
+            const project = result.data as { id?: unknown; key?: unknown; name?: unknown } | null;
+            if (typeof project?.id !== 'string' || !/^\d{1,32}$/.test(project.id) ||
+                typeof project.key !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(project.key) ||
+                redact(project.key) !== project.key || typeof project.name !== 'string')
+                return { message: 'Jira returned invalid project details.' };
+            return { project: { id: project.id, key: project.key, name: redact(project.name).slice(0, 255) } };
+        },
+        async projectStatuses(id: string) {
+            const result = await request('/rest/api/3/project/' + encodeURIComponent(id) + '/statuses');
+            if (result.message) return { message: result.message };
+            if (!Array.isArray(result.data)) return { message: 'Jira returned invalid project statuses.' };
+            const issueTypes = [];
+            for (const type of result.data) {
+                if (typeof type?.name !== 'string' || !Array.isArray(type.statuses))
+                    return { message: 'Jira returned invalid project statuses.' };
+                const statuses = [];
+                for (const status of type.statuses) {
+                    if (typeof status?.name !== 'string') return { message: 'Jira returned invalid project statuses.' };
+                    statuses.push(redact(status.name).slice(0, 255));
+                }
+                issueTypes.push({ name: redact(type.name).slice(0, 255), statuses });
+            }
+            return { issueTypes };
+        },
         async check() {
             const result = await request('/rest/api/2/myself');
             if (result.message) return { valid: false, message: result.message };

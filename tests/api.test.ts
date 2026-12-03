@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
 import { Scheduler } from "../src/core/scheduling/schedules";
-async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch) {
+async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch, gigaamOrigin?: string) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "ea-api-"));
   const workers: any[] = [];
   const c = new Controller(root, () => {
@@ -24,6 +24,7 @@ async function app(password?: string, existingRoot?: string, publicOrigin?: stri
     publicOrigin,
     deepgramFetch,
     aiFetch,
+    gigaamOrigin,
     publicDir: join(process.cwd(), "public"),
     scheduler: new Scheduler(root, c),
   });
@@ -79,6 +80,67 @@ test("Deepgram routes require app authentication and reject cross-site writes/ch
       else assert.equal((await fetch(url, {headers})).status, 200);
     }
   } finally { await a.close(); }
+});
+test("Damaged Whisper settings stay isolated from the transcription provider catalog", async () => {
+  const a = await app();
+  try {
+    const dir = join(a.root, "settings");
+    const file = join(dir, "whisper.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "{damaged");
+    assert.equal((await fetch(a.base + "/api/settings/whisper")).status, 500);
+    const catalog = await fetch(a.base + "/api/providers");
+    assert.equal(catalog.status, 200);
+    const { stt } = await catalog.json();
+    assert.ok(stt.some((provider: { id: string }) => provider.id === "deepgram"));
+    assert.equal(stt.find((provider: { id: string }) => provider.id === "whisper").configured, false);
+    assert.equal(readFileSync(file, "utf8"), "{damaged");
+  } finally {
+    await a.close();
+    rmSync(a.root, { recursive: true, force: true });
+  }
+});
+test("GigaAM settings check drafts, persist independently of Whisper, and reset to the deployment address", async () => {
+  const engine = createServer((req, res) => {
+    const body = req.url === "/health" ? { status: "ok", model: "gigaam-v3-e2e-rnnt" } : { status: "ready" };
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => engine.listen(0, "127.0.0.1", resolve));
+  const address = "http://127.0.0.1:" + (engine.address() as { port: number }).port;
+  const fallback = "http://localhost:9876";
+  const a = await app("secret", undefined, undefined, undefined, undefined, fallback);
+  const request = (path: string, method = "GET", data?: object, origin?: string) => fetch(a.base + path, {
+    method, headers: {
+      Authorization: "Basic " + Buffer.from("assistant:secret").toString("base64"),
+      ...(data && { "Content-Type": "application/json" }), ...(origin && { Origin: origin }),
+    }, body: data && JSON.stringify(data),
+  });
+  const path = "/api/settings/gigaam";
+  const expectedFallback = { address: fallback, source: "environment" };
+  try {
+    assert.equal((await fetch(a.base + path)).status, 401);
+    assert.equal((await request(path + "/check", "POST", { address }, "https://example.invalid")).status, 403);
+    assert.equal((await request(path + "/check", "POST", { address: address + "/health" })).status, 400);
+    assert.deepEqual(await (await request(path)).json(), expectedFallback);
+    assert.equal((await (await request(path + "/check", "POST", { address })).json()).ready, true);
+    assert.deepEqual(await (await request(path)).json(), expectedFallback);
+    const whisper = { address: "http://127.0.0.1:18178", source: "saved" };
+    assert.deepEqual(await (await request("/api/settings/whisper", "PUT", { address: whisper.address })).json(), whisper);
+    assert.deepEqual(await (await request(path, "PUT", { address })).json(), { address, source: "saved" });
+    assert.equal(JSON.parse(readFileSync(join(a.root, "settings", "gigaam.json"), "utf8")), address);
+    const restored = await app(undefined, a.root, undefined, undefined, undefined, "invalid origin");
+    try {
+      assert.deepEqual(await (await fetch(restored.base + path)).json(), { address, source: "saved" });
+    } finally { await restored.close(); }
+    assert.equal((await (await request(path + "/check", "POST", {})).json()).ready, true);
+    assert.deepEqual(await (await request(path, "DELETE", {})).json(), expectedFallback);
+    assert.deepEqual(await (await request("/api/settings/whisper")).json(), whisper);
+  } finally {
+    await a.close();
+    await new Promise<void>(resolve => engine.close(() => resolve()));
+    rmSync(a.root, { recursive: true, force: true });
+  }
 });
 test("API stores name, rejects invalid input and concurrent launch", async () => {
   const a = await app();

@@ -8,6 +8,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const errors=[];let slowGet=0;page.on('pageerror',e=>errors.push(e.message));
  const session={id:'daily',meetingName:'Product standup',botName:'Notes',status:'completed',createdAt:'2026-11-17T08:00:00Z',files:[{id:'audio',name:'audio.webm',kind:'audio',status:'ready',bytes:80044}]};
  let state={status:'idle'}, submissions=[], fail=false, delayGet=null, release;
+ let gigaamSaved='', gigaamEnvironment='';
+ const gigaamChecks=[];
  const transcript={audioFileId:'audio',audioFile:'audio.webm',language:'ru',diarize:true,model:'nova-3',createdAt:'2026-11-17T09:00:00Z',text:'Привет <script>команда</script>',segments:[{start:1.2,end:3,text:'Привет <script>команда</script>',speaker:0}]};
  const wav=Buffer.alloc(80044);wav.write('RIFF');wav.writeUInt32LE(80036,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(80000,40);
  await page.route('http://workspace.test/**',async route=>{
@@ -18,9 +20,20 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
   if(path==='/api/providers')return route.fulfill({json:{stt:[
    {id:'deepgram',name:'Deepgram',model:'nova-3',configured:true,languages:['ru','en','multi'],capabilities:['batch','timestamps','diarization']},
-   {id:'whisper',name:'Whisper (local)',model:'large-v3-turbo',configured:true,languages:['ru'],capabilities:['batch','timestamps']}
+   {id:'whisper',name:'Whisper (local)',model:'large-v3-turbo',configured:true,languages:['ru'],capabilities:['batch','timestamps']},
+   {id:'gigaam',name:'GigaAM-v3 (local)',model:'gigaam-v3-e2e-rnnt',configured:!!(gigaamSaved||gigaamEnvironment),languages:['ru'],capabilities:['batch','timestamps']}
   ]}});
   if(path==='/api/settings/whisper/check')return route.fulfill({json:{configured:true,ready:false,message:'Whisper is unavailable.'}});
+  if(path==='/api/settings/whisper')return route.fulfill({json:{address:'',source:null}});
+  if(path==='/api/settings/gigaam/check'){
+   gigaamChecks.push(req.postDataJSON());
+   return route.fulfill({json:{configured:true,ready:true,message:'Local GigaAM-v3 is ready.'}});
+  }
+  if(path==='/api/settings/gigaam'){
+   if(req.method()==='PUT')gigaamSaved=req.postDataJSON().address;
+   if(req.method()==='DELETE')gigaamSaved='';
+   return route.fulfill({json:{address:gigaamSaved||gigaamEnvironment,source:gigaamSaved?'saved':gigaamEnvironment?'environment':null}});
+  }
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:true}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
@@ -117,7 +130,60 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.getByRole('link',{name:'Product standup',exact:true}).click();
   await page.goBack();
   assert.equal(await page.locator('#panel-now').isVisible(),true);
+
+  await page.getByRole('link',{name:'Transcript ready',exact:true}).click();
+  await page.getByLabel('Provider',{exact:true}).selectOption({label:'GigaAM-v3 (local)'});
+  await page.getByText('Set the GigaAM-v3 server URL in Settings to transcribe this meeting.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#transcription-submit').isDisabled(),true);
+  const settingsLink=page.getByRole('link',{name:'Configure GigaAM-v3 in Settings',exact:true});
+  await settingsLink.click();
+  assert.match(page.url(),/#settings\/gigaam$/);
+  const gigaam=page.getByRole('form',{name:'GigaAM-v3 (local)',exact:true});
+  const gigaamAddress=gigaam.getByLabel('GigaAM-v3 server URL',{exact:true});
+  const whisperAddress=page.getByLabel('Whisper server URL',{exact:true});
+  await gigaam.getByText('No server address configured.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await gigaamAddress.fill('http://localhost:9876');
+  await gigaam.locator('#gigaam-loopback').waitFor();
+  assert.equal(await gigaamAddress.getAttribute('aria-describedby'),'gigaam-help gigaam-loopback');
+  await gigaam.getByRole('button',{name:'Use Docker Desktop address'}).click();
+  assert.equal(await gigaamAddress.inputValue(),'http://host.docker.internal:9876');
+  assert.equal(await gigaamAddress.getAttribute('aria-describedby'),'gigaam-help');
+  await gigaam.getByRole('button',{name:'Check connection'}).click();
+  await gigaam.getByText('Local GigaAM-v3 is ready.',{exact:true}).waitFor();
+  assert.deepEqual(gigaamChecks,[{address:'http://host.docker.internal:9876'}]);
+  assert.equal(gigaamSaved,'');
+  assert.equal(await whisperAddress.inputValue(),'');
+  await gigaamAddress.press('Enter');
+  await gigaam.getByText('Address saved.',{exact:true}).waitFor();
+  assert.equal(gigaamSaved,'http://host.docker.internal:9876');
+  await page.reload();
+  await gigaam.getByText('Using the saved address.',{exact:true}).waitFor();
+  assert.equal(await gigaamAddress.inputValue(),gigaamSaved);
+  gigaamEnvironment='http://localhost:9876';
+  await gigaam.getByRole('button',{name:'Reset address'}).click();
+  await gigaam.getByText('Using the installation address from GIGAAM_SERVER_URL.',{exact:true}).waitFor();
+  assert.equal(await gigaamAddress.inputValue(),gigaamEnvironment);
+  assert.equal(await whisperAddress.inputValue(),'');
+
+  await page.goBack();
+  await page.getByLabel('Provider',{exact:true}).selectOption('gigaam');
+  assert.deepEqual(await page.locator('#transcription-language option').allTextContents(),['Russian']);
+  assert.equal(await page.getByLabel('Identify speakers').isDisabled(),true);
+  assert.equal(await page.getByLabel('Identify speakers').isChecked(),false);
+  await page.getByRole('button',{name:'Transcribe again',exact:true}).click();
+  await page.getByText('Transcribing audio…',{exact:true}).waitFor();
+  assert.deepEqual(submissions.at(-1),{provider:'gigaam',audioFileId:'audio',language:'ru',diarize:false});
+  state={status:'completed',options:state.options,transcript:{
+   ...transcript,provider:'gigaam',model:'gigaam-v3-e2e-rnnt',diarize:false,
+   segments:[{start:1.2,end:3,text:transcript.text}],
+  }};
+  await page.reload();
+  await page.getByRole('button',{name:'Play from 00:01',exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Provider',{exact:true}).inputValue(),'gigaam');
+  assert.match(await page.locator('#transcript-result').innerText(),/gigaam-v3-e2e-rnnt/);
+  assert.equal(await page.getByText('Speaker 1',{exact:true}).count(),0);
   assert.deepEqual(errors,[]);
-  console.log('TRANSCRIPTION_UI_PASS: navigation, no automatic uploads, options, background, result, seek, retry, reload/back, stale response, mobile');
+  console.log('TRANSCRIPTION_UI_PASS: navigation, no automatic uploads, options, background, result, seek, retry, reload/back, stale response, mobile, GigaAM settings and transcription');
  }catch(error){console.error('Page errors:',errors);await page.screenshot({path:'/tmp/transcription-failure.png',fullPage:true});console.error(await page.locator('#panel-meeting').innerText());throw error;}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

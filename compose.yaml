@@ -12,6 +12,7 @@ services:
       ACCESS_MODE: "${ACCESS_MODE:-local}"
       APP_PASSWORD: "${APP_PASSWORD:-}"
       WHISPER_SERVER_URL: "${WHISPER_SERVER_URL:-}"
+      GIGAAM_SERVER_URL: "${GIGAAM_SERVER_URL:-}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
     volumes:
       - type: bind

@@ -34,6 +34,10 @@ test('module boundaries and all static import cycles (including type imports) ar
                     assert.equal(dep, 'plugins/screen-ocr/index.ts', `${name} must use the public Screen OCR entry point`);
                 if (name.startsWith('providers/'))
                     assert.ok(!/^(server|worker|plugins|plugin-manager)\//.test(dep) && !/^core\/(?!meetings\/types)/.test(dep), `${name} imports orchestration: ${dep}`);
+                const sttProvider = /^providers\/stt\/([^/]+)\//.exec(name);
+                const sttDependency = /^providers\/stt\/([^/]+)\//.exec(dep);
+                if (sttProvider && sttDependency)
+                    assert.equal(sttProvider[1], sttDependency[1], `${name} imports another STT provider: ${dep}`);
             }
             ts.forEachChild(node, visit);
         }

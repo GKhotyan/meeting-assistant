@@ -20,7 +20,7 @@ export interface RouteContext {
     };
     ai: ReturnType<typeof composeServices>['ai'];
     deepgram: ReturnType<typeof composeServices>['deepgram'];
-    whisper: ReturnType<typeof composeServices>['whisper'];
+    localSTT: ReturnType<typeof composeServices>['localSTT'];
     transcriptions: ReturnType<typeof composeServices>['transcriptions'];
     overviews: ReturnType<typeof composeServices>['overviews'];
     plugins: ReturnType<typeof composeServices>['plugins'];

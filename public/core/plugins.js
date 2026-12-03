@@ -133,5 +133,6 @@ window.PluginUI = (() => {
     }
   }
   async function init() { await refresh(); setInterval(refresh, 5000); }
-  return { init, refresh, syncTabs, show, unmount, settingsVisible, isReady: () => ready };
+  const isActive = id => catalog.some(plugin => plugin.id === id && plugin.status === 'active');
+  return { init, refresh, syncTabs, show, unmount, settingsVisible, isActive, isReady: () => ready };
 })();

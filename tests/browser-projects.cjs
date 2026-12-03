@@ -209,12 +209,13 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await expectHistory(a, all.filter(id => id !== historical[0]));
     await page.locator('#tab-now').click();
     await button('Record a meeting').click();
-    await page.locator('#meetingName').fill('Разовое обсуждение');
     await page.locator('#meetingUrl').fill(rule.meetingUrl);
     await page.locator('#record-project').selectOption({ label: 'Проект Б' });
     const started = page.waitForResponse(response => response.url().endsWith('/api/sessions') && response.request().method() === 'POST');
     await button('Join and record').click();
-    assert.ok((await started).ok());
+    const recordingResponse = await started;
+    assert.ok(recordingResponse.ok());
+    assert.equal((await recordingResponse.json()).meetingName, 'Meeting');
     assert.equal(launches.length, 2);
     launches[1].worker.emit('message', { type: 'done', files: [] });
     launches[1].worker.emit('exit', 0, null);
@@ -530,10 +531,11 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await page.locator('#meeting-project-catalog-feedback').filter({ hasText: restoreMessage }).waitFor();
     assert.equal(await assignment.isDisabled(), true);
     assert.equal(await page.locator('#meeting-error').textContent(), '');
-    await page.goto(base + '/#settings');
-    await page.locator('#settings-bot').fill('Recovery fixture');
-    await button('Save settings').click();
-    await page.getByText('Settings saved for future meetings.', { exact: true }).waitFor();
+    const savedSettings = await page.request.put(base + '/api/settings', {
+      data: { botName: 'Recovery fixture', recordingMode: 'audio' },
+    });
+    assert.equal(savedSettings.status(), 200);
+    assert.equal((await savedSettings.json()).botName, 'Recovery fixture');
     await page.goto(base + '/#schedule/' + recurring);
     await page.locator('#schedule-project-feedback').filter({ hasText: restoreMessage }).waitFor();
     assert.equal(await select.isDisabled(), true);
