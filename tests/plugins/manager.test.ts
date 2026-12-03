@@ -103,3 +103,19 @@ test('hook timeouts and omitted material produce safe explicit warnings', async 
     assert.deepEqual(result.fragments, []);
     assert.equal(result.warnings.length, 2);
 });
+test('a settings request waiting for its body cannot run under a later activation', async () => {
+    let calls = 0;
+    let release!: (value: unknown) => void;
+    const body = new Promise<unknown>(resolve => { release = resolve; });
+    const m = new PluginManager(root(), [plugin('settings-test', { routes: [{
+        scope: 'settings', path: 'check', method: 'POST', handle: () => { calls++; },
+    }] })], () => context());
+    await m.start();
+    await m.setEnabled('settings-test', true);
+    const pending = m.route('settings-test', 'check', '', 'POST', () => body);
+    await m.setEnabled('settings-test', false);
+    await m.setEnabled('settings-test', true);
+    release({});
+    await assert.rejects(pending, /Plugin is disabled/);
+    assert.equal(calls, 0);
+});

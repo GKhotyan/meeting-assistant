@@ -7,7 +7,7 @@ const Projects = (() => {
   let meetingKey = null;
   let savingMeeting = null;
   const limit = 10;
-  const historyRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*))?$/;
+  const projectRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*)|\/(overview))?$/;
   const meetingSuffix = () => location.hash.includes("?from=") ? location.hash.slice(location.hash.indexOf("?from=")) : "";
   const pageHash = (id, page) => "#project/" + id + (page > 1 ? "/page/" + page : "");
   const link = (name, href) => {
@@ -22,18 +22,19 @@ const Projects = (() => {
     select.disabled = false;
     select.dataset.loaded = "true";
   }
-  async function fillSelect(select, id) {
+  async function fillSelect(select, id, feedback) {
     const request = String(Number(select.dataset.request || 0) + 1);
     select.dataset.request = request;
     select.disabled = true;
     delete select.dataset.loaded;
+    feedback.textContent = "";
     try {
       const { projects } = await api("/api/projects");
       if (select.dataset.request === request) options(select, projects, id);
     } catch (error) {
       if (select.dataset.request !== request) return;
       select.replaceChildren(new Option("Projects unavailable", ""));
-      notice(error.message, true);
+      feedback.textContent = error.message;
     }
   }
   function assignment(select) {
@@ -53,7 +54,10 @@ const Projects = (() => {
     $("meeting-project-inherited").hidden = !session.projectFromSchedule;
     const select = $("meeting-project");
     select.dataset.meetingId = session.id;
-    if (!session.projectFromSchedule) { void fillSelect(select, session.projectId); return; }
+    if (!session.projectFromSchedule) {
+      void fillSelect(select, session.projectId, $("meeting-project-catalog-feedback"));
+      return;
+    }
     $("meeting-edit-schedule").href = "#schedule/" + session.scheduleId;
     $("meeting-project-value").textContent = session.projectId ? "Loading…" : "No project";
     if (session.projectId) {
@@ -85,12 +89,14 @@ const Projects = (() => {
   async function routeWorkspace() {
     const generation = ++routeGeneration;
     const hash = location.hash;
-    const match = historyRoute.exec(hash);
+    const match = projectRoute.exec(hash);
     const edit = /^#schedule\/([a-zA-Z0-9-]+)$/.exec(hash);
+    const settings = /^#settings(?:\/([a-z][a-z0-9-]*))?$/.exec(hash);
     const current = () => generation === routeGeneration && location.hash === hash;
     try {
       if (hash !== "#projects" && !match) {
-        switchTab(edit || hash === "#schedule" ? "schedule" : hash === "#settings" ? "settings" : "now");
+        switchTab(edit || hash === "#schedule" ? "schedule" : settings ? "settings" : "now");
+        if (settings?.[1]) $("plugin-settings-" + settings[1])?.scrollIntoView();
         if (edit) {
           const { schedules } = await api("/api/schedules");
           if (!current()) return;
@@ -101,6 +107,9 @@ const Projects = (() => {
         return;
       }
       switchTab("projects");
+      $("project-tabs").hidden = !match || project?.id !== match[1];
+      $("project-meetings").hidden = true;
+      $("project-overview").hidden = true;
       project = null;
       historyKey = "";
       $("project-heading").hidden = true;
@@ -118,12 +127,16 @@ const Projects = (() => {
       }
       $("project-form").hidden = true;
       currentPage = Number(match[2] || 1);
-      await loadHistory(match[1], current);
+      await loadProject(match[1], current, !!match[3]);
     } catch (error) {
-      if (current()) notice(error.message, true);
+      if (!current()) return;
+      if (hash === "#projects" || match) {
+        $("project-form").hidden = true;
+        $("project-status").textContent = error.message;
+      } else notice(error.message, true);
     }
   }
-  async function loadHistory(id, current) {
+  async function loadProject(id, current, overview = false) {
     const result = await api("/api/projects/" + id + "?page=" + currentPage + "&limit=" + limit);
     if (!current()) return;
     project = result.project;
@@ -131,6 +144,18 @@ const Projects = (() => {
     if (currentPage > pages) { location.replace(pageHash(project.id, pages)); return; }
     $("page-title").textContent = project.name;
     $("project-heading").hidden = false;
+    $("project-tabs").hidden = false;
+    for (const name of ["meetings", "overview"]) {
+      const active = name === (overview ? "overview" : "meetings");
+      const tab = $("project-tab-" + name);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $("project-" + name).hidden = !active;
+    }
+    if (overview) {
+      ProjectOverview.open(project.id);
+      return;
+    }
     const key = JSON.stringify([currentPage, result.sessions, result.total]);
     if (key === historyKey) return;
     historyKey = key;
@@ -143,16 +168,31 @@ const Projects = (() => {
   }
   async function refreshHistory() {
     const hash = location.hash;
-    if (!project || !historyRoute.test(hash) || updatingHistory) return;
+    if (!project || $("project-meetings").hidden || !projectRoute.test(hash) || updatingHistory) return;
     const generation = routeGeneration;
     updatingHistory = true;
     try {
-      await loadHistory(project.id, () => hash === location.hash && generation === routeGeneration);
+      await loadProject(project.id, () => hash === location.hash && generation === routeGeneration);
     } catch (error) {
       if (hash === location.hash) notice(error.message, true);
     } finally { updatingHistory = false; }
   }
   function init() {
+    ProjectOverview.init();
+    for (const name of ["meetings", "overview"]) {
+      const tab = $("project-tab-" + name);
+      tab.onclick = () => {
+        if (project && tab.getAttribute("aria-selected") !== "true")
+          location.hash = pageHash(project.id, 1) + (name === "overview" ? "/overview" : "");
+      };
+      tab.onkeydown = event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const target = event.key === "Home" ? "meetings" : event.key === "End" ? "overview" : name === "meetings" ? "overview" : "meetings";
+        $("project-tab-" + target).focus();
+        $("project-tab-" + target).click();
+      };
+    }
     setInterval(refreshHistory, 5000);
     $("project-rename").onclick = () => editor(true);
     $("project-cancel").onclick = () => editor(false);
@@ -169,7 +209,11 @@ const Projects = (() => {
         const p = await api("/api/projects" + (renamed ? "/" + project.id : ""), renamed ? "PUT" : "POST", { name: $("project-name").value });
         if (hash !== location.hash) return;
         if (renamed) await routeWorkspace();
-        else location.hash = pageHash(p.id, 1);
+        else {
+          $("projects").append(link(p.name, pageHash(p.id, 1)));
+          $("project-status").textContent = "";
+          editor(false);
+        }
       } catch (error) { if (hash === location.hash) $("project-status").textContent = error.message; }
       finally { submit.disabled = false; }
     };

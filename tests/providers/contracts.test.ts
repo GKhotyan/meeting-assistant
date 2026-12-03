@@ -95,3 +95,18 @@ test('core runs fake STT and LLM, publishes readable persisted results, and surv
     assert.equal(calls, 1);
     assert.deepEqual(events, ['transcript.completed', 'summary.generated']);
 });
+
+test('LLM providers enable JSON mode only when the caller requests it', async () => {
+    for (const Provider of [OpenAIProvider, ZaiProvider]) {
+        let requested: unknown;
+        const provider = new Provider(() => true, async (_url, options) => {
+            requested = JSON.parse(options!.body as string).response_format;
+            return Response.json({choices:[{finish_reason:'stop',message:{content:'{"decisions":[]}'}}]});
+        });
+        const input = {model:Provider===OpenAIProvider?'gpt-4.1':'glm-5.3-flash',effort:'default',apiKey:'fixture',messages:[{role:'user' as const,content:'Return JSON.'}]};
+        await provider.generate({...input,responseFormat:'json'} as typeof input & {responseFormat:'json'});
+        assert.deepEqual(requested,{type:'json_object'});
+        await provider.generate(input);
+        assert.equal(requested,undefined,'ordinary summaries keep their existing text format');
+    }
+});

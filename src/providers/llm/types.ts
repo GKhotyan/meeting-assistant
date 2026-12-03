@@ -13,6 +13,8 @@ export interface LLMInput {
         role: 'system' | 'user';
         content: string;
     }[];
+    /** Request a JSON object; providers own the wire format. Omitted for ordinary text summaries. */
+    responseFormat?: 'json';
     signal?: AbortSignal;
 }
 export interface LLMResult {

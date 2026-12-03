@@ -19,10 +19,10 @@ import type {Scheduler} from '../core/scheduling/schedules';
 const hash = (s: string) => createHash("sha256").update(s).digest();
 export function createApp(
   controller: Controller,
-  options: { zoom?: ZoomConnection; password?: string; publicDir: string; scheduler?: Scheduler; publicOrigin?: string; deepgramFetch?: typeof fetch; whisperOrigin?: string; aiFetch?: typeof fetch; services?:ReturnType<typeof composeServices> },
+  options: { zoom?: ZoomConnection; password?: string; publicDir: string; scheduler?: Scheduler; publicOrigin?: string; deepgramFetch?: typeof fetch; whisperOrigin?: string; aiFetch?: typeof fetch; jiraFetch?: typeof fetch; services?:ReturnType<typeof composeServices> },
 ) {
   const services = options.services ?? composeServices(controller, {...options,schedules:()=>options.scheduler?.list()??[]});
-  const {ai,deepgram,whisper,transcriptions,summaries,plugins,zoom} = services;
+  const {ai,deepgram,whisper,transcriptions,summaries,overviews,plugins,zoom} = services;
 
   const publicUrl = options.publicOrigin ? new URL(options.publicOrigin) : undefined;
   if (publicUrl && (!["http:", "https:"].includes(publicUrl.protocol) || publicUrl.username || publicUrl.password || publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash))
@@ -100,7 +100,7 @@ export function createApp(
       await services.ready;
       if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,whisper,transcriptions,summaries};
+      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,whisper,transcriptions,summaries,overviews,plugins};
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
       if (await schedulesRoutes(context)) return;
@@ -112,6 +112,7 @@ export function createApp(
       const assets: Record<string, string> = {
         "/": "index.html",
         "/projects.js": "projects.js",
+        "/project-overview.js": "project-overview.js",
         "/app.js": "app.js",
         "/schedule-summary.js": "schedule-summary.js",
         "/ai-settings.js": "ai-settings.js",
@@ -121,6 +122,10 @@ export function createApp(
         "/style.css": "style.css",
         "/core/plugins.js": "core/plugins.js",
         "/plugins/transcript-statistics.js": "plugins/transcript-statistics.js",
+        "/plugins/screen-ocr.js": "plugins/screen-ocr.js",
+        "/plugins/jira.js": "plugins/jira.js",
+        "/plugins/outgoing-webhooks.js": "plugins/outgoing-webhooks.js",
+        "/screen-ocr-setup.html": "screen-ocr-setup.html",
       };
       if (req.method === "GET" && assets[path]) {
         const file = assets[path];

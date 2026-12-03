@@ -968,9 +968,9 @@ footer {
 .transcription-link.failed,.transcription-link.interrupted { color:#b84050; }
 .back-link { display:inline-block; color:var(--accent); text-decoration:none; font-size:13px; margin-bottom:12px; }
 #panel-meeting { background:white; border:1px solid var(--line); border-radius:12px; padding:28px; }
-.meeting-tabs { display:flex; gap:8px; border-bottom:1px solid var(--line); margin:20px 0; padding-bottom:10px; }
-.meeting-tabs button { background:transparent; color:#66748b; }
-.meeting-tabs button[aria-selected="true"] { background:#edf2ff; color:var(--accent); }
+:is(.meeting-tabs, .project-tabs) { display:flex; gap:8px; border-bottom:1px solid var(--line); margin:20px 0; padding-bottom:10px; }
+:is(.meeting-tabs, .project-tabs) button { background:transparent; color:#66748b; }
+:is(.meeting-tabs, .project-tabs) button[aria-selected="true"] { background:#edf2ff; color:var(--accent); }
 .meeting-player { margin:20px 0 28px; }
 .meeting-player audio { display:block; width:100%; margin-top:10px; }
 .meeting-files { display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }
@@ -1072,8 +1072,8 @@ footer {
 .clipboard-buffer { position: fixed; top: 0; left: -9999px; }
 
 @media (max-width: 520px) {
-  .meeting-tabs { gap: 4px; }
-  .meeting-tabs button { min-width: 0; padding: 10px 12px; flex: 1; }
+  :is(.meeting-tabs, .project-tabs) { gap: 4px; }
+  :is(.meeting-tabs, .project-tabs) button { min-width: 0; padding: 10px 12px; flex: 1; }
 }
 
 .ai-settings { margin-top: 28px; }
@@ -1112,10 +1112,10 @@ footer {
 .statistics-grid { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: .75rem 1rem; }
 .statistics-grid dt { font-weight: 600; }
 .statistics-grid dd { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 600px) { .statistics-grid { grid-template-columns: 1fr; } .meeting-tabs { flex-wrap: wrap; } }
+@media (max-width: 600px) { .statistics-grid { grid-template-columns: 1fr; } :is(.meeting-tabs, .project-tabs) { flex-wrap: wrap; } }
 
 @media (max-width: 600px) {
-  .meeting-tabs button { flex: 1 0 auto; min-width: max-content; }
+  :is(.meeting-tabs, .project-tabs) button { flex: 1 0 auto; min-width: max-content; }
 }
 
 .page-header > div { min-width: 0; }
@@ -1135,3 +1135,63 @@ footer {
   .project-row { grid-template-columns: 8rem minmax(0,1fr); gap: .6rem; }
   .tabs button span { display: none; }
 }
+
+#overview-controls {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+#overview-controls label { margin: 0; }
+.overview-period-fields { flex-wrap: wrap; align-items: end; }
+#overview-controls .overview-question { margin-top: 20px; }
+#overview-question { display: block; width: 100%; min-width: 0; min-height: 110px; resize: vertical; margin: 7px 0 12px; padding: 11px 12px; border: 1px solid #dce2ec; border-radius: 7px; background: #fff; color: var(--ink); font: inherit; }
+#overview-question:focus { outline: 3px solid #dbe5ff; border-color: var(--accent); }
+.overview-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.overview-copy { margin-top: 14px; }
+.overview-coverage { color: var(--muted); font-size: .9rem; }
+.overview-sources { display: flex; flex-wrap: wrap; gap: .25rem .75rem; font-size: .9rem; }
+
+/* The edit form occupies exactly one schedule list position. */
+#schedules > .schedule-editor { margin: 0; max-width: none; min-width: 0; }
+
+#overview-history { margin-top: 24px; }
+#overview-history-list { display: grid; gap: 14px; }
+.overview-history-entry { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: #fff; }
+.overview-history-header { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
+.overview-history-toggle { min-width: 0; flex: 1; padding: 0; background: transparent; color: var(--ink); text-align: left; font-weight: 400; }
+.overview-history-toggle:hover { background: transparent; color: #2448bd; }
+.overview-history-toggle strong { max-width: none; font-size: inherit; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }
+.overview-history-toggle[aria-expanded=true] strong { display: block; }
+.overview-history-toggle time, .overview-history-period { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.overview-history-delete { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; max-width: 240px; }
+.overview-history-delete > span { flex-basis: 100%; font-size: 12px; text-align: right; }
+.overview-history-delete button { padding: 8px 11px; font-size: 12px; }
+.overview-history-body { padding-top: 18px; margin-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 520px) {
+  .overview-history-header { flex-wrap: wrap; }
+  .overview-history-toggle { flex-basis: 100%; }
+  .overview-history-delete { max-width: none; justify-content: flex-start; }
+  .overview-history-delete > span { text-align: left; }
+}
+
+/* Compact meeting overview; secondary recording information stays on demand. */
+#sessions > .meeting-card { padding: 14px 16px; }
+.meeting-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+#sessions .meeting-heading .meeting-title { max-width: 100%; min-width: 0; }
+.meeting-heading .badge { float: none; margin: 0; }
+.meeting-card .meeting-meta { margin: 6px 0; overflow-wrap: anywhere; }
+.meeting-date { font-size: 13px; font-weight: 600; color: var(--ink); }
+.meeting-results { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.meeting-results .transcription-link { display: inline; margin: 0; }
+.meeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
+.meeting-actions button { margin: 0; padding: 6px 10px; font-size: 11px; }
+.meeting-details { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); cursor: auto; }
+.meeting-technical { overflow-wrap: anywhere; }
+
+.jira-settings { margin-top: 1rem; }
+.jira-settings [role="status"]:empty { display: none; }
+.jira-issues { list-style: none; margin: 0; padding: 0; }
+.jira-issues li { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 0; overflow-wrap: anywhere; }
+.jira-issues details { flex-basis: 100%; }
+.jira-issues details p { white-space: pre-wrap; }

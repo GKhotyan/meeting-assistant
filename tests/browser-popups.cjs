@@ -29,6 +29,23 @@ const { captureMeetingScreenshot } = require("../dist/src/worker/share-capture")
     await dismissZoomPopups(page);
     assert.equal(await page.locator("#other").count(), 1, "unrelated notifications must remain");
     assert.equal(await page.evaluate(() => Boolean(window.helpClicked)), false);
+    await page.setContent(`<style>body { margin: 0; }</style>
+      <div id="sharee-container" style="position:relative">
+        <div class="sharee-container__viewport" style="width:640px;height:360px;background:white">
+          <p>selectedIssue=HRM-487</p>
+        </div>
+        <div class="sharee-container__indicator" style="position:absolute;top:0;background:lime;width:400px;height:60px">You are viewing screen</div>
+      </div>`);
+    const viewport = page.locator(".sharee-container__viewport");
+    const before = await viewport.boundingBox();
+    const indicator = page.locator(".sharee-container__indicator");
+    await indicator.evaluate(el => el.style.visibility = "hidden");
+    const expected = await screenshot({ type: "jpeg", quality: 75, clip: before });
+    await indicator.evaluate(el => el.style.removeProperty("visibility"));
+    const actual = await captureMeetingScreenshot(page, "/tmp/share-indicator-test.jpg");
+    assert.deepEqual(actual, expected, "capture must reveal the shared content underneath the Zoom indicator");
+    assert.deepEqual(await viewport.boundingBox(), before, "capture must preserve share geometry");
+    assert.equal(await indicator.evaluate(el => getComputedStyle(el).visibility), "visible", "indicator must be restored after capture");
     await page.route("https://fonts.test/stalled.woff2", () => {});
     await page.setContent(`<style>
       @font-face { font-family: Stalled; src: url(https://fonts.test/stalled.woff2); }

@@ -1,6 +1,6 @@
 /* Dedicated meeting view; hash links keep navigation shareable without a router dependency. */
 window.MeetingView = (() => {
-  let id = null, tab = 'recording', generation = 0, session = null;
+  let id = null, generation = 0, session = null;
   let state = null, configured = false, submitting = false, loaded = false, providers = [], selectedProvider = 'deepgram';
   let resultKey = null, fileKey = null, requestNumber = 0, pendingRefresh = null, pendingSeek = null;
   const element = id => document.getElementById(id);
@@ -36,15 +36,19 @@ window.MeetingView = (() => {
     id = null; generation++; requestNumber++; pendingRefresh = null;
   }
   function selectTab(next) {
-    tab = next;
-    void PluginUI.show(id,next);
-    for (const name of ['recording','transcription','summary', ...PluginUI.tabs().map(t => t.key)]) {
-      const selected = name === tab;
+    const pluginTabs = PluginUI.syncTabs(session);
+    const pluginTab = pluginTabs.find(tab => tab.key === next);
+    const names = ['recording', 'transcription', 'summary', ...pluginTabs.map(tab => tab.key)];
+    const available = names.includes(next);
+    void PluginUI.show(id, pluginTab);
+    for (const name of names) {
+      const selected = name === (available ? next : 'recording');
       element('meeting-tab-' + name).setAttribute('aria-selected', String(selected));
       element('meeting-tab-' + name).tabIndex = selected ? 0 : -1;
       element('meeting-panel-' + name).hidden = !selected;
     }
-
+    const waiting = next.startsWith('plugin-') && (!PluginUI.isReady() || !session);
+    if (!available && !waiting) location.replace('#meeting/' + id + '/recording' + Projects.meetingSuffix());
   }
   function render() {
     if (!id || !session) return;
@@ -151,7 +155,6 @@ window.MeetingView = (() => {
       }
     }
     MeetingSummary.update(session, state);
-    selectTab(tab);
     if (!element('meeting-audio').getAttribute('src')) player(element('transcription-file').value);
   }
   function refresh() {
@@ -186,6 +189,7 @@ window.MeetingView = (() => {
       if (first && state.options?.audioFileId && [...element('transcription-file').options].some(option => option.value === state.options.audioFileId)) {
         element('transcription-file').value = state.options.audioFileId; player(state.options.audioFileId);
       }
+      route();
     } catch (error) {
       if (current !== generation || request !== requestNumber) return;
       element('meeting-error').textContent = error.message;
@@ -193,13 +197,12 @@ window.MeetingView = (() => {
     }
   }
   function route() {
-    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*)?))?$/.exec(location.hash);
+    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*|\/overview)?))?$/.exec(location.hash);
     if (!match) { Projects.routeWorkspace(); return; }
     const back = element('meeting-back');
     back.href = match[3] ? '#' + match[3] : '#';
     element('meeting-back-label').textContent = match[3] ? 'Back to project' : 'Back to meetings';
-    const available = ['recording','transcription','summary',...PluginUI.tabs().map(t => t.key)];
-    if (!available.includes(match[2])) { if (match[2].startsWith('plugin-') && !PluginUI.isReady()) return; location.replace('#meeting/' + match[1] + '/recording' + Projects.meetingSuffix()); return; }
+    PluginUI.settingsVisible(false);
     const changed = id !== match[1];
     if (changed) {
       close(); id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;
@@ -250,7 +253,11 @@ window.MeetingView = (() => {
         if (current === generation && meetingId === id) { submitting = false; render(); }
       }
     });
-    window.addEventListener('plugins-changed', () => { if (location.hash.startsWith('#meeting/')) route(); });
+    window.addEventListener('plugins-changed', () => {
+      if (!location.hash.startsWith('#meeting/')) return;
+      route();
+      void refresh();
+    });
     window.addEventListener('hashchange',route); route(); setInterval(refresh,2000);
   }
   return {init,route,refresh,close};

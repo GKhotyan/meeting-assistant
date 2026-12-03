@@ -56,7 +56,8 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
         const session = controller.getRecordedSession(detail[1]);
         if (!session)
             throw new AppError(404, "Session not found");
-        json(200, present(session));
+        const pluginTabs = context.plugins.meetingTabs(session.id);
+        json(200, pluginTabs ? { ...present(session), pluginTabs } : present(session));
         return true;
     }
     return false;

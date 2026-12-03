@@ -3,6 +3,9 @@ import type { Transcriptions } from '../core/transcription/service';
 import type { Summaries } from '../core/summary/service';
 import type { PluginContext, PluginLogEvent } from '../plugin-sdk';
 import type { ScopedStore } from '../infrastructure/storage/scoped-store';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { openReadyFile } from '../core/recording/access';
 
 /** The server adapts internal services into the deliberately narrow public SDK. */
 export function createPluginContext(
@@ -12,8 +15,45 @@ export function createPluginContext(
   summaries: Pick<Summaries, 'get'>,
   settings: () => Record<string, unknown>,
   storage: ScopedStore,
+  canReadScreenshots = false,
+  jira?: PluginContext['jira'],
+  outgoingWebhooks?: PluginContext['outgoingWebhooks'],
 ): PluginContext {
   return {
+    jira,
+    outgoingWebhooks,
+    screenshots: canReadScreenshots ? {
+      list(meetingId) {
+        return (meetings.getSession(meetingId)?.files ?? [])
+          .filter(file => file.kind === 'screenshot' && file.status === 'ready')
+          .map(file => Object.freeze({
+            name: file.name,
+            open() {
+              const opened = openReadyFile(meetings, meetingId, file.id);
+              if (opened.file.kind !== 'screenshot' || opened.file.name !== file.name) {
+                closeSync(opened.fd);
+                throw Error('Screenshot changed');
+              }
+              return createReadStream('', { fd: opened.fd, autoClose: true });
+            },
+            readSidecar() {
+              if (basename(file.name) !== file.name || file.name.includes('\\')) throw Error('Invalid screenshot name');
+              let fd: number | undefined;
+              try {
+                fd = openSync(join(meetings.getSessionDirectory(meetingId), file.name + '.json'),
+                  constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+                const stat = fstatSync(fd);
+                if (!stat.isFile() || stat.size > 16384) throw Error('Invalid screenshot metadata');
+                return readFileSync(fd, 'utf8');
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+              } finally {
+                if (fd !== undefined) closeSync(fd);
+              }
+            },
+          }));
+      },
+    } : undefined,
     meetings: {
       get(meetingId) {
         const session = meetings.getSession(meetingId);

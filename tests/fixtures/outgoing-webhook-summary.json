@@ -1,0 +1,15 @@
+{
+  "model": "fixture",
+  "issues": [{
+    "issueKey": "DEMO-1",
+    "overview": [{ "text": " Summary " }],
+    "details": [{ "text": "Details" }],
+    "decisions": [{ "text": "Decision" }],
+    "actions": [{ "text": "  Follow up  ", "owner": "Alex", "dueDate": "2026-12-03" }, { "text": " " }],
+    "openQuestions": [{ "text": "Question" }],
+    "conflicts": [{ "text": "Conflict" }],
+    "attributionNotes": [{ "text": "Attribution" }]
+  }],
+  "general": { "overview": [{ "text": "General" }] },
+  "unassigned": [{ "text": "Unassigned" }]
+}

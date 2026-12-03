@@ -9,6 +9,7 @@
 <script defer src="/meeting-summary.js"></script>
 <script defer src="/meeting.js"></script>
 <script defer src="/schedule-summary.js"></script>
+<script defer src="/project-overview.js"></script>
 <script defer src="/projects.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/ai-settings.js"></script>
@@ -38,18 +39,55 @@
     <section class="library"><div class="section-title"><div><h2>All meetings <span id="result-count" class="count-pill">0</span></h2><p class="muted">Your conversations and recording files, in one place.</p></div><label class="search-label"><span class="sr-only">Search meetings</span><input id="meeting-search" type="search" placeholder="Search meetings…" /></label></div><div class="list-heading"><span>MEETING / FILES</span><span>STATUS</span></div><div id="sessions"></div><nav id="meetings-pagination" class="meetings-pagination" aria-label="Meeting list pages" hidden><button id="meetings-previous" type="button" disabled>Previous</button><span id="meetings-page" class="muted" role="status" aria-live="polite"></span><button id="meetings-next" type="button" disabled>Next</button></nav></section>
   </div>
   <section id="panel-projects" role="tabpanel" aria-labelledby="tab-projects" hidden>
+    <nav id="project-tabs" class="project-tabs" role="tablist" aria-label="Project information" hidden>
+      <button id="project-tab-meetings" role="tab" aria-selected="true" aria-controls="project-meetings">Meetings</button>
+      <button id="project-tab-overview" role="tab" aria-selected="false" aria-controls="project-overview" tabindex="-1">Overview</button>
+    </nav>
     <div id="project-heading" class="section-title" hidden><a href="#projects" class="back-link">← All projects</a><button id="project-rename" type="button" class="secondary">Rename</button></div>
     <form id="project-form" class="actions project-form"><label>Project name<input id="project-name" required maxlength="100" /></label><button id="project-submit">Create project</button><button id="project-cancel" type="button" class="secondary" hidden>Cancel</button></form>
     <p role="status" id="project-status"></p>
     <div id="projects"></div>
-    <div id="project-history"></div>
-    <nav id="project-pagination" class="meetings-pagination" aria-label="Project history pages" hidden><button id="project-previous">Previous</button><span id="project-page" role="status" class="muted"></span><button id="project-next">Next</button></nav>
+    <section id="project-meetings" role="tabpanel" aria-labelledby="project-tab-meetings" hidden>
+      <div id="project-history"></div>
+      <nav id="project-pagination" class="meetings-pagination" aria-label="Project history pages" hidden><button id="project-previous">Previous</button><span id="project-page" role="status" class="muted"></span><button id="project-next">Next</button></nav>
+    </section>
+    <section id="project-overview" role="tabpanel" aria-labelledby="project-tab-overview" hidden>
+      <form id="overview-form">
+        <fieldset id="overview-controls">
+          <legend class="sr-only">Project question</legend>
+          <div class="actions overview-period-fields">
+            <div>
+              <label for="overview-period">Period</label>
+              <select id="overview-period"><option value="week">Last 7 days</option><option value="custom">Custom range</option></select>
+            </div>
+            <label hidden>Start date<input type="date" id="overview-start" required disabled></label>
+            <label hidden>End date<input type="date" id="overview-end" required disabled></label>
+          </div>
+          <label class="overview-question" for="overview-question">Ask about this project</label>
+          <textarea id="overview-question" rows="4" maxlength="8000" required aria-describedby="overview-help" placeholder="What did the team work on, and what is still blocked?"></textarea>
+          <button type="submit" id="overview-generate">Ask</button>
+        </fieldset>
+        <p id="overview-help" class="muted">Each question uses saved meeting summaries for the selected period and is sent to your configured AI provider. Previous questions are not included.</p>
+      </form>
+      <p id="overview-feedback" role="status"></p>
+      <section id="overview-history" aria-labelledby="overview-history-title">
+        <h2 id="overview-history-title">History</h2>
+        <p id="overview-history-feedback" role="status"></p>
+        <button id="overview-history-retry" type="button" class="secondary" hidden>Retry history</button>
+        <div id="overview-history-list"></div>
+        <nav id="overview-history-pagination" class="meetings-pagination" aria-label="Answer history pages" hidden>
+          <button id="overview-history-previous" type="button">Previous</button>
+          <span id="overview-history-page" role="status" class="muted"></span>
+          <button id="overview-history-next" type="button">Next</button>
+        </nav>
+      </section>
+    </section>
   </section>
   <section id="panel-meeting" hidden aria-label="Meeting details">
     <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
     <p id="meeting-meta" class="muted"></p>
     <div id="meeting-project-area" hidden>
-      <label id="meeting-project-label">Project<select id="meeting-project"></select></label>
+      <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
       <p id="meeting-project-inherited" hidden>Project: <span id="meeting-project-value"></span> · Set by schedule · <a id="meeting-edit-schedule">Edit schedule</a></p>
       <span id="meeting-project-feedback" role="status"></span>
     </div>
@@ -100,10 +138,11 @@
   <section id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" hidden>
     <div class="section-title"><div><h2>Recurring meetings</h2><p class="muted">Set it once. Be there every week.</p></div><button id="add-schedule" type="button">Add meeting</button></div>
     <p class="muted">The bot joins automatically while the service is running. Overlapping meetings are skipped.</p>
-          <form id="schedule-form" class="schedule-editor" hidden>
+          <div id="schedule-editor-home">
+          <form id="schedule-form" class="schedule-editor" aria-labelledby="schedule-editor-title" hidden>
             <h3 id="schedule-editor-title">Add recurring meeting</h3>
             <label>Meeting name<input id="schedule-name" maxlength="100" required placeholder="Daily standup" /></label>
-            <label>Project<select id="schedule-project"><option value="">No project</option></select></label>
+            <label>Project<select id="schedule-project" aria-describedby="schedule-project-feedback"><option value="">No project</option></select><span id="schedule-project-feedback" class="error" role="status"></span></label>
             <label>Bot name<input id="schedule-bot" required maxlength="100" value="Engineering Assistant" /></label>
             <label>Zoom meeting link<input id="schedule-url" type="url" required autocomplete="off" placeholder="https://zoom.us/j/…" /></label>
             <fieldset class="weekdays">
@@ -140,6 +179,7 @@
             </details>
             <div class="actions"><button id="save-schedule" type="submit">Save meeting</button><button id="cancel-schedule" type="button" class="secondary">Cancel</button></div>
           </form>
+          </div>
           <div id="schedules"></div>
 
   </section>
@@ -246,7 +286,7 @@
         <p id="record-notice" role="status" aria-live="polite" hidden></p>
         <form id="join">
           <label>Meeting name<input id="meetingName" name="meetingName" maxlength="100" required value="Meeting" /></label>
-          <label>Project<select id="record-project"><option value="">No project</option></select></label>
+          <label>Project<select id="record-project" aria-describedby="record-project-feedback"><option value="">No project</option></select><span id="record-project-feedback" class="error" role="status"></span></label>
           <label
             >Bot name<input
               id="botName"

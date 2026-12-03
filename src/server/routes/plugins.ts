@@ -33,12 +33,23 @@ export async function pluginRoutes({ path, method, url, body, json, plugins }: {
         json(200, await plugins.setEnabled(id, input.enabled));
     }
     else {
-        if (method !== 'GET')
+        const { scope, acceptsPostInput } = plugins.routeMetadata(id, endpoint);
+        if (method !== 'GET' && method !== 'POST' && !(scope === 'settings' && method === 'PUT'))
             throw new AppError(405, 'Method not allowed');
         const ids = url.searchParams.getAll('meetingId');
-        if (ids.length !== 1)
+        if (scope === 'meeting' && ids.length !== 1)
             throw new AppError(400, 'A meetingId is required');
-        json(200, await plugins.route(id, endpoint, ids[0]));
+        if (scope === 'settings' && ids.length)
+            throw new AppError(400, 'A meetingId is not allowed');
+        const readInput = method === 'GET' ? undefined : async () => {
+            const input = await body();
+            const expectsEmpty = method === 'POST' && !acceptsPostInput;
+            if (!input || typeof input !== 'object' || Array.isArray(input) ||
+                (expectsEmpty && Object.keys(input).length))
+                throw new AppError(400, expectsEmpty ? 'Expected an empty JSON object' : 'Expected a JSON object');
+            return input;
+        };
+        json(200, await plugins.route(id, endpoint, ids[0] ?? '', method, readInput));
     }
     return true;
 }

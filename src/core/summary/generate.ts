@@ -2,7 +2,7 @@ import { selectContext } from './context';
 import type { ContextFragment } from '../../plugin-sdk';
 import { AppError } from '../meetings/types';
 import type { AIProvider } from '../../providers/llm/types';
-import { splitText } from './model';
+import { inputByteBudget, splitText } from './model';
 import type { LLMProviders } from '../../providers/llm/types';
 export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 export const MAX_SUMMARY_REQUESTS = 64;
@@ -49,7 +49,7 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
     const system = grounding + input.prompt;
     const overhead = Math.max(...Object.keys(tasks).map(key => Buffer.byteLength(tasks[key as keyof typeof tasks] + prefixes[key as keyof typeof tasks])));
     // Reserve the full output allowance (including thinking), framing and safety margin.
-    const budget = policy.contextTokens - policy.outputTokens - 2048 - 64 - Buffer.byteLength(system) - overhead;
+    const budget = inputByteBudget(policy, system) - overhead;
     if (budget < 1024)
         throw new AppError(400, 'Summary instructions leave insufficient context. Shorten the instructions or select a model with a larger context window.');
     const initial = splitText(input.transcript, budget);

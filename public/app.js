@@ -96,6 +96,10 @@ function render(sessions) {
     [...$("sessions").querySelectorAll("details.screenshots")].map(details =>
       [details.dataset.sessionId, { open: details.open, scrollTop: details.querySelector(".screenshot-list").scrollTop }]),
   );
+  const detailState = new Map(
+    [...$("sessions").querySelectorAll(".meeting-details-toggle")].map(button =>
+      [button.dataset.sessionId, { open: button.getAttribute("aria-expanded") === "true", focused: button === document.activeElement }]),
+  );
   const attemptState = new Map(
     [...$("sessions").querySelectorAll("details.attempts")].map(details =>
       [details.dataset.sessionId, { open: details.open, focused: details.querySelector("summary") === document.activeElement }]),
@@ -129,23 +133,40 @@ function render(sessions) {
     });
     state.textContent = labels[s.status] || s.status;
     state.className = "badge " + s.status;
-    meta.className = "muted";
-    meta.textContent =
-      new Date(s.createdAt).toLocaleString("en-US") + " · " + s.botName + " · " + s.id.slice(0, 8);
-    if (s.endedAt) meta.textContent += " · " + duration(Date.parse(s.endedAt) - Date.parse(s.createdAt)) + " elapsed";
-    card.append(title, state, meta);
+    const heading = document.createElement("div");
+    heading.className = "meeting-heading";
+    heading.append(title, state);
+    meta.className = "muted meeting-meta";
+    const date = document.createElement("time");
+    date.dateTime = s.createdAt;
+    date.className = "meeting-date";
+    date.textContent = new Date(s.createdAt).toLocaleDateString("en-US");
+    meta.append(date, " · " + new Date(s.createdAt).toLocaleTimeString("en-US") + " · " + s.botName);
+    card.append(heading, meta);
+    const results = document.createElement("div");
+    results.className = "meeting-results";
+    const secondary = document.createElement("div");
+    secondary.className = "meeting-details";
+    secondary.id = "meeting-details-" + s.id;
+    secondary.hidden = !detailState.get(s.id)?.open;
+    const technical = document.createElement("p");
+    technical.className = "muted meeting-technical";
+    technical.textContent = "ID: " + s.id;
+    if (s.endedAt) technical.textContent += " · " + duration(Date.parse(s.endedAt) - Date.parse(s.createdAt)) + " elapsed";
+    secondary.append(technical);
     const transcriptStatus = document.createElement("a");
     const transcription = s.transcription?.status || "idle";
     transcriptStatus.className = "transcription-link " + transcription;
     transcriptStatus.href = "#meeting/" + encodeURIComponent(s.id) + "/transcription";
     transcriptStatus.textContent = { idle: "No transcript", processing: "Transcribing…", completed: "Transcript ready", failed: "Transcription failed", interrupted: "Transcription interrupted" }[transcription] || "No transcript";
-    card.append(transcriptStatus);
+    results.append(transcriptStatus);
     const summaryStatus = document.createElement("a");
     const summaryState = s.summary?.status || "idle";
     summaryStatus.className = "transcription-link " + summaryState;
     summaryStatus.href = "#meeting/" + encodeURIComponent(s.id) + "/summary";
     summaryStatus.textContent = s.summary?.stale ? "Summary needs updating" : { idle: "No summary", processing: "Generating summary…", completed: "Summary ready", failed: "Summary failed", interrupted: "Summary interrupted" }[summaryState] || "No summary";
-    card.append(summaryStatus);
+    results.append(" · ", summaryStatus);
+    card.append(results);
     if (Array.isArray(s.attempts)) {
       const details = document.createElement("details");
       details.className = "attempts" + (s.attempts.some(attempt => attempt.outcome === "failed") ? " has-failures" : "");
@@ -175,13 +196,13 @@ function render(sessions) {
         pending.textContent = "Waiting to start the first connection attempt.";
         details.append(summary, pending);
       } else details.append(summary, history);
-      card.append(details);
+      secondary.append(details);
       const connected = s.attempts.find(attempt => attempt.outcome === "connected");
       if (connected) {
         const result = document.createElement("p");
         result.className = "muted attempt-result";
         result.textContent = "Connected on attempt " + connected.number;
-        card.append(result);
+        secondary.append(result);
       }
     }
     if (s.status === "retrying" && s.nextRetryAt) {
@@ -189,19 +210,19 @@ function render(sessions) {
       countdown.className = "muted retry-countdown";
       countdown.dataset.nextRetryAt = s.nextRetryAt;
       countdown.textContent = retryLabel(s.nextRetryAt);
-      card.append(countdown);
+      secondary.append(countdown);
     }
     if (s.nameWarning) {
       const warning = document.createElement("p");
       warning.textContent = s.nameWarning;
       warning.className = "muted";
-      card.append(warning);
+      secondary.append(warning);
     }
     if (s.error) {
       const error = document.createElement("p");
       error.textContent = s.error;
       error.className = "error";
-      card.append(error);
+      secondary.append(error);
     }
     function downloadLink(file) {
       const link = document.createElement("a");
@@ -225,7 +246,7 @@ function render(sessions) {
         media.append(downloadLink(file));
       }
     }
-    if (media.childElementCount) card.append(media);
+    if (media.childElementCount) secondary.append(media);
     const shots = s.files.filter(file => file.kind === "screenshot");
     if (shots.length) {
       const details = document.createElement("details");
@@ -238,14 +259,14 @@ function render(sessions) {
       list.className = "screenshot-list";
       for (const file of shots) list.append(downloadLink(file));
       details.append(summary, list);
-      card.append(details);
+      secondary.append(details);
     }
     if (["interrupted", "failed"].includes(s.status)) {
       const p = document.createElement("p");
       p.className = "muted";
       p.textContent =
         "Available recording chunks and logs are saved in this session’s folder.";
-      card.append(p);
+      secondary.append(p);
     }
     const remove = document.createElement("button");
     remove.type = "button";
@@ -267,7 +288,24 @@ function render(sessions) {
         await refresh();
       }
     });
-    card.append(remove);
+    const actions = document.createElement("div");
+    actions.className = "meeting-actions";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "secondary meeting-details-toggle";
+    toggle.dataset.sessionId = s.id;
+    toggle.setAttribute("aria-controls", secondary.id);
+    function updateDetails() {
+      toggle.setAttribute("aria-expanded", String(!secondary.hidden));
+      toggle.textContent = secondary.hidden ? "Details ▾" : "Details ▴";
+    }
+    updateDetails();
+    toggle.addEventListener("click", () => {
+      secondary.hidden = !secondary.hidden;
+      updateDetails();
+    });
+    actions.append(toggle, remove);
+    card.append(actions, secondary);
     content.append(card);
   }
   $("sessions").replaceChildren(content);
@@ -277,6 +315,9 @@ function render(sessions) {
   for (const details of $("sessions").querySelectorAll("details.attempts")) {
     if (attemptState.get(details.dataset.sessionId)?.focused)
       details.querySelector("summary").focus({ preventScroll: true });
+  }
+  for (const button of $("sessions").querySelectorAll(".meeting-details-toggle")) {
+    if (detailState.get(button.dataset.sessionId)?.focused) button.focus({ preventScroll: true });
   }
   window.scrollTo(scrollPosition.x, scrollPosition.y);
   renderedSessionsKey = renderKey;
@@ -316,6 +357,7 @@ function switchTab(name) {
     $("tab-" + id).tabIndex = selected ? 0 : -1;
     $("panel-" + id).hidden = !selected;
   }
+  window.PluginUI?.settingsVisible(name === "settings");
 }
 for (const name of workspaceTabs) {
   $("tab-" + name).addEventListener("click", () => navigateTab(name));
@@ -337,7 +379,7 @@ function scheduleDate(value, zone) {
 function editSchedule(rule) {
   editingScheduleId = rule?.id || null;
   $("schedule-form").reset();
-  void Projects.fillSelect($("schedule-project"), rule?.projectId);
+  void Projects.fillSelect($("schedule-project"), rule?.projectId, $("schedule-project-feedback"));
   $("schedule-name").value = rule?.name || "";
   $("schedule-url").value = rule?.meetingUrl || "";
   $("schedule-bot").value = rule?.botName ?? "Engineering Assistant";
@@ -349,17 +391,25 @@ function editSchedule(rule) {
     input.checked = (rule?.weekdays || []).includes(Number(input.value));
   }
   $("schedule-editor-title").textContent = rule ? "Edit recurring meeting" : "Add recurring meeting";
+  $("save-schedule").textContent = rule ? "Save changes" : "Save meeting";
+  if (!rule) $("schedule-editor-home").append($("schedule-form"));
   $("schedule-form").hidden = false;
   $("add-schedule").hidden = true;
+  renderSchedules();
   $("schedule-name").focus();
 }
 function closeScheduleEditor() {
+  const previousId = editingScheduleId;
   if (editingScheduleId && location.hash === "#schedule/" + editingScheduleId) history.replaceState(null, "", "#schedule");
   editingScheduleId = null;
   $("schedule-form").hidden = true;
+  $("schedule-editor-home").append($("schedule-form"));
   $("add-schedule").hidden = false;
   $("schedule-form").reset();
   SummaryInstructions.reset();
+  renderSchedules();
+  const card = [...$("schedules").children].find(node => node.dataset.scheduleId === previousId);
+  (card?.querySelector("button") || $("add-schedule")).focus();
 }
 async function changeSchedule(rule, method, body) {
   if (scheduleBusy) return;
@@ -377,19 +427,30 @@ async function changeSchedule(rule, method, body) {
   }
 }
 function renderSchedules() {
-  const key = JSON.stringify([schedules, scheduleBusy]);
+  if (editingScheduleId && $("schedule-form").parentElement === $("schedules") &&
+      !schedules.some(rule => rule.id === editingScheduleId)) {
+    closeScheduleEditor();
+    notice("Schedule unavailable.", true);
+    return;
+  }
+  const key = JSON.stringify([schedules, scheduleBusy, editingScheduleId]);
   if (key === renderedSchedulesKey) return;
   renderedSchedulesKey = key;
-  $("schedules").replaceChildren();
+  const children = [];
   if (!schedules.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = "No recurring meetings yet. Add a meeting and choose the weekdays when the bot should join.";
-    $("schedules").append(empty);
+    children.push(empty);
   }
   for (const rule of schedules) {
+    if (rule.id === editingScheduleId) {
+      children.push($("schedule-form"));
+      continue;
+    }
     const card = document.createElement("article");
     card.className = "schedule-card";
+    card.dataset.scheduleId = rule.id;
     const title = document.createElement("strong");
     title.textContent = rule.name;
     const badge = document.createElement("span");
@@ -438,8 +499,16 @@ function renderSchedules() {
     });
     actions.append(edit, toggle, remove);
     card.append(actions);
-    $("schedules").append(card);
+    children.push(card);
   }
+  // Leave the active form attached so polling preserves drafts, focus and selection.
+  const list = $("schedules");
+  for (const node of [...list.children]) {
+    if (!children.includes(node)) node.remove();
+  }
+  children.forEach((node, index) => {
+    if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+  });
 }
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -476,7 +545,8 @@ $("schedule-form").addEventListener("submit", async event => {
     notice(e.message, true);
   } finally {
     scheduleBusy = false;
-    for (const control of controls) control.disabled = false;
+    const projectSelect = $("schedule-project");
+    for (const control of controls) control.disabled = control === projectSelect && !projectSelect.dataset.loaded;
     $("add-schedule").disabled = false;
     await refresh();
   }
@@ -651,7 +721,7 @@ $("meetings-next").addEventListener("click", () => {
 $("record-meeting").addEventListener("click", () => {
   $("record-notice").textContent = "";
   $("record-notice").hidden = true;
-  void Projects.fillSelect($("record-project"));
+  void Projects.fillSelect($("record-project"), undefined, $("record-project-feedback"));
   $("record-dialog").showModal();
   $("meetingName").focus();
 });

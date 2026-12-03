@@ -169,7 +169,8 @@ export class Scheduler {
         const changed = !old.enabled || old.time !== value.time || old.timeZone !== value.timeZone ||
             JSON.stringify(old.weekdays) !== JSON.stringify(value.weekdays);
         const rule: Schedule = { ...old, ...value,
-            ...(input.projectId !== undefined ? { projectId: this.projects.assignment(input.projectId) } : {}),
+            ...(input.projectId !== undefined && input.projectId !== old.projectId
+                ? { projectId: this.projects.assignment(input.projectId) } : {}),
             nextRunAt: !value.enabled ? undefined : changed ? nextOccurrence(value, this.now()) : old.nextRunAt };
         this.rules[index] = rule;
         try {

@@ -29,6 +29,7 @@ const { createApp } = require("../dist/src/server/app");
     workers[0].emit("message", { type: "attempts", attempts, nextRetryAt: new Date(Date.now() + 60000).toISOString() });
     await page.goto("http://127.0.0.1:" + server.address().port);
     const card = page.locator("#sessions article").filter({ hasText: "Recovery check" });
+    await card.getByRole("button", { name: "Details" }).click();
     const details = card.locator("details.attempts");
     await details.locator("summary").waitFor({ timeout: 2500 });
     assert.match(await details.locator("summary").innerText(), /Attempts: 1\/4/);

@@ -1,4 +1,5 @@
 import type { Plugin, PluginContext, PluginEvent, ContextFragment, SummaryContext } from '../plugin-sdk';
+import { PluginRouteConflict } from '../plugin-sdk';
 import { PluginRegistry } from './registry';
 import { PluginStateStore, type PluginState } from './state-store';
 import { bounded } from './hook-runner';
@@ -9,7 +10,7 @@ export class PluginManager {
     private states: Record<string, PluginState> = {};
     private stateError?: string;
     private revisions = new Map<string, number>();
-    private active = new Set<string>();
+    private active = new Map<string, AbortController>();
     private errors = new Map<string, string>();
     private queue: Promise<unknown> = Promise.resolve();
     private startup?: Promise<void>;
@@ -59,7 +60,7 @@ export class PluginManager {
                 signal.throwIfAborted();
                 await plugin.activate?.(context, signal);
             }, this.timeout);
-            this.active.add(id);
+            this.active.set(id, new AbortController());
             this.errors.delete(id);
         }
         catch {
@@ -101,9 +102,11 @@ export class PluginManager {
             if (enabled)
                 await this.activate(id);
             else {
-                const wasActive = this.active.delete(id);
+                const activation = this.active.get(id);
+                this.active.delete(id);
+                activation?.abort();
                 this.errors.delete(id);
-                if (wasActive) {
+                if (activation) {
                     try {
                         await bounded(signal => this.plugin(id).deactivate?.(this.context(id), signal), this.timeout);
                     }
@@ -116,7 +119,7 @@ export class PluginManager {
         });
     }
     async dispatch(event: PluginEvent) {
-        for (const id of [...this.active].sort()) {
+        for (const id of [...this.active.keys()].sort()) {
             if (this.closing || !this.active.has(id))
                 continue;
             try {
@@ -128,7 +131,7 @@ export class PluginManager {
     async beforeSummaryGeneration(meetingId: string): Promise<SummaryContext> {
         const fragments: ContextFragment[] = [], warnings = new Set<string>();
         let bytes = 0;
-        for (const id of [...this.active].sort()) {
+        for (const id of [...this.active.keys()].sort()) {
             if (this.closing || !this.active.has(id))
                 continue;
             const revision = this.revisions.get(id);
@@ -160,23 +163,63 @@ export class PluginManager {
         }
         return { fragments, warnings: [...warnings] };
     }
-    async route(id: string, path: string, meetingId: string) {
-        const plugin = this.plugin(id);
-        if (this.closing || !this.active.has(id))
+    meetingTabs(meetingId: string): string[] | undefined {
+        const tabs: string[] = [];
+        let conditional = false;
+        for (const id of this.active.keys()) {
+            const plugin = this.plugin(id);
+            for (const contribution of plugin.manifest.uiContributions) {
+                if (contribution.type !== 'meeting-tab' || !contribution.requiresMeetingData)
+                    continue;
+                conditional = true;
+                try {
+                    if (plugin.meetingTabAvailable?.(this.context(id), meetingId, contribution.id))
+                        tabs.push('plugin-' + id + '-' + contribution.id);
+                }
+                catch { /* An unreadable plugin result does not block the meeting. */ }
+            }
+        }
+        return conditional ? tabs : undefined;
+    }
+    routeMetadata(id: string, path: string) {
+        const routes = this.plugin(id).routes?.filter(route => route.path === path) ?? [];
+        return {
+            scope: routes[0]?.scope ?? 'meeting',
+            acceptsPostInput: routes.some(route => route.scope !== 'settings' && route.method === 'POST' && route.acceptsInput),
+        };
+    }
+    async route(id: string, path: string, meetingId: string, method = 'GET', readInput?: () => Promise<unknown>) {
+        const plugin = this.plugin(id), activation = this.active.get(id);
+        if (this.closing || !activation)
             throw new AppError(409, 'Plugin is disabled');
-        const route = plugin.routes?.find(route => route.path === path);
-        if (!route)
+        const routes = plugin.routes?.filter(route => route.path === path);
+        if (!routes?.length)
             throw new AppError(404, 'Plugin endpoint not found');
-        const revision = this.revisions.get(id), context = this.context(id);
-        if (!/^[a-zA-Z0-9-]+$/.test(meetingId) || !context.meetings.get(meetingId))
+        const input = readInput ? await readInput() : undefined;
+        if (this.closing || activation.signal.aborted)
+            throw new AppError(409, 'Plugin is disabled');
+        const route = routes.find(route => (route.method ?? 'GET') === method);
+        if (!route)
+            throw new AppError(405, 'Method not allowed');
+        const context = this.context(id);
+        if (route.scope !== 'settings' && (!/^[a-zA-Z0-9-]+$/.test(meetingId) || !context.meetings.get(meetingId)))
             throw new AppError(404, 'Session not found');
         try {
-            const result = await bounded(signal => route.handle(context, meetingId, signal), this.timeout);
-            if (this.closing || !this.active.has(id) || this.revisions.get(id) !== revision)
+            const result = await bounded(signal => {
+                const requestSignal = AbortSignal.any([signal, activation.signal]);
+                requestSignal.throwIfAborted();
+                return route.scope === 'settings' ? route.handle(context, input, requestSignal) :
+                    route.handle(context, meetingId, requestSignal, route.acceptsInput ? input : undefined);
+            }, route.timeoutMs ?? this.timeout);
+            if (this.closing || activation.signal.aborted)
                 throw new AppError(409, 'Plugin is disabled');
             return result;
         }
         catch (error) {
+            if (this.closing || activation.signal.aborted)
+                throw new AppError(409, 'Plugin is disabled');
+            if (error instanceof PluginRouteConflict)
+                throw new AppError(409, error.message);
             if (error instanceof AppError)
                 throw error;
             throw new AppError(502, 'Plugin request failed');
@@ -185,8 +228,9 @@ export class PluginManager {
     close(): Promise<void> {
         this.closing = true;
         return this.shutdown ??= this.enqueue(async () => {
-            for (const id of [...this.active]) {
+            for (const [id, activation] of this.active) {
                 this.active.delete(id);
+                activation.abort();
                 this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
                 try {
                     await bounded(signal => this.plugin(id).deactivate?.(this.context(id), signal), this.timeout);

@@ -16,15 +16,30 @@ export class PluginRegistry {
                 throw Error('Duplicate plugin ID: ' + manifest.id);
             if (manifest.dependencies?.length)
                 throw Error('Plugin dependencies are not supported yet');
-            const routes = new Set<string>();
+            const routes = new Map<string, { scope: string; methods: Set<string> }>();
             for (const route of plugin.routes ?? []) {
-                if (!/^[a-z][a-z0-9-]*$/.test(route.path) || route.path === 'enabled' || routes.has(route.path) || typeof route.handle !== 'function')
+                const scope = route.scope ?? 'meeting', method = route.method ?? 'GET';
+                const existing = routes.get(route.path);
+                if (!/^[a-z][a-z0-9-]*$/.test(route.path) || route.path === 'enabled' || typeof route.handle !== 'function' ||
+                    !['meeting', 'settings'].includes(scope) ||
+                    (!['GET', 'POST'].includes(method) && !(scope === 'settings' && method === 'PUT')) ||
+                    ('acceptsInput' in route && route.acceptsInput !== undefined &&
+                        (scope !== 'meeting' || method !== 'POST' || route.acceptsInput !== true)) ||
+                    (existing && (existing.scope !== scope || existing.methods.has(method))) ||
+                    (route.timeoutMs !== undefined && (!Number.isInteger(route.timeoutMs) || route.timeoutMs < 1 || route.timeoutMs > 30000)))
                     throw Error('Invalid plugin route');
-                routes.add(route.path);
+                const entry = existing ?? { scope, methods: new Set<string>() };
+                entry.methods.add(method);
+                routes.set(route.path, entry);
             }
             const contributions = new Set<string>();
             for (const contribution of manifest.uiContributions) {
-                if (contribution.type !== 'meeting-tab' || !pluginIdPattern.test(contribution.id) || contribution.id.length > 80 || !contribution.title || contributions.has(contribution.id))
+                if (!['meeting-tab', 'settings'].includes(contribution.type) || !pluginIdPattern.test(contribution.id) ||
+                    contribution.id.length > 80 || !contribution.title || contributions.has(contribution.id) ||
+                    (contribution.type === 'meeting-tab' &&
+                        ((contribution.requiresRecordingFile !== undefined && contribution.requiresRecordingFile !== 'screenshot') ||
+                         (contribution.requiresMeetingData !== undefined &&
+                            (contribution.requiresMeetingData !== true || typeof plugin.meetingTabAvailable !== 'function')))))
                     throw Error('Invalid UI contribution');
                 contributions.add(contribution.id);
             }

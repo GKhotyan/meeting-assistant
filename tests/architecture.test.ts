@@ -30,6 +30,8 @@ test('module boundaries and all static import cycles (including type imports) ar
                     const own = name.split('/')[1];
                     assert.ok(dep.startsWith('plugin-sdk/') || dep.startsWith('plugins/' + own + '/'), `${name} imports internals: ${dep}`);
                 }
+                if (name.startsWith('server/') && dep.startsWith('plugins/screen-ocr/'))
+                    assert.equal(dep, 'plugins/screen-ocr/index.ts', `${name} must use the public Screen OCR entry point`);
                 if (name.startsWith('providers/'))
                     assert.ok(!/^(server|worker|plugins|plugin-manager)\//.test(dep) && !/^core\/(?!meetings\/types)/.test(dep), `${name} imports orchestration: ${dep}`);
             }

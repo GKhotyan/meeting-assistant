@@ -33,5 +33,9 @@ export async function captureMeetingScreenshot(page: Page, path: string) {
     return null;
   });
   const clip = bounds ? clipToViewport(bounds.rect, bounds.viewport) : undefined;
-  return page.screenshot({ path, type: "jpeg", quality: 75, timeout: 10000, ...(clip ? { clip } : {}) });
+  // Zoom can overlay its viewing indicator on the shared browser address bar.
+  // Playwright applies this style only during capture and restores it afterwards.
+  return page.screenshot({ path, type: "jpeg", quality: 75, timeout: 10000,
+    style: "#sharee-container .sharee-container__indicator { visibility: hidden !important; }",
+    ...(clip ? { clip } : {}) });
 }

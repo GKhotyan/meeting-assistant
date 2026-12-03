@@ -19,6 +19,8 @@ Self-hosted Zoom recording, batch transcription and AI meeting summaries. Build 
 
 Browser tests require Playwright Chromium (`npx playwright install chromium`) or `PLAYWRIGHT_CHANNEL=chrome`. FFmpeg/ffprobe is required for media tests. `npm test` recursively discovers nested `.test.ts` files. Keep all existing regression tests. Use mock transports, anonymous fixtures and temporary directories; never make paid requests or join live meetings automatically.
 
+For local browser checks, run the full suite with `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`. For focused Projects and Overview checks, run `PLAYWRIGHT_CHANNEL=chrome node tests/browser-projects.cjs`. Run these commands directly and read their output in the terminal. Run the required tests autonomously, then continue working after receiving the result until the task's acceptance criteria are met. If Codex displays a system approval prompt to run a command, suggest saving permission for that specific command.
+
 ## Compatibility and security
 
 Preserve HTTP status/JSON/URLs, session/transcript/summary files, settings, schedules, prompts, named and UUID-only recording folders, media and sidecars. Legacy provider-less Nova-3 transcripts are Deepgram; adding explicit Deepgram must preserve historical summary fingerprints. Do not rewrite old files unnecessarily. Interrupted paid jobs never retry automatically; failed replacements retain successful results.

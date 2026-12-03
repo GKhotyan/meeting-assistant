@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { MeetingReader } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import type { AIProvider } from '../../providers/llm/types';
-interface SummarySettings {
+export interface SummarySettings {
     metadata(): {
         provider: AIProvider;
         providers: Record<AIProvider, {
@@ -19,6 +19,18 @@ import type { Transcript, Transcriptions } from '../transcription/service';
 import { generateSummary, MAX_TRANSCRIPT_BYTES, type GeneratedSummary, type SummaryProgress } from './generate';
 import type { LLMProviders } from '../../providers/llm/types';
 import { resolveInstructions, type SummaryInstructions, type SummarySchedule } from './instructions';
+import { isSummaryRecord, summaryText } from './saved-summary';
+
+const summaryStatuses = ['idle', 'processing', 'completed', 'failed', 'interrupted'];
+
+function isSavedTextResult(result: unknown): boolean {
+    return isSummaryRecord(result) &&
+        typeof result.text === 'string' && !!result.text.trim() &&
+        typeof result.provider === 'string' && typeof result.model === 'string' &&
+        typeof result.prompt === 'string' && typeof result.createdAt === 'string' &&
+        typeof result.transcriptHash === 'string';
+}
+
 interface Provenance {
     provider: AIProvider;
     model: string;
@@ -46,6 +58,9 @@ export interface SummaryState {
     stale?: boolean;
     instructions?: SummaryInstructions;
     instructionsChanged?: boolean;
+}
+export class SavedSummaryReadError extends AppError {
+    constructor() { super(409, 'Cannot read the saved summary. Check the meeting files.'); }
 }
 export function transcriptFingerprint(transcript: Transcript): string {
     return createHash('sha256').update(JSON.stringify({
@@ -84,44 +99,73 @@ export class Summaries {
             catch { /* Renamed or never created. */ }
         }
     }
+    private readSaved(path: string): Record<string, unknown> | undefined {
+        let fd: number | undefined;
+        try {
+            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            const stat = fstatSync(fd);
+            if (!stat.isFile() || stat.size > 3 * 1024 * 1024)
+                throw Error();
+            const saved: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+            if (!isSummaryRecord(saved))
+                throw Error();
+            return saved;
+        }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                throw new SavedSummaryReadError();
+        }
+        finally {
+            if (fd !== undefined)
+                closeSync(fd);
+        }
+    }
+    /** Read without recovering jobs. Undefined means absent. Null means unusable content. */
+    private readSavedContent(id: string) {
+        const saved = this.readSaved(this.path(id));
+        if (!saved) return;
+        let result = saved;
+        if ('status' in saved) {
+            const { status, result: stored } = saved;
+            if (typeof status !== 'string' || !summaryStatuses.includes(status)) return null;
+            if (stored == null) return status === 'completed' ? null : undefined;
+            if (status === 'idle' || !isSummaryRecord(stored)) return null;
+            if (typeof stored.text === 'string' && !isSavedTextResult(stored)) return null;
+            result = stored;
+        }
+
+        const text = summaryText(result);
+        return text === undefined ? null : { ...result, text };
+    }
+    /** Supply the saved artifact with its normalized text for plugin consumers. */
+    savedArtifact(id: string): Readonly<Record<string, unknown>> | undefined {
+        return this.readSavedContent(id) ?? undefined;
+    }
     isRunning(id: string) { return this.active.has(id); }
-    get(id: string): SummaryState {
+    private readState(id: string): SummaryState {
         const path = this.path(id);
         let state = this.active.get(id);
         if (!state) {
-            let fd: number | undefined;
-            try {
-                fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-                const stat = fstatSync(fd);
-                if (!stat.isFile() || stat.size > 3 * 1024 * 1024)
-                    throw Error();
-                const saved = JSON.parse(readFileSync(fd, 'utf8'));
-                if (!saved || !['idle', 'processing', 'completed', 'failed', 'interrupted'].includes(saved.status))
-                    throw Error();
-                if (saved.result && (typeof saved.result.text !== 'string' || !saved.result.text.trim() ||
-                    typeof saved.result.provider !== 'string' || typeof saved.result.model !== 'string' ||
-                    typeof saved.result.prompt !== 'string' || typeof saved.result.createdAt !== 'string' ||
-                    typeof saved.result.transcriptHash !== 'string'))
-                    throw Error();
-                if (saved.status === 'completed' && !saved.result)
-                    throw Error();
-                state = saved as SummaryState;
-            }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-                    state = { status: 'idle' };
-                else
-                    throw new AppError(409, 'Cannot read the saved summary. Check the meeting files.');
-            }
-            finally {
-                if (fd !== undefined)
-                    closeSync(fd);
-            }
-            if (state.status === 'processing') {
-                state.status = 'interrupted';
-                state.error = 'The server restarted during summary generation. The provider may have processed and charged for pending requests. No automatic retry was made. Check before generating again.';
-                this.save(id, state);
-            }
+            const saved = this.readSaved(path) as SummaryState | undefined;
+            if (saved && (!summaryStatuses.includes(saved.status) ||
+                (saved.result != null && !isSavedTextResult(saved.result)) ||
+                (saved.status === 'completed' && !saved.result)))
+                throw new SavedSummaryReadError();
+            state = saved ?? { status: 'idle' };
+        }
+        return state;
+    }
+    savedText(id: string) {
+        const result = this.readSavedContent(id);
+        if (result === null) throw new SavedSummaryReadError();
+        return result?.text;
+    }
+    get(id: string): SummaryState {
+        const state = this.readState(id);
+        if (!this.isRunning(id) && state.status === 'processing') {
+            state.status = 'interrupted';
+            state.error = 'The server restarted during summary generation. The provider may have processed and charged for pending requests. No automatic retry was made. Check before generating again.';
+            this.save(id, state);
         }
         let stale = false;
         if (state.result) {

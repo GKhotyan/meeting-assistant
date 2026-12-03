@@ -4,6 +4,8 @@ import { ZoomSettings, validateZoomState } from '../infrastructure/settings/zoom
 import { AISettings } from '../infrastructure/settings/ai';
 import { DeepgramSettings } from '../infrastructure/settings/deepgram';
 import { Transcriptions } from '../core/transcription/service';
+import { ProjectAnswerHistory } from '../core/projects/answer-history';
+import { ProjectOverviews } from '../core/projects/overview';
 import { Summaries } from '../core/summary/service';
 import { WhisperProvider } from '../providers/stt/whisper';
 import { STTRegistry } from '../providers/stt/registry';
@@ -12,7 +14,10 @@ import { LLMRegistry } from '../providers/llm/registry';
 import { OpenAIProvider } from '../providers/llm/openai';
 import { ZaiProvider } from '../providers/llm/zai';
 import { PluginManager } from '../plugin-manager/manager';
-import { builtInPlugins } from '../plugins';
+import { createBuiltInPlugins } from '../plugins';
+import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
+import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
+import { jiraConnection } from '../infrastructure/settings/jira';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
 import type { SummarySchedule } from '../core/summary/instructions';
 import type { PluginEvent } from '../plugin-sdk';
@@ -27,6 +32,7 @@ export function composeServices(controller: Controller, options: {
     deepgramFetch?: typeof fetch;
     whisperOrigin?: string;
     aiFetch?: typeof fetch;
+    jiraFetch?: typeof fetch;
     schedules?: () => SummarySchedule[];
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
@@ -37,10 +43,22 @@ export function composeServices(controller: Controller, options: {
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
     const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
     const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions);
+    const overviews = new ProjectOverviews(summaries, ai, llm, new ProjectAnswerHistory(controller.root));
     const storage = new ScopedStore(controller.root);
-    const plugins: PluginManager = new PluginManager(controller.root, builtInPlugins,
-        id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage));
+    const screenOcrIssueKeys = createScreenOcrIssueKeysV1(storage);
+    const jira = {
+        connection: jiraConnection(controller.root),
+        issueKeys: screenOcrIssueKeys.read,
+    };
+    const outgoingWebhooks = {
+        connection: webhookConnection(controller.root),
+        savedSummary: (id: string) => summaries.savedArtifact(id),
+    };
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch),
+        id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
+            plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
+            id === 'outgoing-webhooks' ? outgoingWebhooks : undefined));
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
-    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, plugins, ready, close: async () => { unsubscribe(); await plugins.close(); await zoom.close(); } };
+    return { zoom, ai, deepgram, whisper, stt, llm, transcriptions, summaries, overviews, plugins, ready, close: async () => { unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

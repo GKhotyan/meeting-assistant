@@ -9,7 +9,7 @@ function positiveInteger(value: string | null, fallback: number) {
     return number;
 }
 
-export async function projectsRoutes({ path, req, url, body, json, controller, options }: RouteContext): Promise<boolean> {
+export async function projectsRoutes({ path, req, res, url, body, json, controller, overviews, options }: RouteContext): Promise<boolean> {
     const projects = controller.projects;
     if (path === '/api/projects') {
         if (req.method === 'GET') json(200, { projects: projects.list() });
@@ -17,19 +17,50 @@ export async function projectsRoutes({ path, req, url, body, json, controller, o
         else throw new AppError(405, 'Method not allowed');
         return true;
     }
-    const detail = /^\/api\/projects\/([a-zA-Z0-9-]+)$/.exec(path);
+    const saved = /^\/api\/projects\/([a-zA-Z0-9-]+)\/overview\/history(?:\/([a-zA-Z0-9-]+))?$/.exec(path);
+    if (saved) {
+        projects.get(saved[1]);
+        if (req.method === 'GET') {
+            if (saved[2]) json(200,overviews.getHistory(saved[1],saved[2]));
+            else json(200,overviews.listHistory(saved[1],positiveInteger(url.searchParams.get('page'),1),Math.min(100,positiveInteger(url.searchParams.get('limit'),10))));
+        } else if (req.method === 'DELETE' && saved[2]) {
+            overviews.deleteHistory(saved[1],saved[2]);
+            json(200,{status:'deleted'});
+        } else throw new AppError(405,'Method not allowed');
+        return true;
+    }
+    const detail = /^\/api\/projects\/([a-zA-Z0-9-]+)(\/overview)?$/.exec(path);
     if (!detail) return false;
     const id = detail[1];
-    if (req.method === 'PUT') json(200, projects.rename(id, (await body())?.name));
-    else if (req.method === 'GET') {
-        const project = projects.get(id);
+    if (!detail[2] && req.method === 'PUT') {
+        json(200, projects.rename(id, (await body())?.name));
+        return true;
+    }
+    if (req.method !== (detail[2] ? 'POST' : 'GET'))
+        throw new AppError(405, 'Method not allowed');
+    const range = detail[2] ? await body() : undefined;
+    const project = projects.get(id);
+    const rules = new Map(options.scheduler?.list().map(rule => [rule.id, rule]));
+    const history = controller.projectHistory(id, rules);
+    if (detail[2]) {
+        const abort = new AbortController();
+        const disconnect = () => { if (!res.writableFinished) abort.abort(); };
+        res.once('close', disconnect);
+        if (res.destroyed) disconnect();
+        try {
+            const result = await overviews.generate(id, history, range, abort.signal);
+            if (!abort.signal.aborted) json(200, result);
+        } catch (error) {
+            if (!abort.signal.aborted) throw error;
+        } finally {
+            res.off('close', disconnect);
+        }
+    } else {
         const limit = Math.min(100, positiveInteger(url.searchParams.get('limit'), 20));
         const requestedPage = positiveInteger(url.searchParams.get('page'), 1);
-        const rules = new Map(options.scheduler?.list().map(rule => [rule.id, rule]));
-        const history = controller.projectHistory(id, rules);
         const page = Math.min(requestedPage, Math.max(1, Math.ceil(history.length / limit)));
         const sessions = history.slice((page - 1) * limit, page * limit);
         json(200, { project, sessions, page, total: history.length });
-    } else throw new AppError(405, 'Method not allowed');
+    }
     return true;
 }

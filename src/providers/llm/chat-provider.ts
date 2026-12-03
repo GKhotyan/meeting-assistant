@@ -24,7 +24,7 @@ export abstract class ChatProvider implements LLMProvider {
             const response = await this.transport(this.endpoint, {
                 method: 'POST', headers: { Authorization: 'Bearer ' + input.apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify({ model: input.model, messages: input.messages,
-                    stream: false, ...(this.id === 'zai' ? { max_tokens: policy.outputTokens } : { max_completion_tokens: policy.outputTokens }), ...policy.parameters }),
+                    stream: false, ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}), ...(this.id === 'zai' ? { max_tokens: policy.outputTokens } : { max_completion_tokens: policy.outputTokens }), ...policy.parameters }),
                 redirect: 'error', signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(660000)]) : AbortSignal.timeout(660000),
             });
             if (!response.ok) {

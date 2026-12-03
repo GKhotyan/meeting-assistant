@@ -24,7 +24,7 @@ Optional `activate`, `deactivate`, and `validateConfiguration` receive PluginCon
 
 Context provides safe meeting metadata (ID, name, status and creation timestamp), completed transcript snapshots, completed summary snapshots, scoped nonsecret settings, scoped JSON storage and logging. Snapshot objects are detached/frozen and do not offer mutation operations. Ready-data getters return undefined when no successful result exists. Retained successful results remain readable during a replacement or after its failure. Meeting getters reveal no Zoom URLs or account details. Scoped writes stay under `data/plugins/<id>/`; keys are single safe path segments. Do not put credentials in this storage or settings.
 
-The logger accepts only typed lifecycle/operation event names and records plugin identity; it rejects arbitrary payloads to prevent accidental secret logging. Context access is a code-level boundary for reviewed plugins, not a runtime sandbox against malicious code with Node imports. Future secret-bearing integrations require an explicit narrow secure adapter; plugins never receive the entire credential store.
+The logger accepts only typed lifecycle/operation event names and records plugin identity; it rejects arbitrary payloads to prevent accidental secret logging. Context access is a code-level boundary for reviewed plugins, not a runtime sandbox against malicious code with Node imports. Secret-bearing integrations use an explicit narrow secure adapter. Jira receives only its own connection operations and the read-only projection of confirmed issue keys from the last successful Jira issue timeline report.
 
 ## Events
 
@@ -38,11 +38,15 @@ Manager returns a `SummaryContext` envelope with attributed fragments and explic
 
 ## Routes and UI
 
-A backend route declares a fixed lowercase path and a handler. In v1 these are read-only GET endpoints under `/api/plugins/<id>/<path>?meetingId=<id>`. The shared server first applies authentication and security checks; Manager checks registration, active state, allowlisted endpoint and accessible/valid meeting ID. Disabled functional endpoints return 409; unknown plugin/endpoint/meeting returns 404. Do not create another HTTP listener. New write routes require a deliberate contract/security extension.
+A backend route declares a fixed lowercase path and a handler. Meeting routes use `/api/plugins/<id>/<path>?meetingId=<id>` and accept GET or explicit POST. Settings routes explicitly declare `scope: "settings"` and use the same path without a meeting ID. They can also declare PUT and validate the supplied JSON object before saving. POST requires an empty JSON object by default. A meeting POST can opt into a JSON object with `acceptsInput: true`. Its handler receives the object as its fourth argument and validates its fields. Mutating methods share the host Origin, content type and body-size checks. The manager checks activation, the registered method and access to the meeting for meeting routes. Disabled functional endpoints return 409. Unknown plugins, endpoints or meetings return 404. Route handlers receive a signal that aborts on timeout or plugin deactivation. Routes can declare a deadline up to 30 seconds. Longer jobs should start asynchronously and cancel through plugin deactivation.
+
+Plugins that declare `screenshots:read` receive a screenshot reader in their context. The reader lists only ready screenshot entries for the specified meeting. Each entry opens an owned stream through the recording file guard and can read its bounded timestamp sidecar. The context exposes no recording directory paths.
 
 Catalog: `GET /api/plugins`; item: `GET /api/plugins/:id`; toggle: `PUT /api/plugins/:id/enabled` with exactly `{"enabled":true}` or false. Provider configuration remains independent.
 
-The only implemented UI contribution is `{type:'meeting-tab', id, title}`. Its URL uses `#meeting/<meeting-id>/plugin-<plugin-id>-<tab-id>`. The host creates/removes tabs and panels, implements keyboard navigation through the shared meeting tablist, performs controlled lazy imports and calls `mount({element, meetingId, api, signal})`. Return a cleanup function, remove all listeners/timers and ignore late asynchronous results after abort. Build DOM with textContent/DOM methods; never interpolate external content into innerHTML. The host returns an open disabled tab to Recording. Navigation entries, widgets, actions and plugin settings pages are future contracts, not implemented slots.
+A `meeting-tab` contribution has an ID and title. Its URL uses `#meeting/<meeting-id>/plugin-<plugin-id>-<tab-id>`. A tab can require a ready screenshot through `requiresRecordingFile: 'screenshot'` or a local plugin result through `requiresMeetingData: true`. The latter calls the synchronous `meetingTabAvailable` hook. Keep this hook local and read-only. Meeting detail polling refreshes the available tab keys without contacting external services. The host waits for meeting metadata before resolving a conditional link.
+
+The host creates/removes tabs and panels, shares keyboard navigation with the core meeting tabs, and lazy-loads the active plugin's fixed browser module. Meeting modules implement `mount({element, meetingId, api, signal})` and may return cleanup. A `settings` contribution adds a form or controls within the enabled plugin's catalog card. Its module implements `mountSettings({element, api, signal})`. Both slots must remove listeners and timers and ignore asynchronous results after abort. Render external text with DOM methods. The host returns an unavailable plugin tab to Recording.
 
 ## Transcript Statistics walkthrough
 
@@ -50,12 +54,24 @@ Its backend reads only `context.transcripts.get(meetingId)`. It counts whitespac
 
 Its frontend imports only when the active Statistics tab is opened. It calls its gated endpoint and renders read-only metrics. It uses no credentials, models, external requests, extra containers, hooks or scheduled work. Disabling removes the contribution but preserves state and files.
 
-## Building a future Jira plugin
+## Jira Cloud
 
-Create `src/plugins/jira` with its own manifest, backend and optional frontend. Start with read-only metadata/transcript/summary access through context. Design a narrow Jira credential adapter and explicit configuration contract before adding secrets. Use `summary.generated` for an optional notification/export workflow with its own deduplication and opt-in behavior; events alone cannot guarantee delivery. Use `beforeSummaryGeneration` only for bounded, attributed Jira source material. Register only required routes/contributions. Test failure isolation, disabled gating, source provenance, access checks and credential redaction. No Jira integration or automatic issue creation is included in this refactoring.
+Jira stores its connection under `pluginSecrets.jira` inside the existing encrypted credential document. The composition root connects `context.jira.issueKeys()` to the public Screen OCR v1 reader. Screen OCR owns the report format, storage path and compatibility with existing reports. The settings response exposes the site URL, email and whether the connection is configured. The token is write-only at the HTTP boundary.
+
+Enable **Jira Cloud** under **Settings → Plugins**, save the HTTPS `atlassian.net` site URL, account email and an API token for that site, then choose **Test connection**. Run **Jira issue timeline** in the **OCR** tab of a meeting with screenshots. Once a saved report contains confirmed keys, open **Jira** and select **Fetch issues**. Descriptions are displayed as bounded plain text. Jira reads require whatever issue permissions the configured Atlassian account has.
+
+An enabled Jira plugin can read the last successful report after Screen OCR is disabled or a later analysis fails. Reading saved keys works without an OCR engine. A missing report or a successful report with no keys leaves the Jira tab hidden.
+
+## Outgoing Webhooks
+
+In **Settings → Plugins**, enable **Outgoing Webhooks** and save an n8n webhook URL and its **X-API-Key token**. Use HTTPS for a remote instance. An HTTP URL reachable from the application server can be used for a local self-hosted instance. When running in Docker, use the address as seen by the application container. Changing the URL requires entering a token for the new destination.
+
+The **Meeting Analyzer → n8n** profile sends `meeting_key` and `summary` by default. The meeting key uses the saved meeting title and its creation date in UTC+3. Use the mapping table to select fields or rename JSON keys. The preview uses sample data. Select **Reset to profile** and save to restore the default mapping.
+
+Open the meeting's **Webhook** tab and select **Send to n8n**. The tab appears after the connection is saved and there is a saved summary. The server allows one in-flight POST per meeting and saved summary version. If a timeout, connection loss, or app interruption leaves delivery unconfirmed, the app remembers that state for the meeting, summary version, and webhook URL across restarts. **Send again** requires explicit confirmation because the previous POST may have started the n8n workflow. The warning clears when the app records a successful response. Redirects and automatic retries are disabled.
 
 ## Verification
 
 Run `npm test` (recursive discovery), typecheck, build and `npm run test:browser` after the build. Browser checks use temporary data and a real local HTTP server; no Zoom meeting or paid API is contacted. Architecture tests prohibit internal/cross-plugin imports and static cycles. Add fixtures for missing data, unsafe paths/symlinks, lifecycle races, timeouts, backend auth/gating, navigation, reload and cleanup. Run the full suite when changing SDK contracts.
 
-Future plugin secrets must use a per-plugin namespace such as `pluginSecrets[pluginId]` inside the existing encrypted CredentialStore document, supplied through a narrow server-created adapter. Preserve unrelated provider fields; never put these values into plugins.json, scoped plaintext storage or manifest metadata. No secret-bearing plugin is shipped in API v1.
+Plugin secrets belong in their own namespace in the encrypted CredentialStore document, supplied through a narrow server-created adapter. Preserve unrelated provider fields. Keep secret values out of plugins.json, scoped JSON storage and manifest metadata.

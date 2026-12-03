@@ -1,18 +1,28 @@
 /* Only this host is loaded by the base UI. Plugin code is imported on an active tab. */
 window.PluginUI = (() => {
-  const loaders = { 'transcript-statistics': () => import('/plugins/transcript-statistics.js') };
+  const loaders = {
+    'transcript-statistics': () => import('/plugins/transcript-statistics.js'),
+    'screen-ocr': () => import('/plugins/screen-ocr.js'),
+    jira: () => import('/plugins/jira.js'),
+    'outgoing-webhooks': () => import('/plugins/outgoing-webhooks.js'),
+  };
   let ready = false, catalog = [], signature = '', generation = 0, cleanup = null, abort = null, mounted = '';
   const pending = new Set();
+  let settingsOpen = false, settingsAbort;
   const element = id => document.getElementById(id);
-  const tabs = () => catalog.filter(p => p.status === 'active' && loaders[p.id]).flatMap(p => p.uiContributions
-    .filter(c => c.type === 'meeting-tab').map(c => ({ key: 'plugin-' + p.id + '-' + c.id, pluginId: p.id, title: c.title })));
+  const tabs = session => catalog.filter(p => p.status === 'active' && loaders[p.id]).flatMap(p => p.uiContributions
+    .filter(c => c.type === 'meeting-tab')
+    .map(c => ({ ...c, key: 'plugin-' + p.id + '-' + c.id, pluginId: p.id }))
+    .filter(c => (!c.requiresRecordingFile ||
+      session?.files.some(file => file.kind === c.requiresRecordingFile && file.status === 'ready')) &&
+      (!c.requiresMeetingData || session?.pluginTabs?.includes(c.key))));
   function unmount() {
     generation++; mounted = ''; abort?.abort(); abort = null;
     try { cleanup?.(); } catch { /* Cleanup failure is local to the contribution. */ }
     cleanup = null;
   }
-  function syncTabs() {
-    const active = tabs();
+  function syncTabs(session) {
+    const active = tabs(session);
     for (const node of document.querySelectorAll('[data-plugin-tab]')) {
       if (!active.some(t => t.key === node.dataset.pluginTab)) node.remove();
     }
@@ -31,11 +41,35 @@ window.PluginUI = (() => {
       panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', button.id);
       document.querySelector('.meeting-tabs').append(button); element('panel-meeting').append(panel);
     }
+    return active;
+  }
+  function settingsVisible(visible) {
+    if (settingsOpen === visible) return;
+    settingsOpen = visible;
+    if (settingsOpen) renderCatalog();
+    else settingsAbort?.abort();
+  }
+  async function mountSettings(card, pluginId, signal) {
+    try {
+      const module = await loaders[pluginId]();
+      if (!signal.aborted) await module.mountSettings({ element: card, api, signal });
+    } catch (error) {
+      if (!signal.aborted) {
+        const feedback = document.createElement('p');
+        feedback.className = 'error';
+        feedback.textContent = error.message;
+        card.append(feedback);
+      }
+    }
   }
   function renderCatalog() {
+    settingsAbort?.abort();
+    settingsAbort = new AbortController();
+    const signal = settingsAbort.signal;
     const target = element('plugins-catalog'); target.replaceChildren();
     for (const plugin of catalog) {
       const card = document.createElement('article'); card.className = 'plugin-card';
+      card.id = 'plugin-settings-' + plugin.id;
       const title = document.createElement('h3'); title.textContent = plugin.name;
       const description = document.createElement('p'); description.className = 'muted'; description.textContent = plugin.description;
       const status = document.createElement('p'); status.textContent = 'Version ' + plugin.version + ' · ' + (plugin.status === 'active' ? 'Enabled' : plugin.status === 'error' ? 'Error' : 'Disabled');
@@ -45,13 +79,22 @@ window.PluginUI = (() => {
       toggle.addEventListener('click', async () => {
         if (pending.has(plugin.id)) return;
         pending.add(plugin.id); toggle.disabled = true; element('plugins-feedback').textContent = '';
-        try { await api('/api/plugins/' + encodeURIComponent(plugin.id) + '/enabled', 'PUT', { enabled: !plugin.enabled }); await refresh(); }
-        catch (error) { element('plugins-feedback').textContent = error.message; }
-        finally { pending.delete(plugin.id); renderCatalog(); }
+        try {
+          await api('/api/plugins/' + encodeURIComponent(plugin.id) + '/enabled', 'PUT', { enabled: !plugin.enabled });
+          pending.delete(plugin.id);
+          await refresh();
+        } catch (error) {
+          element('plugins-feedback').textContent = error.message;
+        } finally {
+          pending.delete(plugin.id);
+          toggle.disabled = false;
+        }
       });
       card.append(title, description, status, toggle);
       if (plugin.error) { const error = document.createElement('p'); error.className = 'error'; error.textContent = plugin.error; card.append(error); }
       target.append(card);
+      if (settingsOpen && loaders[plugin.id] && plugin.uiContributions.some(c => c.type === 'settings'))
+        void mountSettings(card, plugin.id, signal);
     }
     if (!catalog.length) target.textContent = 'No built-in plugins are registered.';
   }
@@ -64,15 +107,14 @@ window.PluginUI = (() => {
       catalog = result.plugins;
       if (signature !== next) {
         signature = next;
-        if (mounted && !tabs().some(t => mounted.endsWith('/' + t.key))) unmount();
-        syncTabs(); renderCatalog(); window.dispatchEvent(new Event('plugins-changed'));
+        renderCatalog(); window.dispatchEvent(new Event('plugins-changed'));
       }
     } catch (error) { element('plugins-feedback').textContent = error.message; }
     finally { if (!ready) { ready = true; window.dispatchEvent(new Event('plugins-changed')); } }
   }
-  async function show(meetingId, key) {
-    const tab = tabs().find(t => t.key === key);
+  async function show(meetingId, tab) {
     if (!tab) { unmount(); return; }
+    const { key } = tab;
     const identity = meetingId + '/' + key;
     if (mounted === identity) return;
     unmount(); mounted = identity;
@@ -80,7 +122,7 @@ window.PluginUI = (() => {
     panel.textContent = 'Loading ' + tab.title + '…'; abort = new AbortController(); const signal = abort.signal;
     try {
       const module = await loaders[tab.pluginId]();
-      if (current !== generation || signal.aborted || !tabs().some(t => t.key === key)) return;
+      if (current !== generation || signal.aborted) return;
       panel.replaceChildren();
       const release = await module.mount({ element: panel, meetingId, api, signal });
       if (current !== generation || signal.aborted) { release?.(); return; }
@@ -90,5 +132,5 @@ window.PluginUI = (() => {
     }
   }
   async function init() { await refresh(); setInterval(refresh, 5000); }
-  return { init, refresh, tabs, show, unmount, isReady: () => ready };
+  return { init, refresh, syncTabs, show, unmount, settingsVisible, isReady: () => ready };
 })();

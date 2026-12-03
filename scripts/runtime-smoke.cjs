@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createServer } = require('node:net');
 (async () => {
-  for (const file of ['dist/src/worker/main.js', 'dist/capture.js', 'public/plugins/transcript-statistics.js']) assert.ok(existsSync(file), 'Missing ' + file);
+  for (const file of ['dist/src/worker/main.js', 'dist/capture.js', 'public/plugins/transcript-statistics.js', 'public/plugins/screen-ocr.js', 'public/plugins/jira.js', 'public/plugins/outgoing-webhooks.js']) assert.ok(existsSync(file), 'Missing ' + file);
   const reservation = createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
   const root = mkdtempSync(join(tmpdir(), 'ma-main-smoke-'));
