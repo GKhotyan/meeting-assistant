@@ -41,7 +41,7 @@ substitute("src/worker/browser.ts", {
 });
 const { AdmissionError } = require(join(root, "vendor/vexa/join/shared/admission.ts"));
 let loginChecks=0;
-substitute('src/zoom/login-browser.ts',{createLoginBrowser:async()=>({
+substitute('src/providers/meeting/zoom/login-browser.ts',{createLoginBrowser:async()=>({
   async start(){probe('sign-in');},async verify(){return scenario==='auth-delayed' ? ++loginChecks>=2 : scenario!=='auth-challenge';},
   async problem(){return '';},async requiresAction(){return scenario==='auth-challenge';},
   async state(){return {cookies:[{name:'cred',value:'fresh',domain:'.zoom.us',path:'/',expires:-1,httpOnly:true,secure:true,sameSite:'Lax'}],origins:[]};},
@@ -62,7 +62,7 @@ substitute("vendor/vexa/join/zoom/leave.ts", {
   leaveZoomMeeting: async () => probe("leave"), dismissZoomPopups: async () => {},
 });
 substitute("src/worker/window.ts", { maximizeZoomWindow: async () => {} });
-substitute("src/zoom/meeting-name.ts", { applyMeetingName: async () => { probe('name-checked'); return 'applied'; } });
+substitute("src/providers/meeting/zoom/meeting-name.ts", { applyMeetingName: async () => { probe('name-checked'); return 'applied'; } });
 substitute("src/worker/audio.ts", { createAudioRecorder: async () => ({
   startedAtMs: Date.now(), stop: async () => { probe("audio-stopped"); return { id: "audio", kind: "audio" }; },
 }) });

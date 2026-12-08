@@ -7,12 +7,11 @@ let activeSession = null;
 let busy = false;
 const deleting = new Set();
 let schedules = [];
+let recordPreset = null;
 let editingScheduleId = null;
 let scheduleBusy = false;
 let renderedSessionsKey = null;
 let renderedSchedulesKey = null;
-let settingsQueue = Promise.resolve();
-const settingsDirty = { drawer: false, settings: false };
 const dayNames = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const modeNames = { video: "Full video", screenshots: "Screenshots", audio: "Audio only" };
 const labels = {
@@ -26,8 +25,9 @@ const labels = {
   failed: "Failed",
   interrupted: "Interrupted",
 };
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, signal) {
   const response = await fetch(path, {
+    signal,
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -95,6 +95,10 @@ function render(sessions) {
     [...$("sessions").querySelectorAll("details.screenshots")].map(details =>
       [details.dataset.sessionId, { open: details.open, scrollTop: details.querySelector(".screenshot-list").scrollTop }]),
   );
+  const detailState = new Map(
+    [...$("sessions").querySelectorAll(".meeting-details-toggle")].map(button =>
+      [button.dataset.sessionId, { open: button.getAttribute("aria-expanded") === "true", focused: button === document.activeElement }]),
+  );
   const attemptState = new Map(
     [...$("sessions").querySelectorAll("details.attempts")].map(details =>
       [details.dataset.sessionId, { open: details.open, focused: details.querySelector("summary") === document.activeElement }]),
@@ -128,23 +132,40 @@ function render(sessions) {
     });
     state.textContent = labels[s.status] || s.status;
     state.className = "badge " + s.status;
-    meta.className = "muted";
-    meta.textContent =
-      new Date(s.createdAt).toLocaleString("en-US") + " · " + s.botName + " · " + s.id.slice(0, 8);
-    if (s.endedAt) meta.textContent += " · " + duration(Date.parse(s.endedAt) - Date.parse(s.createdAt)) + " elapsed";
-    card.append(title, state, meta);
+    const heading = document.createElement("div");
+    heading.className = "meeting-heading";
+    heading.append(title, state);
+    meta.className = "muted meeting-meta";
+    const date = document.createElement("time");
+    date.dateTime = s.createdAt;
+    date.className = "meeting-date";
+    date.textContent = new Date(s.createdAt).toLocaleDateString("en-US");
+    meta.append(date, " · " + new Date(s.createdAt).toLocaleTimeString("en-US") + " · " + s.botName);
+    card.append(heading, meta);
+    const results = document.createElement("div");
+    results.className = "meeting-results";
+    const secondary = document.createElement("div");
+    secondary.className = "meeting-details";
+    secondary.id = "meeting-details-" + s.id;
+    secondary.hidden = !detailState.get(s.id)?.open;
+    const technical = document.createElement("p");
+    technical.className = "muted meeting-technical";
+    technical.textContent = "ID: " + s.id;
+    if (s.endedAt) technical.textContent += " · " + duration(Date.parse(s.endedAt) - Date.parse(s.createdAt)) + " elapsed";
+    secondary.append(technical);
     const transcriptStatus = document.createElement("a");
     const transcription = s.transcription?.status || "idle";
     transcriptStatus.className = "transcription-link " + transcription;
     transcriptStatus.href = "#meeting/" + encodeURIComponent(s.id) + "/transcription";
     transcriptStatus.textContent = { idle: "No transcript", processing: "Transcribing…", completed: "Transcript ready", failed: "Transcription failed", interrupted: "Transcription interrupted" }[transcription] || "No transcript";
-    card.append(transcriptStatus);
+    results.append(transcriptStatus);
     const summaryStatus = document.createElement("a");
     const summaryState = s.summary?.status || "idle";
     summaryStatus.className = "transcription-link " + summaryState;
     summaryStatus.href = "#meeting/" + encodeURIComponent(s.id) + "/summary";
     summaryStatus.textContent = s.summary?.stale ? "Summary needs updating" : { idle: "No summary", processing: "Generating summary…", completed: "Summary ready", failed: "Summary failed", interrupted: "Summary interrupted" }[summaryState] || "No summary";
-    card.append(summaryStatus);
+    results.append(" · ", summaryStatus);
+    card.append(results);
     if (Array.isArray(s.attempts)) {
       const details = document.createElement("details");
       details.className = "attempts" + (s.attempts.some(attempt => attempt.outcome === "failed") ? " has-failures" : "");
@@ -174,13 +195,13 @@ function render(sessions) {
         pending.textContent = "Waiting to start the first connection attempt.";
         details.append(summary, pending);
       } else details.append(summary, history);
-      card.append(details);
+      secondary.append(details);
       const connected = s.attempts.find(attempt => attempt.outcome === "connected");
       if (connected) {
         const result = document.createElement("p");
         result.className = "muted attempt-result";
         result.textContent = "Connected on attempt " + connected.number;
-        card.append(result);
+        secondary.append(result);
       }
     }
     if (s.status === "retrying" && s.nextRetryAt) {
@@ -188,19 +209,19 @@ function render(sessions) {
       countdown.className = "muted retry-countdown";
       countdown.dataset.nextRetryAt = s.nextRetryAt;
       countdown.textContent = retryLabel(s.nextRetryAt);
-      card.append(countdown);
+      secondary.append(countdown);
     }
     if (s.nameWarning) {
       const warning = document.createElement("p");
       warning.textContent = s.nameWarning;
       warning.className = "muted";
-      card.append(warning);
+      secondary.append(warning);
     }
     if (s.error) {
       const error = document.createElement("p");
       error.textContent = s.error;
       error.className = "error";
-      card.append(error);
+      secondary.append(error);
     }
     function downloadLink(file) {
       const link = document.createElement("a");
@@ -224,7 +245,7 @@ function render(sessions) {
         media.append(downloadLink(file));
       }
     }
-    if (media.childElementCount) card.append(media);
+    if (media.childElementCount) secondary.append(media);
     const shots = s.files.filter(file => file.kind === "screenshot");
     if (shots.length) {
       const details = document.createElement("details");
@@ -237,14 +258,14 @@ function render(sessions) {
       list.className = "screenshot-list";
       for (const file of shots) list.append(downloadLink(file));
       details.append(summary, list);
-      card.append(details);
+      secondary.append(details);
     }
     if (["interrupted", "failed"].includes(s.status)) {
       const p = document.createElement("p");
       p.className = "muted";
       p.textContent =
         "Available recording chunks and logs are saved in this session’s folder.";
-      card.append(p);
+      secondary.append(p);
     }
     const remove = document.createElement("button");
     remove.type = "button";
@@ -266,7 +287,24 @@ function render(sessions) {
         await refresh();
       }
     });
-    card.append(remove);
+    const actions = document.createElement("div");
+    actions.className = "meeting-actions";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "secondary meeting-details-toggle";
+    toggle.dataset.sessionId = s.id;
+    toggle.setAttribute("aria-controls", secondary.id);
+    function updateDetails() {
+      toggle.setAttribute("aria-expanded", String(!secondary.hidden));
+      toggle.textContent = secondary.hidden ? "Details ▾" : "Details ▴";
+    }
+    updateDetails();
+    toggle.addEventListener("click", () => {
+      secondary.hidden = !secondary.hidden;
+      updateDetails();
+    });
+    actions.append(toggle, remove);
+    card.append(actions, secondary);
     content.append(card);
   }
   $("sessions").replaceChildren(content);
@@ -276,6 +314,9 @@ function render(sessions) {
   for (const details of $("sessions").querySelectorAll("details.attempts")) {
     if (attemptState.get(details.dataset.sessionId)?.focused)
       details.querySelector("summary").focus({ preventScroll: true });
+  }
+  for (const button of $("sessions").querySelectorAll(".meeting-details-toggle")) {
+    if (detailState.get(button.dataset.sessionId)?.focused) button.focus({ preventScroll: true });
   }
   window.scrollTo(scrollPosition.x, scrollPosition.y);
   renderedSessionsKey = renderKey;
@@ -295,30 +336,84 @@ async function refresh() {
   }
 }
 
-function switchTab(name) {
-  if (name === "schedule") void SummaryInstructions.refreshProvider();
+function navigateTab(name) {
+  const hash = name === "now" ? "" : "#" + name;
+  if (location.hash !== hash) location.hash = hash;
+  else MeetingView.route();
+}
+const workspaceTabs = ["now", "projects", "schedule", "settings"];
+const settingsNavigation = $("settings-navigation");
+const settingsLinks = [...settingsNavigation.querySelectorAll("a")];
+const settingsCards = [...$("panel-settings").querySelectorAll("[data-settings-section]")];
+let settingsTarget = null;
+function setSettingsExpanded(expanded) {
+  $("tab-settings").setAttribute("aria-expanded", String(expanded));
+  settingsNavigation.hidden = !expanded;
+  if (!expanded) settingsTarget = null;
+}
+function scrollToSettingsTarget() {
+  const target = settingsTarget && $(settingsTarget);
+  if (!target) return;
+  settingsTarget = null;
+  target.scrollIntoView({ block: "nearest" });
+}
+function openSettings(destination) {
+  const model = ["deepgram", "whisper", "gigaam"].includes(destination);
+  const section = model ? "transcription" : settingsLinks.some(link => link.hash === "#settings/" + destination)
+    ? destination : "plugins";
+  switchTab("settings", section);
+  window.scrollTo(0, 0);
+  if (destination && destination !== section) {
+    settingsTarget = model ? destination + "-form" : "plugin-settings-" + destination;
+    scrollToSettingsTarget();
+  }
+}
+window.addEventListener("plugins-changed", scrollToSettingsTarget);
+settingsNavigation.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  setSettingsExpanded(false);
+  $("tab-settings").focus();
+});
+function switchTab(name, settingsSection = "plugins") {
+  if (name === "schedule") {
+    void SummaryInstructions.refreshProvider();
+    void ScheduleAutomation.refresh();
+  }
   window.MeetingView?.close();
   $("panel-meeting").hidden = true;
-  if (location.hash.startsWith("#meeting/")) history.pushState(null, "", location.pathname + location.search);
-  const titles = { now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", "Make your assistant feel like part of the team."] };
+
+  const titles = { projects: ["Projects", ""], now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", ""] };
   $("page-title").textContent = titles[name][0];
   $("page-description").textContent = titles[name][1];
-  for (const id of ["now", "schedule", "settings"]) {
+  for (const id of workspaceTabs) {
     const selected = id === name;
     $("tab-" + id).setAttribute("aria-selected", String(selected));
     $("tab-" + id).tabIndex = selected ? 0 : -1;
     $("panel-" + id).hidden = !selected;
   }
+  settingsTarget = null;
+  setSettingsExpanded(name === "settings");
+  if (name === "settings") {
+    for (const card of settingsCards) card.hidden = card.dataset.settingsSection !== settingsSection;
+    for (const link of settingsLinks) {
+      if (link.hash === "#settings/" + settingsSection) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  window.PluginUI?.settingsVisible(name === "settings" && settingsSection === "plugins");
 }
-for (const name of ["now", "schedule", "settings"]) {
-  $("tab-" + name).addEventListener("click", () => switchTab(name));
+for (const name of workspaceTabs) {
+  $("tab-" + name).addEventListener("click", () => {
+    if (name === "settings" && !$("panel-settings").hidden) setSettingsExpanded(settingsNavigation.hidden);
+    else navigateTab(name);
+  });
   $("tab-" + name).addEventListener("keydown", event => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const tabs = ["now", "schedule", "settings"];
+    const tabs = workspaceTabs;
     const direction = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1;
     const target = event.key === "Home" ? "now" : event.key === "End" ? "settings" : tabs[(tabs.indexOf(name) + direction + tabs.length) % tabs.length];
-    switchTab(target);
+    if (target !== name) navigateTab(target);
     $("tab-" + target).focus();
   });
 }
@@ -330,27 +425,40 @@ function scheduleDate(value, zone) {
 function editSchedule(rule) {
   editingScheduleId = rule?.id || null;
   $("schedule-form").reset();
+  void Projects.fillSelect($("schedule-project"), rule?.projectId, $("schedule-project-feedback"));
   $("schedule-name").value = rule?.name || "";
   $("schedule-url").value = rule?.meetingUrl || "";
   $("schedule-bot").value = rule?.botName ?? "Engineering Assistant";
   $("schedule-time").value = rule?.time || "10:00";
   $("schedule-zone").value = rule?.timeZone || "Europe/Moscow";
-  $("schedule-mode").value = rule?.recordingMode || $("recordingMode").value || "video";
+  $("schedule-mode").value = rule?.recordingMode || "video";
   SummaryInstructions.reset(rule?.summaryPrompt || "");
+  ScheduleAutomation.reset(rule?.automation);
+  void ScheduleAutomation.refresh();
   for (const input of document.querySelectorAll('input[name="weekday"]')) {
     input.checked = (rule?.weekdays || []).includes(Number(input.value));
   }
   $("schedule-editor-title").textContent = rule ? "Edit recurring meeting" : "Add recurring meeting";
+  $("save-schedule").textContent = rule ? "Save changes" : "Save meeting";
+  if (!rule) $("schedule-editor-home").append($("schedule-form"));
   $("schedule-form").hidden = false;
   $("add-schedule").hidden = true;
+  renderSchedules();
   $("schedule-name").focus();
 }
 function closeScheduleEditor() {
+  const previousId = editingScheduleId;
+  if (editingScheduleId && location.hash === "#schedule/" + editingScheduleId) history.replaceState(null, "", "#schedule");
   editingScheduleId = null;
   $("schedule-form").hidden = true;
+  $("schedule-editor-home").append($("schedule-form"));
   $("add-schedule").hidden = false;
   $("schedule-form").reset();
   SummaryInstructions.reset();
+  ScheduleAutomation.reset();
+  renderSchedules();
+  const card = [...$("schedules").children].find(node => node.dataset.scheduleId === previousId);
+  (card?.querySelector("button") || $("add-schedule")).focus();
 }
 async function changeSchedule(rule, method, body) {
   if (scheduleBusy) return;
@@ -368,19 +476,30 @@ async function changeSchedule(rule, method, body) {
   }
 }
 function renderSchedules() {
-  const key = JSON.stringify([schedules, scheduleBusy]);
+  if (editingScheduleId && $("schedule-form").parentElement === $("schedules") &&
+      !schedules.some(rule => rule.id === editingScheduleId)) {
+    closeScheduleEditor();
+    notice("Schedule unavailable.", true);
+    return;
+  }
+  const key = JSON.stringify([schedules, scheduleBusy, editingScheduleId]);
   if (key === renderedSchedulesKey) return;
   renderedSchedulesKey = key;
-  $("schedules").replaceChildren();
+  const children = [];
   if (!schedules.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = "No recurring meetings yet. Add a meeting and choose the weekdays when the bot should join.";
-    $("schedules").append(empty);
+    children.push(empty);
   }
   for (const rule of schedules) {
+    if (rule.id === editingScheduleId) {
+      children.push($("schedule-form"));
+      continue;
+    }
     const card = document.createElement("article");
     card.className = "schedule-card";
+    card.dataset.scheduleId = rule.id;
     const title = document.createElement("strong");
     title.textContent = rule.name;
     const badge = document.createElement("span");
@@ -397,7 +516,10 @@ function renderSchedules() {
     const instructions = document.createElement("p");
     instructions.className = "muted";
     instructions.textContent = "Summary: " + (rule.summaryPrompt?.trim() ? "Custom instructions" : "Default instructions");
-    card.append(title, badge, summary, bot, next, instructions);
+    const automation = document.createElement("p");
+    automation.className = "muted schedule-automation-line";
+    automation.textContent = ScheduleAutomation.describe(rule.automation);
+    card.append(title, badge, summary, bot, next, instructions, automation);
     if (rule.lastRun) {
       const result = document.createElement("p");
       const statuses = { starting: "Starting", started: "Started", skipped: "Skipped", failed: "Failed to start" };
@@ -429,13 +551,26 @@ function renderSchedules() {
     });
     actions.append(edit, toggle, remove);
     card.append(actions);
-    $("schedules").append(card);
+    children.push(card);
   }
+  // Leave the active form attached so polling preserves drafts, focus and selection.
+  const list = $("schedules");
+  for (const node of [...list.children]) {
+    if (!children.includes(node)) node.remove();
+  }
+  children.forEach((node, index) => {
+    if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+  });
 }
+window.addEventListener("automation-catalog-changed", () => {
+  $("schedules").querySelectorAll(".schedule-automation-line").forEach((line, index) => {
+    line.textContent = ScheduleAutomation.describe(schedules[index].automation);
+  });
+});
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  switchTab("settings");
+  location.hash = event.currentTarget.hash;
   $("tab-settings").focus();
 });
 $("add-schedule").addEventListener("click", () => editSchedule());
@@ -447,15 +582,18 @@ $("schedule-form").addEventListener("submit", async event => {
   if (!weekdays.length) { notice("Choose at least one weekday.", true); return; }
   const body = {
     name: $("schedule-name").value, meetingUrl: $("schedule-url").value,
+    ...Projects.assignment($("schedule-project")),
     botName: $("schedule-bot").value,
     weekdays, time: $("schedule-time").value, timeZone: $("schedule-zone").value,
     recordingMode: $("schedule-mode").value,
     summaryPrompt: $("schedule-prompt").value,
+    ...ScheduleAutomation.payload(),
   };
   const id = editingScheduleId;
   scheduleBusy = true;
-  const controls = [...$("schedule-form").elements];
+  const controls = [...$("schedule-form").elements].filter(control => !$("automation-controls").contains(control));
   for (const control of controls) control.disabled = true;
+  ScheduleAutomation.setBusy(true);
   $("add-schedule").disabled = true;
   renderSchedules();
   try {
@@ -466,7 +604,9 @@ $("schedule-form").addEventListener("submit", async event => {
     notice(e.message, true);
   } finally {
     scheduleBusy = false;
-    for (const control of controls) control.disabled = false;
+    const projectSelect = $("schedule-project");
+    for (const control of controls) control.disabled = control === projectSelect && !projectSelect.dataset.loaded;
+    ScheduleAutomation.setBusy(false);
     $("add-schedule").disabled = false;
     await refresh();
   }
@@ -476,15 +616,18 @@ $("join").addEventListener("submit", async (event) => {
   busy = true;
   $("start").disabled = true;
   try {
-    await settingsQueue;
-    await api("/api/settings", "PUT", { botName: $("botName").value, recordingMode: $("recordingMode").value });
     await api("/api/sessions", "POST", {
-      meetingName: $("meetingName").value,
+      ...Projects.assignment($("record-project")),
+      meetingName: recordPreset?.name,
       meetingUrl: $("meetingUrl").value,
-      botName: $("botName").value,
-      recordingMode: $("recordingMode").value,
+      botName: $("record-bot").value,
+      recordingMode: $("record-mode").value,
     });
     $("meetingUrl").value = "";
+    $("record-bot").value = $("record-bot").defaultValue;
+    $("record-project").value = "";
+    $("record-mode").value = "audio";
+    clearRecordPreset();
     $("record-dialog").close();
     notice(
       "The bot is starting. Admit it from the waiting room if needed.",
@@ -496,38 +639,6 @@ $("join").addEventListener("submit", async (event) => {
     await refresh();
   }
 });
-async function saveSettings(event) {
-  const fromSettings = event?.type === "submit";
-  event?.preventDefault();
-  const button = $("settings-form").querySelector("button");
-  if (fromSettings) button.disabled = true;
-  const values = {
-    botName: $(fromSettings ? "settings-bot" : "botName").value,
-    recordingMode: $(fromSettings ? "settings-mode" : "recordingMode").value,
-  };
-  const source = fromSettings ? "settings" : "drawer";
-  const target = fromSettings ? "drawer" : "settings";
-  const save = settingsQueue.then(() => api("/api/settings", "PUT", values));
-  settingsQueue = save.catch(() => {});
-  try {
-    await save;
-    if (!settingsDirty[target]) {
-      $(fromSettings ? "botName" : "settings-bot").value = values.botName;
-      $(fromSettings ? "recordingMode" : "settings-mode").value = values.recordingMode;
-    }
-    if ($(fromSettings ? "settings-bot" : "botName").value === values.botName &&
-        $(fromSettings ? "settings-mode" : "recordingMode").value === values.recordingMode) settingsDirty[source] = false;
-    notice("Settings saved for future meetings.");
-  } catch (e) {
-    notice(e.message, true);
-  } finally {
-    button.disabled = false;
-  }
-}
-for (const id of ["settings-bot", "settings-mode", "botName", "recordingMode"]) {
-  $(id).addEventListener("input", () => { settingsDirty[id.startsWith("settings-") ? "settings" : "drawer"] = true; });
-}
-$("settings-form").addEventListener("submit", saveSettings);
 let deepgramConfigured = false;
 let deepgramBusy = false;
 let deepgramLoading = true;
@@ -600,8 +711,6 @@ api("/api/settings/deepgram").then(value => {
   $("deepgram-feedback").className = "error";
   $("deepgram-feedback").textContent = error.message;
 }).finally(() => { deepgramLoading = false; deepgramControls(); });
-$("botName").addEventListener("change", saveSettings);
-$("recordingMode").addEventListener("change", saveSettings);
 $("stop").addEventListener("click", async () => {
   if (!activeId) return;
   busy = true;
@@ -616,12 +725,6 @@ $("stop").addEventListener("click", async () => {
     await refresh();
   }
 });
-api("/api/settings")
-  .then((s) => {
-    $("botName").value = $("settings-bot").value = s.botName;
-    $("recordingMode").value = $("settings-mode").value = s.recordingMode || "video";
-  })
-  .catch((e) => notice(e.message, true));
 refresh();
 setInterval(refresh, 2000);
 
@@ -637,14 +740,77 @@ $("meetings-next").addEventListener("click", () => {
   meetingsPage += 1;
   render(latestSessions);
 });
+let recordPresetsRequest;
+function clearRecordPreset() {
+  recordPreset = null;
+  $("record-preset-buttons").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+}
+async function loadRecordPresets(projectsReady, signal) {
+  const section = $("record-presets");
+  const buttons = $("record-preset-buttons");
+  const feedback = $("record-preset-feedback");
+  section.hidden = feedback.hidden = true;
+  buttons.replaceChildren();
+  try {
+    const [{ schedules: rules }] = await Promise.all([
+      api("/api/schedules", "GET", undefined, signal),
+      projectsReady,
+    ]);
+    if (signal.aborted || !rules.length) return;
+    for (const rule of rules) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = rule.name;
+      button.setAttribute("aria-pressed", String(recordPreset?.id === rule.id));
+      button.addEventListener("click", () => {
+        clearRecordPreset();
+        recordPreset = { id: rule.id, name: rule.name };
+        button.setAttribute("aria-pressed", "true");
+        $("meetingUrl").value = rule.meetingUrl;
+        const bot = $("record-bot");
+        bot.value = rule.botName ?? bot.defaultValue;
+        $("record-mode").value = rule.recordingMode;
+        const project = $("record-project");
+        if (project.dataset.loaded) {
+          project.value = rule.projectId || "";
+          const missingProject = project.selectedIndex === -1;
+          if (missingProject) project.value = "";
+          $("record-project-feedback").textContent = missingProject ? "The saved project is unavailable." : "";
+        }
+      });
+      buttons.append(button);
+    }
+    section.hidden = false;
+  } catch {
+    if (signal.aborted) return;
+    feedback.textContent = "Could not load saved schedules.";
+    section.hidden = feedback.hidden = false;
+  }
+}
+$("meetingUrl").addEventListener("input", clearRecordPreset);
+$("record-project").addEventListener("change", () => {
+  $("record-project-feedback").textContent = "";
+});
 $("record-meeting").addEventListener("click", () => {
   $("record-notice").textContent = "";
   $("record-notice").hidden = true;
+  const project = $("record-project");
+  const projectsReady = Projects.fillSelect(project, project.value, $("record-project-feedback"));
+  recordPresetsRequest?.abort();
+  recordPresetsRequest = new AbortController();
+  void loadRecordPresets(projectsReady, recordPresetsRequest.signal);
   $("record-dialog").showModal();
-  $("meetingName").focus();
+  $("meetingUrl").focus();
 });
 $("close-record").addEventListener("click", () => $("record-dialog").close());
-$("record-dialog").addEventListener("close", () => $("record-meeting").focus());
+$("record-dialog").addEventListener("close", () => {
+  if ($("record-dialog").open) return;
+  recordPresetsRequest?.abort();
+  $("record-meeting").focus();
+});
 setInterval(updateTimer, 1000);
 
+void window.PluginUI.init();
+Projects.init();
 window.MeetingView.init();

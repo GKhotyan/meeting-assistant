@@ -15,6 +15,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     ];
     await page.route("http://recordings.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
+    if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
+      if (path === "/api/projects") return route.fulfill({json:{projects:[]}});
       if (path.startsWith("/api/")) {
         const data = path === "/api/sessions" ? { sessions: [{ id: "fixture", meetingName: "Design meeting", botName: "Assistant", createdAt: "2026-10-27T12:21:08Z", status: "completed", files }] }
           : path === "/api/schedules" ? { schedules: [] } : { botName: "Assistant", recordingMode: "screenshots" };
@@ -26,7 +28,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     });
     await page.goto("http://recordings.test/");
     const card = page.locator("#sessions article");
-    const details = card.locator("details");
+    await card.getByRole("button", { name: "Details" }).click();
+    const details = card.locator("details.screenshots");
     await details.waitFor();
     assert.match(await details.locator("summary").innerText(), /419/);
     assert.equal(await details.getAttribute("open"), null);

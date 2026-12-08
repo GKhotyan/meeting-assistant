@@ -1,11 +1,28 @@
 /* Dedicated meeting view; hash links keep navigation shareable without a router dependency. */
 window.MeetingView = (() => {
-  let id = null, tab = 'recording', generation = 0, session = null;
-  let state = null, configured = false, submitting = false, loaded = false;
+  let id = null, generation = 0, session = null;
+  let state = null, configured = false, submitting = false, loaded = false, providers = [], selectedProvider = 'deepgram';
   let resultKey = null, fileKey = null, requestNumber = 0, pendingRefresh = null, pendingSeek = null;
   const element = id => document.getElementById(id);
   const endpoint = () => '/api/sessions/' + encodeURIComponent(id);
   const fileUrl = (sessionId, fileId) => '/api/sessions/' + encodeURIComponent(sessionId) + '/files/' + encodeURIComponent(fileId);
+  const transcriptionCopy = {
+    deepgram: {
+      note: 'The selected audio is sent to Deepgram using your saved key. Provider charges may apply.',
+      missing: 'Save a Deepgram API key in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure Deepgram in Settings',
+    },
+    whisper: {
+      note: 'Audio is processed locally by the configured Whisper server. No Deepgram key is required.',
+      missing: 'Set the Whisper server URL in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure Whisper in Settings',
+    },
+    gigaam: {
+      note: 'GigaAM-v3 processes Russian audio on your configured server and returns timestamped segments.',
+      missing: 'Set the GigaAM-v3 server URL in Settings to transcribe this meeting.',
+      settingsLabel: 'Configure GigaAM-v3 in Settings',
+    },
+  };
   const time = seconds => {
     const whole = Math.max(0, Math.floor(seconds));
     const hours = Math.floor(whole / 3600);
@@ -30,25 +47,33 @@ window.MeetingView = (() => {
   }
   function close() {
     cancelSeek();
+    window.PluginUI?.unmount();
     if (id) { element('meeting-audio').pause(); element('meeting-audio').removeAttribute('src'); element('meeting-audio').load(); }
     MeetingSummary.close();
     id = null; generation++; requestNumber++; pendingRefresh = null;
   }
   function selectTab(next) {
-    tab = next;
-    for (const name of ['recording','transcription','summary']) {
-      const selected = name === tab;
+    const pluginTabs = PluginUI.syncTabs(session);
+    const pluginTab = pluginTabs.find(tab => tab.key === next);
+    const names = ['recording', 'transcription', 'summary', ...pluginTabs.map(tab => tab.key)];
+    const available = names.includes(next);
+    void PluginUI.show(id, pluginTab);
+    for (const name of names) {
+      const selected = name === (available ? next : 'recording');
       element('meeting-tab-' + name).setAttribute('aria-selected', String(selected));
       element('meeting-tab-' + name).tabIndex = selected ? 0 : -1;
       element('meeting-panel-' + name).hidden = !selected;
     }
-
+    const waiting = next.startsWith('plugin-') && (!PluginUI.isReady() || !session);
+    if (!available && !waiting) location.replace('#meeting/' + id + '/recording' + Projects.meetingSuffix());
   }
   function render() {
     if (!id || !session) return;
     element('page-title').textContent = session.meetingName || 'Meeting';
     element('page-description').textContent = 'Recording, transcript and summary, together.';
+    Projects.meeting(session);
     element('meeting-meta').textContent = new Date(session.createdAt).toLocaleString('en-US') + ' · ' + session.botName + ' · ' + (labels[session.status] || session.status);
+    ScheduleAutomation.renderRun(session.automation);
     const files = session.files.filter(file => file.status === 'ready');
     const key = JSON.stringify(files);
     if (key !== fileKey) {
@@ -69,16 +94,36 @@ window.MeetingView = (() => {
       if ([...element('transcription-file').options].some(option => option.value === selected)) element('transcription-file').value = selected;
       if (!files.length) element('meeting-files').textContent = 'No finalized files yet. Wait for the recording to finish.';
     }
+    const provider = providers.find(item => item.id === selectedProvider);
+    configured = !!provider?.configured;
     const running = submitting || state?.status === 'processing';
     const locked = running || MeetingSummary.isRunning();
     const available = session.status === 'completed' && !!element('transcription-file').value;
-    for (const name of ['file','language','diarize']) element('transcription-' + name).disabled = !loaded || locked || !available;
+    element('transcription-provider').disabled = !loaded || locked;
+    for (const name of ['file','language']) element('transcription-' + name).disabled = !loaded || locked || !available;
+    const diarize = element('transcription-diarize');
+    diarize.disabled = !loaded || locked || !available || !provider?.capabilities.includes('diarization');
+    if (diarize.disabled && !provider?.capabilities.includes('diarization')) diarize.checked = false;
+    const language = element('transcription-language');
+    const previousLanguage = language.value;
+    language.replaceChildren();
+    for (const code of provider?.languages || []) {
+      const option = document.createElement('option'); option.value = code;
+      option.textContent = ({ru:'Russian',en:'English',de:'German',fr:'French',es:'Spanish',it:'Italian',pt:'Portuguese',uk:'Ukrainian',multi:'Multilingual'})[code] || code;
+      language.append(option);
+    }
+    if ([...language.options].some(option => option.value === previousLanguage)) language.value = previousLanguage;
+    const providerCopy = transcriptionCopy[provider?.id] || transcriptionCopy.deepgram;
+    element('transcription-provider-note').textContent = providerCopy.note;
     element('transcription-submit').disabled = !loaded || locked || !available || !configured;
     element('transcription-submit').textContent = running ? 'Transcribing…' : ['failed','interrupted'].includes(state?.status) ? 'Retry transcription' : state?.transcript ? 'Transcribe again' : 'Get transcription';
-    element('transcription-settings').hidden = !loaded || configured;
+    const settings = element('transcription-settings');
+    settings.hidden = !loaded || configured;
+    settings.href = '#settings/' + (provider?.id || 'transcription');
+    settings.textContent = providerCopy.settingsLabel;
     const status = element('transcription-status');
     status.className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' : state?.error || (!available ? 'Transcription is available after recording completes with a finalized audio file.' : !configured ? 'Save a Deepgram API key in Settings to transcribe this meeting.' : state?.status === 'completed' ? 'Transcript ready.' : 'No transcription yet.');
+    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' : state?.error || (!available ? 'Transcription is available after recording completes with a finalized audio file.' : !configured ? providerCopy.missing : state?.status === 'completed' ? 'Transcript ready.' : 'No transcription yet.');
     const transcript = state?.transcript;
     const nextKey = JSON.stringify(transcript || null);
     if (nextKey !== resultKey) {
@@ -86,7 +131,7 @@ window.MeetingView = (() => {
       const result = element('transcript-result'); result.replaceChildren();
       if (transcript) {
         const meta = document.createElement('p'); meta.className = 'muted';
-        meta.textContent = transcript.audioFile + ' · ' + transcript.language + ' · ' + transcript.model + ' · ' + new Date(transcript.createdAt).toLocaleString('en-US');
+        meta.textContent = (transcript.provider || 'deepgram') + ' · ' + transcript.audioFile + ' · ' + transcript.language + ' · ' + transcript.model + ' · ' + new Date(transcript.createdAt).toLocaleString('en-US');
         result.append(meta);
         if (state.status !== 'completed') {
           const prior = document.createElement('p'); prior.className = 'muted'; prior.textContent = 'Previous successful transcript'; result.append(prior);
@@ -115,13 +160,21 @@ window.MeetingView = (() => {
             }
             const text = document.createElement('p'); text.textContent = segment.text; copy.append(text); row.append(timestamp,copy);result.append(row);
           }
+          const full = document.createElement('details');
+          full.className = 'full-transcript';
+          const summary = document.createElement('summary');
+          summary.textContent = 'Full transcript';
+          const text = document.createElement('p');
+          text.className = 'transcript-text';
+          text.textContent = transcript.text;
+          full.append(summary, text);
+          result.append(full);
         } else {
           const text = document.createElement('p'); text.className = 'transcript-text'; text.textContent = transcript.text || 'No speech was detected in this audio.'; result.append(text);
         }
       }
     }
     MeetingSummary.update(session, state);
-    selectTab(tab);
     if (!element('meeting-audio').getAttribute('src')) player(element('transcription-file').value);
   }
   function refresh() {
@@ -135,11 +188,19 @@ window.MeetingView = (() => {
   async function load() {
     const current = generation, meetingId = id, request = ++requestNumber;
     try {
-      const [meeting, transcription, settings] = await Promise.all([api(endpoint()),api(endpoint() + '/transcription'),api('/api/settings/deepgram')]);
+      const [meeting, transcription, catalog] = await Promise.all([api(endpoint()),api(endpoint() + '/transcription'),api('/api/providers')]);
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       const first = !loaded;
-      session = meeting; state = transcription; configured = settings.configured; loaded = true;
+      session = meeting; state = transcription; providers = catalog.stt || []; loaded = true;
+      if (first && state.options?.provider) selectedProvider = state.options.provider;
+      const providerSelect = element('transcription-provider');
+      const oldProvider = selectedProvider;
+      providerSelect.replaceChildren();
+      providers.forEach(item => { const option=document.createElement('option'); option.value=item.id; option.textContent=item.name; providerSelect.append(option); });
+      if (providers.some(item => item.id === oldProvider)) providerSelect.value = oldProvider;
+      selectedProvider = providerSelect.value || 'deepgram';
       if (first && state.options) {
+        selectedProvider = state.options.provider || 'deepgram';
         element('transcription-language').value = state.options.language;
         element('transcription-diarize').checked = state.options.diarize;
       }
@@ -148,6 +209,7 @@ window.MeetingView = (() => {
       if (first && state.options?.audioFileId && [...element('transcription-file').options].some(option => option.value === state.options.audioFileId)) {
         element('transcription-file').value = state.options.audioFileId; player(state.options.audioFileId);
       }
+      route();
     } catch (error) {
       if (current !== generation || request !== requestNumber) return;
       element('meeting-error').textContent = error.message;
@@ -155,22 +217,31 @@ window.MeetingView = (() => {
     }
   }
   function route() {
-    const match = /^#meeting\/([a-zA-Z0-9-]+)\/(recording|transcription|summary)$/.exec(location.hash);
-    if (!match) { switchTab(location.hash === '#settings' ? 'settings' : 'now'); return; }
+    const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*|\/overview)?))?$/.exec(location.hash);
+    if (!match) {
+      void Projects.routeWorkspace();
+      return;
+    }
+    setSettingsExpanded(false);
+    PluginUI.settingsVisible(false);
+    const back = element('meeting-back');
+    back.href = match[3] ? '#' + match[3] : '#';
+    element('meeting-back-label').textContent = match[3] ? 'Back to project' : 'Back to meetings';
     const changed = id !== match[1];
     if (changed) {
       close(); id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;
       element('page-title').textContent = 'Loading meeting…'; element('page-description').textContent = '';
+      Projects.resetMeeting();
       element('meeting-meta').textContent = ''; element('meeting-error').textContent = '';
       element('meeting-files').replaceChildren(); element('transcript-result').replaceChildren();
-      element('transcription-file').replaceChildren(); element('transcription-language').value = 'ru'; element('transcription-diarize').checked = false;
+      element('transcription-file').replaceChildren(); selectedProvider='deepgram'; element('transcription-language').value = 'ru'; element('transcription-diarize').checked = false;
       element('transcription-feedback').textContent = ''; element('transcription-status').textContent = 'Loading transcription…';
       element('transcription-submit').disabled = true; element('meeting-player').hidden = true;
     }
-    for (const name of ['now','schedule','settings']) element('panel-' + name).hidden = true;
+    for (const name of workspaceTabs) element('panel-' + name).hidden = true;
     element('tab-now').setAttribute('aria-selected','true');
     element('tab-now').tabIndex = 0;
-    for (const name of ['schedule','settings']) { element('tab-' + name).setAttribute('aria-selected','false'); element('tab-' + name).tabIndex = -1; }
+    for (const name of ['projects','schedule','settings']) { element('tab-' + name).setAttribute('aria-selected','false'); element('tab-' + name).tabIndex = -1; }
     element('panel-meeting').hidden = false;
     selectTab(match[2]);
     if (changed) { element('page-title').focus(); void refresh(); }
@@ -178,20 +249,25 @@ window.MeetingView = (() => {
   function init() {
     MeetingSummary.init();
     for (const name of ['recording','transcription','summary']) {
-      element('meeting-tab-' + name).addEventListener('click', () => { if (id) location.hash = 'meeting/' + id + '/' + name; });
-      element('meeting-tab-' + name).addEventListener('keydown', event => {
-        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-        event.preventDefault(); const target = event.key === 'Home' ? 'recording' : event.key === 'End' ? 'summary' : ['recording','transcription','summary'][(['recording','transcription','summary'].indexOf(name) + (event.key === 'ArrowLeft' ? 2 : 1)) % 3];
-        location.hash = 'meeting/' + id + '/' + target; element('meeting-tab-' + target).focus();
-      });
+      element('meeting-tab-' + name).addEventListener('click', () => { if (id) location.hash = 'meeting/' + id + '/' + name + Projects.meetingSuffix(); });
+
     }
+    document.querySelector('.meeting-tabs').addEventListener('keydown', event => {
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      const buttons = [...document.querySelectorAll('.meeting-tabs [role=tab]')];
+      const index = buttons.indexOf(event.target); if (index < 0) return;
+      event.preventDefault();
+      const target = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : buttons[(index + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length];
+      target.click(); target.focus();
+    });
     element('transcription-file').addEventListener('change',()=>player(element('transcription-file').value));
+    element('transcription-provider').addEventListener('change',event=>{selectedProvider=event.target.value;render();});
     element('transcription-form').addEventListener('submit',async event=>{
       event.preventDefault(); if (!id || submitting || element('transcription-submit').disabled) return;
       const current = generation, meetingId = id;
       requestNumber++; submitting = true; element('transcription-feedback').textContent = ''; render();
       try {
-        const result = await api(endpoint() + '/transcription','POST',{audioFileId:element('transcription-file').value,language:element('transcription-language').value,diarize:element('transcription-diarize').checked});
+        const result = await api(endpoint() + '/transcription','POST',{provider:element('transcription-provider').value,audioFileId:element('transcription-file').value,language:element('transcription-language').value,diarize:element('transcription-diarize').checked});
         if (current !== generation || meetingId !== id) return;
         requestNumber++; state = result;
       } catch(error) {
@@ -200,6 +276,11 @@ window.MeetingView = (() => {
       } finally {
         if (current === generation && meetingId === id) { submitting = false; render(); }
       }
+    });
+    window.addEventListener('plugins-changed', () => {
+      if (!location.hash.startsWith('#meeting/')) return;
+      route();
+      void refresh();
     });
     window.addEventListener('hashchange',route); route(); setInterval(refresh,2000);
   }

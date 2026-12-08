@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, symlinkSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { EventEmitter } from "node:events";
-import { Controller } from "../src/session/controller";
+import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
-import { Scheduler } from "../src/session/schedules";
-async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch) {
+import { Scheduler } from "../src/core/scheduling/schedules";
+async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch, gigaamOrigin?: string) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "ea-api-"));
   const workers: any[] = [];
   const c = new Controller(root, () => {
@@ -22,6 +24,7 @@ async function app(password?: string, existingRoot?: string, publicOrigin?: stri
     publicOrigin,
     deepgramFetch,
     aiFetch,
+    gigaamOrigin,
     publicDir: join(process.cwd(), "public"),
     scheduler: new Scheduler(root, c),
   });
@@ -77,6 +80,67 @@ test("Deepgram routes require app authentication and reject cross-site writes/ch
       else assert.equal((await fetch(url, {headers})).status, 200);
     }
   } finally { await a.close(); }
+});
+test("Damaged Whisper settings stay isolated from the transcription provider catalog", async () => {
+  const a = await app();
+  try {
+    const dir = join(a.root, "settings");
+    const file = join(dir, "whisper.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "{damaged");
+    assert.equal((await fetch(a.base + "/api/settings/whisper")).status, 500);
+    const catalog = await fetch(a.base + "/api/providers");
+    assert.equal(catalog.status, 200);
+    const { stt } = await catalog.json();
+    assert.ok(stt.some((provider: { id: string }) => provider.id === "deepgram"));
+    assert.equal(stt.find((provider: { id: string }) => provider.id === "whisper").configured, false);
+    assert.equal(readFileSync(file, "utf8"), "{damaged");
+  } finally {
+    await a.close();
+    rmSync(a.root, { recursive: true, force: true });
+  }
+});
+test("GigaAM settings check drafts, persist independently of Whisper, and reset to the deployment address", async () => {
+  const engine = createServer((req, res) => {
+    const body = req.url === "/health" ? { status: "ok", model: "gigaam-v3-e2e-rnnt" } : { status: "ready" };
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => engine.listen(0, "127.0.0.1", resolve));
+  const address = "http://127.0.0.1:" + (engine.address() as { port: number }).port;
+  const fallback = "http://localhost:9876";
+  const a = await app("secret", undefined, undefined, undefined, undefined, fallback);
+  const request = (path: string, method = "GET", data?: object, origin?: string) => fetch(a.base + path, {
+    method, headers: {
+      Authorization: "Basic " + Buffer.from("assistant:secret").toString("base64"),
+      ...(data && { "Content-Type": "application/json" }), ...(origin && { Origin: origin }),
+    }, body: data && JSON.stringify(data),
+  });
+  const path = "/api/settings/gigaam";
+  const expectedFallback = { address: fallback, source: "environment" };
+  try {
+    assert.equal((await fetch(a.base + path)).status, 401);
+    assert.equal((await request(path + "/check", "POST", { address }, "https://example.invalid")).status, 403);
+    assert.equal((await request(path + "/check", "POST", { address: address + "/health" })).status, 400);
+    assert.deepEqual(await (await request(path)).json(), expectedFallback);
+    assert.equal((await (await request(path + "/check", "POST", { address })).json()).ready, true);
+    assert.deepEqual(await (await request(path)).json(), expectedFallback);
+    const whisper = { address: "http://127.0.0.1:18178", source: "saved" };
+    assert.deepEqual(await (await request("/api/settings/whisper", "PUT", { address: whisper.address })).json(), whisper);
+    assert.deepEqual(await (await request(path, "PUT", { address })).json(), { address, source: "saved" });
+    assert.equal(JSON.parse(readFileSync(join(a.root, "settings", "gigaam.json"), "utf8")), address);
+    const restored = await app(undefined, a.root, undefined, undefined, undefined, "invalid origin");
+    try {
+      assert.deepEqual(await (await fetch(restored.base + path)).json(), { address, source: "saved" });
+    } finally { await restored.close(); }
+    assert.equal((await (await request(path + "/check", "POST", {})).json()).ready, true);
+    assert.deepEqual(await (await request(path, "DELETE", {})).json(), expectedFallback);
+    assert.deepEqual(await (await request("/api/settings/whisper")).json(), whisper);
+  } finally {
+    await a.close();
+    await new Promise<void>(resolve => engine.close(() => resolve()));
+    rmSync(a.root, { recursive: true, force: true });
+  }
 });
 test("API stores name, rejects invalid input and concurrent launch", async () => {
   const a = await app();
@@ -494,4 +558,533 @@ test('summary API previews current schedule prompt and regeneration replaces an 
   for(let i=0;i<50;i++){updated=await(await send(path)).json();if(updated.status!=='processing')break;await new Promise(r=>setTimeout(r,5));}
   assert.equal(updated.result.prompt,'NEW FORMAT ONLY');assert.equal(updated.stale,false);assert.match(system,/NEW FORMAT ONLY/);
  }finally{await a.close();}
+});
+
+test("startup isolates damaged snapshots and rejects linked recording paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "meeting-discovery-"));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const recordings = join(root, "recordings");
+  const external = join(root, "outside");
+  mkdirSync(external);
+  mkdirSync(recordings);
+  const media = {id: "audio", name: "audio.webm", status: "ready", kind: "audio", bytes: 7};
+  const snapshot = (id: string) => JSON.stringify({id, createdAt: "2026", status: "completed", files: [media]});
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const named = "Daily_" + ids[1];
+  const broken = '{"private":"https://zoom.us/j/123456789?pwd=fixture"';
+  const invalid = JSON.stringify({id: "invalid", status: "queued", files: []});
+  for (const [folder, data] of [[ids[0], snapshot(ids[0])], [named, snapshot(ids[1])], ["broken", broken], ["invalid", invalid]]) {
+    mkdirSync(join(recordings, folder));
+    writeFileSync(join(recordings, folder, "session.json"), data);
+  }
+  const outsideSnapshot = snapshot("outside").replace("completed", "recording");
+  writeFileSync(join(external, "session.json"), outsideSnapshot);
+  writeFileSync(join(external, "audio.webm"), "private");
+  symlinkSync(external, join(recordings, "linked-directory"));
+  mkdirSync(join(recordings, "linked-file"));
+  symlinkSync(join(external, "session.json"), join(recordings, "linked-file", "session.json"));
+  const warnings = t.mock.method(console, "warn", () => {});
+  const a = await app(undefined, root);
+  t.after(a.close);
+  const response = await fetch(a.base + "/api/sessions");
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).sessions.map((s: {id: string}) => s.id).sort(), ids);
+  assert.equal(readFileSync(join(recordings, "broken/session.json"), "utf8"), broken);
+  assert.equal(readFileSync(join(recordings, "invalid/session.json"), "utf8"), invalid);
+  const messages = warnings.mock.calls.map(c => c.arguments.join(" ")).join("\n");
+  assert.match(messages, /invalid JSON in session\.json/);
+  assert.match(messages, /invalid fields in session\.json/);
+  assert.doesNotMatch(messages, /zoom|private|pwd|fixture/i);
+  for (const suffix of ["", "/files/audio"])
+    assert.equal((await fetch(a.base + "/api/sessions/outside" + suffix)).status, 404);
+  renameSync(join(recordings, named), join(root, "original"));
+  symlinkSync(external, join(recordings, named));
+  for (const suffix of ["/files/audio", "/transcription", "/summary"])
+    assert.equal((await fetch(a.base + "/api/sessions/" + ids[1] + suffix)).status, 404);
+  assert.throws(() => a.c.associateSchedule(ids[1], "schedule"));
+  assert.deepEqual(readdirSync(external).sort(), ["audio.webm", "session.json"]);
+  assert.equal(readFileSync(join(external, "session.json"), "utf8"), outsideSnapshot);
+  assert.equal(readFileSync(join(external, "audio.webm"), "utf8"), "private");
+});
+
+test("project assignments preserve omitted fields, validate IDs and filter history before pagination", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "projects-api-"));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  for (let day = 1; day <= 12; day++) {
+    const id = "recording-" + day;
+    const dir = join(root, "recordings", id);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(join(dir, "session.json"), JSON.stringify({
+      id, meetingName: "Обзор", botName: "Notes", status: "completed", files: [],
+      createdAt: new Date(Date.UTC(2026, 0, day)).toISOString(),
+      ...(day < 4 ? {scheduleId: "weekly"} : {}),
+    }));
+  }
+  writeFileSync(join(root, "schedules.json"), JSON.stringify([{
+    id: "weekly", name: "Обзор", meetingUrl: "https://zoom.us/j/12345678901",
+    weekdays: [2], time: "10:00", timeZone: "UTC", recordingMode: "audio", enabled: false,
+    lastRun: {status: "started", sessionId: "recording-12", scheduledAt: "2026-01-12T00:00:00Z"},
+  }]));
+  const a = await app(undefined, root);
+  t.after(a.close);
+  const send = (path: string, method: string, value: unknown) => fetch(a.base + path, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(value),
+  });
+  const project = await (await send("/api/projects", "POST", {name: "Разработка"})).json();
+  assert.ok(project.id);
+  for (const projectId of ["missing-project", {}, false]) {
+    assert.equal((await send("/api/schedules/weekly", "PUT", {projectId})).ok, false);
+    assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId})).ok, false);
+    assert.equal((await send("/api/sessions", "POST", {meetingUrl: "https://zoom.us/j/12345678901", botName: "Assistant", projectId})).ok, false);
+  }
+  assert.equal(a.workers.length, 0);
+  assert.equal((await send("/api/schedules/weekly", "PUT", {projectId: project.id})).ok, true);
+  assert.equal((await send("/api/schedules/weekly", "PUT", {name: "Новое название"})).ok, true);
+  assert.equal((await send("/api/sessions/recording-1/project", "PUT", {projectId: null})).status, 409);
+  const legacy = await (await fetch(a.base + "/api/sessions/recording-12")).json();
+  assert.equal(legacy.projectId, null);
+  assert.equal(legacy.projectFromSchedule, false);
+  assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId: project.id})).ok, true);
+  assert.equal((await send("/api/sessions/recording-12/project", "PUT", {projectId: null})).ok, true);
+  const secondPage = await (await fetch(a.base + "/api/projects/" + project.id + "?page=2&limit=2")).json();
+  assert.equal(secondPage.total, 3);
+  assert.deepEqual(secondPage.sessions.map((s: {id: string}) => s.id), ["recording-1"]);
+  const clear = await send("/api/schedules/weekly", "PUT", {projectId: null});
+  assert.equal(clear.ok, true);
+  assert.equal((await (await fetch(a.base + "/api/projects/" + project.id)).json()).total, 0);
+  const started = await send("/api/sessions", "POST", {
+    meetingUrl: "https://zoom.us/j/12345678901", botName: "Assistant", projectId: project.id,
+  });
+  assert.equal(started.status, 201);
+  const session = await started.json();
+  const detail = await (await fetch(a.base + "/api/sessions/" + session.id)).json();
+  assert.equal(detail.projectId, project.id);
+  assert.equal(detail.projectFromSchedule, false);
+});
+
+test("a missing project catalog starts empty and can be created on demand", async t => {
+  const root = mkdtempSync(join(tmpdir(), "projects-empty-"));
+  const a = await app(undefined, root);
+  t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
+  const file = join(root, "projects.json");
+  assert.deepEqual(await (await fetch(a.base + "/api/projects")).json(), {projects: []});
+  assert.equal(existsSync(file), false);
+  const created = await fetch(a.base + "/api/projects", {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: "New project"}),
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).projects, [await created.json()]);
+});
+
+for (const [label, damaged] of [["truncated JSON", '{"projects":'], ["invalid structure", '{"projects":[],"deletedScheduleProjects":[]}']]) {
+  test(`an unavailable project catalog (${label}) preserves meetings and survives recovery`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "projects-unavailable-"));
+    t.after(() => rmSync(root, {recursive: true, force: true}));
+    const file = join(root, "projects.json");
+    const project = {id: "saved-project", name: "Saved project"};
+    const date = "2026-01-01T10:00:00Z";
+    for (const [id, assignment] of [
+      ["manual", {projectId: project.id}], ["scheduled", {scheduleId: "weekly"}],
+      ["archived", {scheduleId: "removed"}],
+    ] as const) {
+      const dir = join(root, "recordings", id);
+      mkdirSync(dir, {recursive: true});
+      writeFileSync(join(dir, "session.json"), JSON.stringify({
+        id, ...assignment, meetingName: id, botName: "Fixture", status: "completed", createdAt: date, files: [],
+      }));
+    }
+    const schedulesFile = join(root, "schedules.json");
+    const schedule = {
+      name: "Weekly", meetingUrl: "https://zoom.us/j/12345678901",
+      weekdays: [2], time: "10:00", timeZone: "UTC", recordingMode: "audio", enabled: false,
+    };
+    writeFileSync(schedulesFile, JSON.stringify([
+      {...schedule, id: "weekly", projectId: project.id},
+      {...schedule, id: "omitted-project"},
+      {...schedule, id: "null-project", projectId: null},
+    ]));
+    const damagedBytes = Buffer.from(damaged);
+    writeFileSync(file, damagedBytes);
+    const a = await app(undefined, root);
+    const request = (path: string, method = "GET", data?: object) => fetch(a.base + path, {
+      method, ...(data ? {headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)} : {}),
+    });
+    try {
+      assert.deepEqual(await (await request("/health")).json(), {status: "ok"});
+      const meetings = await request("/api/sessions");
+      assert.equal(meetings.status, 200);
+      assert.equal((await meetings.json()).sessions.length, 3);
+      for (const id of ["manual", "scheduled"]) {
+        const detail = await request("/api/sessions/" + id);
+        assert.equal(detail.status, 200);
+        assert.equal((await detail.json()).projectId, project.id);
+      }
+      const archived = await request("/api/sessions/archived");
+      assert.equal(archived.status, 200);
+      assert.equal(Object.hasOwn(await archived.json(), "projectId"), false);
+      assert.equal((await request("/api/settings", "PUT", {botName: "Updated bot", recordingMode: "audio"})).status, 200);
+      assert.equal((await (await request("/api/settings")).json()).botName, "Updated bot");
+      assert.equal((await request("/api/schedules")).status, 200);
+      const edited = await request("/api/schedules/weekly", "PUT", {name: "Updated schedule"});
+      assert.equal(edited.status, 200);
+      assert.equal((await edited.json()).projectId, project.id);
+      const sameProject = await request("/api/schedules/weekly", "PUT", {name: "Updated again", projectId: project.id});
+      assert.equal(sameProject.status, 200);
+      assert.equal((await sameProject.json()).projectId, project.id);
+
+      const beforeDelete = (await (await request("/api/schedules")).json()).schedules;
+      assert.equal(Object.hasOwn(beforeDelete[1], "projectId"), false);
+      assert.equal(beforeDelete[2].projectId, null);
+      const scheduleBytes = readFileSync(schedulesFile);
+      const unavailable = [
+        await request("/api/projects"),
+        await request("/api/projects", "POST", {name: "New project"}),
+        await request("/api/projects/saved-project", "PUT", {name: "Renamed"}),
+        await request("/api/projects/saved-project"),
+        await request("/api/projects/saved-project/overview/history"),
+        await request("/api/sessions/manual/project", "PUT", {projectId: null}),
+        await request("/api/schedules/weekly", "PUT", {projectId: null}),
+        await request("/api/schedules/weekly", "DELETE", {}),
+      ];
+      for (const response of unavailable) {
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).error, /restore projects\.json/i);
+      }
+      assert.deepEqual((await (await request("/api/schedules")).json()).schedules, beforeDelete);
+      assert.deepEqual(readFileSync(schedulesFile), scheduleBytes);
+      const scheduled = await (await request("/api/sessions/scheduled")).json();
+      assert.equal(scheduled.projectId, project.id);
+      assert.equal(scheduled.projectFromSchedule, true);
+
+      for (const id of ["omitted-project", "null-project"]) {
+        const deleted = await request("/api/schedules/" + id, "DELETE", {});
+        assert.equal(deleted.status, 200, id);
+        assert.deepEqual(await deleted.json(), {status: "deleted"});
+      }
+      assert.deepEqual((await (await request("/api/schedules")).json()).schedules, [beforeDelete[0]]);
+      assert.equal((await (await request("/api/sessions/manual")).json()).projectId, project.id);
+      const started = await request("/api/sessions", "POST", {
+        meetingUrl: "https://zoom.us/j/12345678901", botName: "Fixture",
+      });
+      assert.equal(started.status, 201);
+      assert.equal(a.workers.length, 1);
+      assert.deepEqual(readFileSync(file), damagedBytes);
+    } finally { await a.close(); }
+
+    const valid = JSON.stringify({projects: [project], deletedScheduleProjects: {removed: project.id}});
+    writeFileSync(file, valid);
+    const restarted = await app(undefined, root);
+    try {
+      assert.deepEqual(await (await fetch(restarted.base + "/api/projects")).json(), {projects: [project]});
+      assert.equal((await (await fetch(restarted.base + "/api/sessions/archived")).json()).projectId, project.id);
+      assert.equal(readFileSync(file, "utf8"), valid);
+    } finally { await restarted.close(); }
+  });
+}
+
+test("schedule deletion preserves the assignment on an archive write failure and archives it on retry", async t => {
+  const root = mkdtempSync(join(tmpdir(), "schedule-project-archive-"));
+  const projectsFile = join(root, "projects.json");
+  const schedulesFile = join(root, "schedules.json");
+  const recordingDir = join(root, "recordings", "scheduled-meeting");
+  const project = {id: "saved-project", name: "Saved project"};
+  mkdirSync(recordingDir, {recursive: true});
+  writeFileSync(join(recordingDir, "session.json"), JSON.stringify({
+    id: "scheduled-meeting", scheduleId: "weekly", meetingName: "Weekly", botName: "Fixture",
+    status: "completed", createdAt: "2026-01-01T10:00:00Z", files: [],
+  }));
+  writeFileSync(projectsFile, JSON.stringify({projects: [project], deletedScheduleProjects: {}}));
+  writeFileSync(schedulesFile, JSON.stringify([{
+    id: "weekly", projectId: project.id, name: "Weekly", meetingUrl: "https://zoom.us/j/12345678901",
+    weekdays: [2], time: "10:00", timeZone: "UTC", recordingMode: "audio", enabled: false,
+  }]));
+  const a = await app(undefined, root);
+  t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
+  const list = async () => (await (await fetch(a.base + "/api/schedules")).json()).schedules;
+  const meeting = async () => (await fetch(a.base + "/api/sessions/scheduled-meeting")).json();
+  const remove = () => fetch(a.base + "/api/schedules/weekly", {
+    method: "DELETE", headers: {"Content-Type": "application/json"}, body: "{}",
+  });
+  const before = await list();
+  const scheduleBytes = readFileSync(schedulesFile);
+
+  // The catalog loaded successfully. A directory at its path now blocks atomic replacement.
+  const backup = projectsFile + ".backup";
+  renameSync(projectsFile, backup);
+  mkdirSync(projectsFile);
+  const blocked = await remove();
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /project assignment.*projects\.json/i);
+  assert.deepEqual(await list(), before);
+  assert.deepEqual(readFileSync(schedulesFile), scheduleBytes);
+  const liveAssignment = await meeting();
+  assert.equal(liveAssignment.projectId, project.id);
+  assert.equal(liveAssignment.projectFromSchedule, true);
+
+  renameSync(projectsFile, projectsFile + ".blocked");
+  renameSync(backup, projectsFile);
+  const deleted = await remove();
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), {status: "deleted"});
+  assert.deepEqual(await list(), []);
+  assert.deepEqual(JSON.parse(readFileSync(projectsFile, "utf8")).deletedScheduleProjects, {weekly: project.id});
+  const result = await fetch(a.base + "/api/projects/" + project.id);
+  assert.equal(result.status, 200);
+  const history = await result.json();
+  assert.equal(history.total, 1);
+  assert.equal(history.sessions[0].id, "scheduled-meeting");
+  const archivedAssignment = await meeting();
+  assert.equal(archivedAssignment.projectId, project.id);
+  assert.equal(archivedAssignment.projectFromSchedule, false);
+});
+
+test("project overview rejects invalid ranges, oversized input and ungrounded model citations", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "overview-api-"));
+  const dir = join(root, "recordings", "fixture");
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, "session.json"), JSON.stringify({
+    id: "fixture", meetingName: "Planning", status: "completed", botName: "Notes",
+    createdAt: "2026-04-04T00:00:00.000Z", files: [],
+  }));
+  const damagedDir = join(root, "recordings", "damaged");
+  mkdirSync(damagedDir);
+  writeFileSync(join(damagedDir, "session.json"), JSON.stringify({
+    id: "damaged", meetingName: "Damaged summary", status: "completed", botName: "Notes",
+    createdAt: "2026-04-04T01:00:00.000Z", files: [],
+  }));
+  writeFileSync(join(damagedDir, "summary.json"), '{"status":"completed","result":');
+  function saveSummary(text: string) {
+    writeFileSync(join(dir, "summary.json"), JSON.stringify({status: "completed", result: {
+      text, provider: "openai", model: "gpt-4.1", prompt: "Fixture", createdAt: "2026-04-04", transcriptHash: "fixture",
+    }}));
+  }
+  saveSummary("Use the new schedule.");
+  // Overview consumes the saved summary even when transcription storage is unavailable.
+  writeFileSync(join(dir, "transcription.json"), "invalid legacy transcript");
+  let calls = 0;
+  let citation = "unrelated";
+  let release: (() => void) | undefined;
+  let entered: (() => void) | undefined;
+  let block = false;
+  const a = await app(undefined, root, undefined, undefined, async () => {
+    calls++;
+    if (block) {
+      entered?.();
+      await new Promise<void>(resolve => { release = resolve; });
+    }
+    const answer = {answer: "Use the new schedule.", meetingIds: [citation]};
+    return Response.json({choices: [{finish_reason: "stop", message: {content: JSON.stringify(answer)}}]});
+  });
+  t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
+  const send = (path: string, method: string, value: unknown) => fetch(a.base + path, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(value),
+  });
+  const project = await (await send("/api/projects", "POST", {name: "Planning"})).json();
+  assert.ok((await send("/api/sessions/fixture/project", "PUT", {projectId: project.id})).ok);
+  assert.ok((await send("/api/sessions/damaged/project", "PUT", {projectId: project.id})).ok);
+  assert.ok((await send("/api/settings/ai", "PUT", {provider: "openai", model: "gpt-4.1", apiKey: "fixture"})).ok);
+  const generate = (value: unknown) => send("/api/projects/" + project.id + "/overview", "POST", value);
+  const range = {start: "2026-04-04T00:00:00.000Z", end: "2026-04-05T00:00:00.000Z", question: "What changed?"};
+  for (const invalid of [{}, {...range, start: "invalid"}, {...range, start: range.end}]) {
+    assert.equal((await generate(invalid)).status, 400);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await generate(range)).status, 502);
+  citation = "fixture";
+  const retry = await generate(range);
+  assert.equal(retry.status, 200);
+  const answered = await retry.json();
+  assert.deepEqual(answered.meetingIds, ["fixture"]);
+  assert.equal(answered.included, 1);
+  assert.equal(answered.total, 2);
+  assert.deepEqual(answered.unreadableSummaries, [{id: "damaged", meetingName: "Damaged summary"}]);
+  assert.ok(answered.historyEntry.id);
+  const historyPath="/api/projects/"+project.id+"/overview/history";
+  const listed=await (await fetch(a.base+historyPath+"?limit=1")).json();
+  assert.equal(listed.total,1);assert.equal(listed.entries[0].id,answered.historyEntry.id);
+  assert.equal('answer' in listed.entries[0],false);
+  assert.deepEqual(await (await fetch(a.base+historyPath+'/'+answered.historyEntry.id)).json(),answered.historyEntry);
+  const foreign=await (await send('/api/projects','POST',{name:'Other project'})).json();
+  assert.equal((await fetch(a.base+'/api/projects/'+foreign.id+'/overview/history/'+answered.historyEntry.id)).status,404);
+  assert.equal((await send('/api/projects/'+foreign.id+'/overview/history/'+answered.historyEntry.id,'DELETE',{})).status,404);
+  assert.equal((await fetch(a.base+historyPath+'?page=0')).status,400);
+  assert.equal(calls,2,'history reads and rejected deletion do not call the model');
+  block = true;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const running = generate(range);
+  await started;
+  try {
+    assert.equal((await generate(range)).status, 409);
+  } finally { release?.(); }
+  assert.equal((await running).status, 200);
+  block = false;
+  saveSummary("a".repeat(1200000));
+  const oversized = await generate(range);
+  assert.equal(oversized.status, 413);
+  assert.match((await oversized.json()).error, /shorter|smaller|narrow/i);
+  assert.equal(calls, 3);
+});
+
+test("Overview and the webhook use identical saved summary text and exclude unusable sources", async t => {
+  const root = mkdtempSync(join(tmpdir(), "shared-summary-api-"));
+  const projectId = "summary-project";
+  const date = "2026-03-08T10:00:00Z";
+  const retained = "\n  Last successful summary.\n";
+  const structured = readFileSync(join(__dirname, "fixtures/outgoing-webhook-summary.json"), "utf8");
+  const markdown = readFileSync(join(__dirname, "fixtures/outgoing-webhook-summary.md"), "utf8");
+  const summaryState = (result: unknown) => JSON.stringify({status: "completed", result});
+  writeFileSync(join(root, "projects.json"), JSON.stringify({
+    projects: [{id: projectId, name: "Summary project"}], deletedScheduleProjects: {},
+  }));
+  for (const [id, summary] of [
+    ["structured", structured],
+    ["retained", summaryState({
+      text: retained, provider: "openai", model: "gpt-4.1", prompt: "Fixture", createdAt: date, transcriptHash: "fixture",
+    })],
+    ["damaged", '{"status":"completed","result":'],
+    ["invalid-state", summaryState({text: "Incomplete provenance"})],
+    ["missing", undefined],
+  ] as const) {
+    const dir = join(root, "recordings", id);
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(join(dir, "session.json"), JSON.stringify({
+      id, projectId, meetingName: id, botName: "Fixture", status: "completed", createdAt: date, files: [],
+    }));
+    if (summary !== undefined) writeFileSync(join(dir, "summary.json"), summary);
+  }
+  writeFileSync(join(root, "recordings/retained/transcription.json"), JSON.stringify({
+    status: "completed", transcript: {
+      audioFileId: "audio", audioFile: "audio.webm", language: "en", diarize: false,
+      model: "nova-3", createdAt: date, text: "Synthetic transcript.", segments: [],
+    },
+  }));
+
+  const deliveries: {summary: string}[] = [];
+  const receiver = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    deliveries.push(JSON.parse(body));
+    res.writeHead(204).end();
+  });
+  await new Promise<void>(resolve => receiver.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>(resolve => { receiver.close(resolve); receiver.closeAllConnections(); }));
+  const addr = receiver.address();
+  assert.ok(addr && typeof addr !== "string");
+  const prompts: {meetings: {id: string; summary: string}[]}[] = [];
+  let regenerationCalls = 0;
+  const a = await app(undefined, root, undefined, undefined, async (_url, init) => {
+    const input = JSON.parse(String(init?.body));
+    if (!input.response_format) {
+      regenerationCalls++;
+      return new Response(null, {status: 503});
+    }
+    prompts.push(JSON.parse(input.messages[1].content));
+    const content = JSON.stringify({answer: "Both summaries were read.", meetingIds: ["structured", "retained"]});
+    return Response.json({choices: [{finish_reason: "stop", message: {content}}]});
+  });
+  t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
+  const request = (path: string, method: string, data: object) => fetch(a.base + path, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
+  });
+  assert.equal((await request("/api/settings/ai", "PUT", {provider: "openai", model: "gpt-4.1", apiKey: "fixture"})).status, 200);
+  assert.equal((await request("/api/plugins/outgoing-webhooks/enabled", "PUT", {enabled: true})).status, 200);
+  assert.equal((await request("/api/plugins/outgoing-webhooks/connection", "PUT", {
+    url: "http://127.0.0.1:" + addr.port + "/webhook/fixture", token: "fixture",
+    mapping: [{field: "summary", key: "summary"}],
+  })).status, 200);
+
+  const summaryPath = "/api/sessions/retained/summary";
+  assert.equal((await request(summaryPath, "POST", {regenerate: true})).status, 202);
+  const poll = AbortSignal.timeout(5000);
+  let state;
+  do {
+    state = await (await fetch(a.base + summaryPath, {signal: poll})).json();
+    if (state.status === "processing") await delay(10, undefined, {signal: poll});
+  } while (state.status === "processing");
+  assert.equal(state.status, "failed");
+  assert.equal(state.result.text, retained);
+  assert.equal(regenerationCalls, 1);
+
+  for (const id of ["structured", "retained"]) {
+    const delivery = await request("/api/plugins/outgoing-webhooks/send?meetingId=" + id, "POST", {});
+    assert.equal(delivery.status, 200);
+    assert.equal((await delivery.json()).sent, true, id);
+  }
+  assert.deepEqual(deliveries, [{summary: markdown}, {summary: retained}]);
+  const missing = await request("/api/plugins/outgoing-webhooks/send?meetingId=missing", "POST", {});
+  assert.equal(missing.status, 200);
+  assert.deepEqual(await missing.json(), {sent: false, message: "This meeting has no saved summary."});
+  assert.equal((await request("/api/plugins/outgoing-webhooks/send?meetingId=damaged", "POST", {})).status, 409);
+  assert.equal(deliveries.length, 2);
+
+  const overview = await request("/api/projects/" + projectId + "/overview", "POST", {
+    start: "2026-03-08T00:00:00Z", end: "2026-03-09T00:00:00Z", question: "What did we discuss?",
+  });
+  assert.equal(overview.status, 200);
+  const answer = await overview.json();
+  assert.equal(answer.included, 2);
+  assert.equal(answer.total, 5);
+  assert.deepEqual(answer.meetingIds, ["structured", "retained"]);
+  assert.deepEqual(answer.historyEntry.meetingIds, answer.meetingIds);
+  assert.deepEqual(answer.unreadableSummaries.map((meeting: {id: string}) => meeting.id).sort(), ["damaged", "invalid-state"]);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(Object.fromEntries(prompts[0].meetings.map(({id, summary}) => [id, summary])),
+    {structured: deliveries[0].summary, retained: deliveries[1].summary});
+  assert.equal(readFileSync(join(root, "recordings/structured/summary.json"), "utf8"), structured);
+});
+
+test("disconnecting an Overview HTTP client aborts the provider and releases the project without saving", async t => {
+  const root = mkdtempSync(join(tmpdir(), "overview-abort-"));
+  const dir = join(root, "recordings", "fixture");
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(root, "projects.json"), JSON.stringify({
+    projects: [{id: "planning", name: "Planning"}], deletedScheduleProjects: {},
+  }));
+  writeFileSync(join(dir, "session.json"), JSON.stringify({
+    id: "fixture", projectId: "planning", meetingName: "Planning", status: "completed", botName: "Notes",
+    createdAt: "2026-04-04T00:00:00.000Z", files: [],
+  }));
+  writeFileSync(join(dir, "summary.json"), JSON.stringify({status: "completed", result: {
+    text: "Use the new schedule.", provider: "openai", model: "gpt-4.1", prompt: "Fixture",
+    createdAt: "2026-04-04", transcriptHash: "fixture",
+  }}));
+  const answer = {answer: "Use the new schedule.", meetingIds: ["fixture"]};
+  let entered!: () => void, aborted!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const cancelled = new Promise<void>(resolve => { aborted = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const a = await app(undefined, root, undefined, undefined, async (_url, init) => {
+    if (++calls === 1) {
+      init?.signal?.addEventListener("abort", aborted, {once: true});
+      entered();
+      await held; // Simulates a transport that still returns a late answer after seeing abort.
+    }
+    return Response.json({choices: [{finish_reason: "stop", message: {content: JSON.stringify(answer)}}]});
+  });
+  t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
+  const request = (path: string, method: string, data: object, signal?: AbortSignal) => fetch(a.base + path, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data), signal,
+  });
+  const path = "/api/projects/planning/overview";
+  const range = {start: "2026-04-04T00:00:00.000Z", end: "2026-04-05T00:00:00.000Z", question: "First question"};
+  const client = new AbortController();
+  const history = async () => (await fetch(a.base + path + "/history")).json();
+  try {
+    assert.ok((await request("/api/settings/ai", "PUT", {provider: "openai", model: "gpt-4.1", apiKey: "fixture"})).ok);
+    const disconnected = assert.rejects(request(path, "POST", range, client.signal), {name: "AbortError"});
+    await started;
+    assert.equal((await request(path, "POST", range)).status, 409);
+    client.abort();
+    await disconnected;
+    await Promise.race([cancelled, delay(2000, undefined, {ref: false}).then(() => assert.fail("LLM transport did not receive cancellation"))]);
+    assert.equal((await history()).total, 0);
+
+    const result = await request(path, "POST", {...range, question: "Second question"});
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).historyEntry.question, "Second question");
+    release();
+    assert.deepEqual((await history()).entries.map((entry: {question: string}) => entry.question), ["Second question"]);
+    assert.equal(calls, 2);
+  } finally { client.abort(); release(); }
 });

@@ -1,14 +1,12 @@
 # Meeting Assistant
 
-**Record Zoom meetings. Generate timestamped transcripts and meeting summaries. Keep the results on your own infrastructure.**
+**An extensible, self-hosted AI meeting platform. Simple by default, powerful through plugins.**
 
-Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and turns completed recordings into readable transcripts through Deepgram Nova-3. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface; deploy locally with Docker or on your own Linux server.
+Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and transcribes completed recordings with Deepgram Nova-3, local Whisper, or local GigaAM-v3. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface. Deploy locally with Docker or on your own Linux server.
 
 Recordings, transcripts, and summaries are stored on your host. External processing is optional: audio is sent to Deepgram only when you start transcription, and transcript text is sent to OpenAI or z.ai only when you start summary generation. Recording itself requires no transcription API key.
 
-[Validation notes](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-![Manual meeting recording through Record a meeting, with a demonstration meeting name, Zoom link, bot name, and capture mode](docs/images/manual-recording.png)
+[Architecture](docs/architecture.md) · [Plugin development](docs/plugin-development.md) · [Provider development](docs/provider-development.md) · [Contributing](CONTRIBUTING.md) · [Validation notes](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 ## Features
 
@@ -19,11 +17,13 @@ Recordings, transcripts, and summaries are stored on your host. External process
 - **Recurring meetings** — choose weekdays, local time, time zone, bot name, and recording mode; the bot joins automatically while the service is running.
 - **Optional Zoom account** — sign in from Settings, complete additional verification in the server browser, and reuse an encrypted session across container restarts. Meeting names remain configurable when Zoom permits renaming.
 - **Deepgram transcription** — Nova-3 speech recognition with language selection, formatted text, timestamps, and optional speaker diarization. Click a timestamp to play the corresponding audio.
+- **Local transcription** — Whisper and GigaAM-v3 can transcribe completed recordings in Russian with timed segments. [Set up Whisper](docs/whisper.md) · [Set up GigaAM-v3](docs/gigaam.md)
 - **Persistent transcripts** — results and processing status are saved alongside each recording and remain available after a restart.
 - **Meeting summaries** — manually generate summaries through OpenAI or z.ai, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
-- **Optional external processing** — recording works without a Vexa account or transcription API key; configure your own Deepgram key when you need transcripts.
+- **Built-in plugins** — enable Transcript Statistics in Settings to add word, segment and anonymous-speaker metrics to the meeting page. Disabled by default; no external requests or restart required.
+- **Optional external processing** — recording and local transcription work without a Vexa account or transcription API key. Configure a Deepgram key to use cloud transcription.
 
-The default participant name is **Engineering Assistant**. You can change it in the interface independently of the application name.
+Scheduled meetings let you choose the participant name and recording mode in **Schedule**. The default name for a new schedule is **Engineering Assistant**.
 
 ## Quick start
 
@@ -33,7 +33,9 @@ Install and start Docker Desktop (macOS), or Docker Engine with Compose (Linux),
 docker compose up --build -d
 ```
 
-Open **http://localhost:8088**, click **Record a meeting**, enter a meeting name and Zoom meeting link, choose a recording mode, and start recording. Admit **Engineering Assistant** from the waiting room if needed. The host machine must remain awake and Docker must keep running.
+Open **http://localhost:8088**, click **Record a meeting**, and enter a Zoom meeting link. The default bot name is **Assistant** and the default mode is **Audio only**. Start recording and admit the bot from the waiting room if needed. The host machine must remain awake and Docker must keep running.
+
+Choose a meeting under **From Schedule** to fill in its Zoom link, bot name, project, and recording mode. The template supplies the recording title.
 
 To stop the application gracefully:
 
@@ -66,6 +68,14 @@ data/recordings/<meeting-name>_<session-id>/
 ```
 
 Depending on the selected mode, it also contains video or screenshots with `.jpg.json` sidecars. Sidecars include `capturedAtMs`, `captureCompletedAtMs`, `audioStartedAtMs`, and `audioOffsetMs`. Timing uses recording clocks and a capture window; it is not sample-accurate synchronization. Files marked `.partial` are unfinished output.
+
+## Projects
+
+Open **Projects** in the sidebar to create your first project. A new installation starts with an empty project list. Open a project to browse its recordings from newest to oldest. **Rename** keeps the same project link and recording history.
+
+To include a recurring meeting, open **Schedule**, edit the meeting, choose its **Project**, and save. Its past and future recordings are grouped by the saved schedule ID. Moving the schedule moves its whole history. Selecting **No project** clears the assignment. Deleting the schedule keeps its recordings in their last project and lets you edit them individually.
+
+For a one-off meeting, choose a project in **Record a meeting**, or open the recording later and change **Project**. Older recordings without a saved schedule link can also be assigned individually. All recordings remain accessible from **Meetings**.
 
 ## Recurring meetings
 
@@ -174,6 +184,14 @@ One summary can run at a time across the application. Processing continues after
 
 State and results are saved atomically in `summary.json` alongside the recording files. After a server restart unfinished jobs are marked interrupted; there are no automatic paid retries or resumptions. The provider may already have processed and charged for pending requests, even when a job fails. Limits: 8 MiB of source text including speaker turns, at most 64 provider requests per job, 11 minutes per request, and 2 MiB per provider response. Empty, refused, malformed, or output-limited responses fail explicitly; incomplete summaries do not replace the last successful result. If notes cannot be reduced to fit, select another model and generate again.
 
+## Built-in plugins
+
+Open **Settings → Plugins** and enable **Transcript Statistics**. A **Statistics** tab appears on meeting pages with word and segment counts, recognized anonymous-speaker count, recognized segment range, language, STT provider and model. Missing data is shown as Unavailable. The segment range is not the duration of the entire meeting, and anonymous speaker IDs do not identify participants.
+
+Enable/disable changes take effect without restarting the container. State survives restarts in `data/settings/plugins.json`; a missing file means plugins are disabled. Disabling hides its UI and blocks functional endpoints, while preserving settings and data. Plugin browser code loads only when an active plugin tab opens. All plugin code ships in this repository; enabling never downloads code. Providers and model settings remain available regardless of plugin state.
+
+The SDK supports safe snapshots, scoped storage, best-effort completion events, bounded supplementary summary context and read-only meeting routes. Only the meeting-tab UI extension point is implemented. The reference plugin sends no data to models and adds no summary context. See [Plugin development](docs/plugin-development.md) for limits and examples.
+
 ## How it works
 
 ```mermaid
@@ -197,6 +215,8 @@ flowchart LR
     LLM -->|Summary text| Summary
     Summary -->|summary.json| Disk
 ```
+
+Core uses injected STT/LLM contracts; providers handle wire protocols while Core owns jobs, grounding, chunking and saved results. The plugin manager uses typed SDK boundaries with explicit repository registration. See [Architecture](docs/architecture.md) for the component diagram, dependency rules, file formats and security considerations.
 
 The capture pipeline runs on your infrastructure. Speech recognition runs in Deepgram; the application saves the returned transcript locally and exposes it through the meeting page. Diarization distinguishes speakers by number; it does not identify Zoom participants. Summary generation runs through the selected OpenAI or z.ai API, with the returned text and provenance saved locally.
 
@@ -223,7 +243,8 @@ Open http://localhost:8088 on your computer. Recordings reside on the server; do
 - One meeting at a time; standard Zoom `/j/<id>` and `/wc/...` links.
 - The bot joins with its camera and microphone disabled. Guest-access restrictions, SSO, and CAPTCHA may prevent joining.
 - The bot leaves automatically after two uninterrupted minutes alone in a meeting when the participant count is available.
-- Transcription is manual; summaries and external calendar integration are not available.
+- Transcription and summary generation are manual; external calendar integration is not available.
+- Jira, Confluence, GitLab, Knowledge Base/RAG, OCR, Meeting Memory, Slack/Mattermost, Ollama and live transcription are future extension ideas, not implemented features. There is no plugin marketplace or runtime code download.
 - No storage quota or automatic retention policy. Recovery chunks consume extra disk space.
 - Interrupted sessions are marked as interrupted after restart; existing files remain available on disk.
 - A real Zoom recording was validated on Apple Silicon on 2026-10-26. Linux VPS / amd64 validation remains pending. See [validation notes](docs/validation.md) for evidence and limitations.
@@ -234,19 +255,24 @@ Use **Node.js 22+** and install **FFmpeg / ffprobe**:
 
 ```sh
 npm ci
+npm run typecheck
 npm test
 npm run test:vendor
 npm run build
+npm run test:smoke
+npx playwright install chromium
+npm run test:browser
 ```
 
 | Directory | Purpose |
 | --- | --- |
-| `src/session` | Session state and worker lifecycle |
-| `src/worker` | Browser automation and media capture |
-| `src/recordings` | File writing, finalization, and validated file access |
-| `src/transcription` | Transcription jobs, provider requests, and persisted results |
-| `src/integrations` | Deepgram credentials and connection checks |
-| `src/server`, `public` | HTTP API and web interface |
+| `src/core` | Meeting, recording, scheduling, transcription and summary orchestration |
+| `src/providers` | Deepgram batch STT, OpenAI/z.ai LLM and Zoom integration |
+| `src/plugin-sdk`, `src/plugin-manager` | Public extension contracts, lifecycle, events, hooks and scoped state |
+| `src/plugins` | Explicit built-in registration and self-contained Transcript Statistics |
+| `src/infrastructure` | Secure credentials, settings and scoped file storage |
+| `src/worker` | Isolated browser automation and media capture |
+| `src/server`, `public` | Composition root, secured HTTP routes and browser UI |
 | `vendor/vexa` | Attributed upstream browser and chunking modules |
 | `tests` | Application tests |
 

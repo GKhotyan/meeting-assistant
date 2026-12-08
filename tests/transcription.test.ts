@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Controller } from '../src/session/controller';
-import { DeepgramSettings } from '../src/integrations/deepgram';
-import { Transcriptions } from '../src/transcription/service';
+import { Controller } from './support/controller';
+import { DeepgramSettings } from '../src/infrastructure/settings/deepgram';
+import { Transcriptions } from './support/providers';
 
 const response = () => Response.json({results:{channels:[{alternatives:[{transcript:'Привет, команда.'}]}],utterances:[{start:1.2,end:3.4,transcript:'Привет, команда.',speaker:0}]}});
 function fixture(transport: typeof fetch = async () => response()) {
@@ -125,4 +125,12 @@ test('native fetch streams the audio body over HTTP with correct length',async()
     assert.equal((await finished(f.service)).transcript?.text,'Native upload');
     assert.equal(received,'audio');
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
+
+test('unknown and unsupported provider options cannot reach the default paid transport', () => {
+  const f = fixture(async () => { throw Error('Unexpected request'); });
+  for (const options of [{provider:'unregistered'}, {provider:null}, {provider:2}, {provider:'deepgram',model:'arbitrary'}, {endpoint:'http://example.invalid'}]) {
+    assert.throws(() => f.service.start('test-id',options), (error: any) => error.status === 400);
+    assert.equal(f.service.get('test-id').status, 'idle');
+  }
 });

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ZoomSettings } from '../src/integrations/zoom-settings';
-import { recoverZoomSession } from '../src/zoom/recovery';
-import type { LoginDriver } from '../src/zoom/connection';
+import { ZoomSettings } from '../src/infrastructure/settings/zoom-settings';
+import { recoverZoomSession } from '../src/providers/meeting/zoom/recovery';
+import type { LoginDriver } from '../src/providers/meeting/zoom/connection';
 const state:any={cookies:[{name:'cred',value:'old',domain:'.zoom.us',path:'/',expires:-1,httpOnly:true,secure:true,sameSite:'Lax'}],origins:[]};
 const fresh={...state,cookies:[{...state.cookies[0],value:'new'}]};
 function fixture() {

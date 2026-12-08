@@ -1,0 +1,31 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Controller } from '../../core/meetings/controller';
+import type { Scheduler } from '../../core/scheduling/schedules';
+import type { ZoomConnection } from '../../providers/meeting/zoom/connection';
+import type { composeServices } from '../composition';
+export interface RouteContext {
+    path: string;
+    req: IncomingMessage;
+    res: ServerResponse;
+    url: URL;
+    publicUrl?: URL;
+    body: () => Promise<any>;
+    json: (status: number, data: unknown) => void;
+    controller: Controller;
+    zoom: ZoomConnection;
+    options: {
+        scheduler?: Scheduler;
+        aiFetch?: typeof fetch;
+        deepgramFetch?: typeof fetch;
+    };
+    ai: ReturnType<typeof composeServices>['ai'];
+    deepgram: ReturnType<typeof composeServices>['deepgram'];
+    localSTT: ReturnType<typeof composeServices>['localSTT'];
+    transcriptions: ReturnType<typeof composeServices>['transcriptions'];
+    overviews: ReturnType<typeof composeServices>['overviews'];
+    plugins: ReturnType<typeof composeServices>['plugins'];
+    automation: ReturnType<typeof composeServices>['automation'];
+    cleanup: ReturnType<typeof composeServices>['cleanup'];
+    storageSettings: ReturnType<typeof composeServices>['storageSettings'];
+    summaries: ReturnType<typeof composeServices>['summaries'];
+}

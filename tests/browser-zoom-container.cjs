@@ -3,18 +3,18 @@ const assert=require('node:assert/strict');
 const {mkdtempSync,readFileSync}=require('node:fs');
 const {tmpdir}=require('node:os');const {join}=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const {ZoomConnection}=require('../dist/src/zoom/connection.js');
-const {Controller}=require('../dist/src/session/controller.js');
+const {ZoomConnection}=require('../dist/src/providers/meeting/zoom/connection.js');
+const {Controller}=require('../dist/src/core/meetings/controller.js');
 const {createApp}=require('../dist/src/server/app.js');
 (async()=>{
  const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL});
  const probeContext=await browser.newContext();
  await probeContext.route('https://zoom.us/profile',route=>route.fulfill({contentType:'text/html',body:`<body>Profile Edit shell<script>setTimeout(()=>{document.body.innerHTML='<div id="common-header-profile-avatar"></div><div id="UserProfile_profile-info">Personal Meeting ID</div><h4 id="sign-in-email-label">Sign-In Email</h4>';},400);</script></body>`}));
- const {verifyContext}=require('../dist/src/zoom/authentication.js');
+ const {verifyContext}=require('../dist/src/providers/meeting/zoom/authentication.js');
  try {assert.equal(await verifyContext(probeContext),true,'Wait for actual signed-in controls instead of the initial profile shell');} finally{await probeContext.close();}
  const loginContext=await browser.newContext();
  await loginContext.route('https://zoom.us/signin',route=>route.fulfill({contentType:'text/html',body:`<input type="email" id="email"><input type="password"><button onclick="document.body.dataset.submitted='true'">Sign In</button>`}));
- const loginPage=await loginContext.newPage();const {submitZoomCredentials}=require('../dist/src/zoom/login-browser.js');
+ const loginPage=await loginContext.newPage();const {submitZoomCredentials}=require('../dist/src/providers/meeting/zoom/login-browser.js');
  await submitZoomCredentials(loginPage,'bot@example.com','fixture-password');
  assert.equal(await loginPage.locator('#email').inputValue(),'bot@example.com');assert.equal(await loginPage.locator('body').getAttribute('data-submitted'),'true');
  await loginContext.route('https://zoom.us/signin',route=>route.fulfill({contentType:'text/html',body:`<input type="email" id="email"><button>Next</button><script>document.querySelector('button').onclick=()=>{document.body.innerHTML='<input type="password"><button>Sign In</button>';document.querySelector('button').onclick=()=>document.body.dataset.submitted=String(document.querySelector('input').value.length>0);};</script>`}));
@@ -22,7 +22,7 @@ const {createApp}=require('../dist/src/server/app.js');
  assert.equal(await loginPage.locator('body').getAttribute('data-submitted'),'true');
  await loginContext.close();
  const namesContext=await browser.newContext();const namesPage=await namesContext.newPage();
- const {applyMeetingName,setPreJoinName}=require('../dist/src/zoom/meeting-name.js');
+ const {applyMeetingName,setPreJoinName}=require('../dist/src/providers/meeting/zoom/meeting-name.js');
  await namesPage.setContent(`<input id="input-for-name" value="Account Name"><button aria-label="open the participants list pane,[11] particpants" onclick="setTimeout(()=>document.querySelector('.participants-li').style.display='block',150)">Participants</button><button aria-label="Participants Settings" onclick="window.wrongButton=true">Menu</button><div class="participants-li" style="display:none"><div>PA</div><span class="participants-item__name-section"><span class="participants-item__display-name">PIM Assistant</span><span>(Me)</span></span></div>`);
  assert.equal(await setPreJoinName(namesPage,'PIM Assistant'),true);assert.equal(await namesPage.locator('#input-for-name').inputValue(),'PIM Assistant');
  assert.equal(await applyMeetingName(namesPage,'PIM Assistant'),'applied','Wait for the actual participant pane and compare the display-name element exactly');
@@ -46,6 +46,7 @@ const {createApp}=require('../dist/src/server/app.js');
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.goto(url);await page.getByRole('tab',{name:'Settings',exact:true}).click();
+  await page.getByRole('link',{name:'Zoom account',exact:true}).click();
   await page.locator('#zoom-email').fill('bot@example.com');await page.locator('#zoom-password').fill('temporary-password');await page.locator('#zoom-connect').click();
   await page.locator('#zoom-browser-open').waitFor({state:'visible'});await page.locator('#zoom-browser-open').click();
   await page.waitForFunction(()=>document.querySelector('#zoom-browser-image').naturalWidth===1280);
@@ -64,7 +65,7 @@ const {createApp}=require('../dist/src/server/app.js');
   await page.setViewportSize({width:390,height:844});await page.locator('#zoom-title').scrollIntoViewIfNeeded();await page.screenshot({path:'/tmp/zoom-live-settings-mobile.png'});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const restored=new ZoomConnection(root,async()=>{throw Error('Must not open on restart');});assert.equal(restored.metadata().status,'connected');await restored.close();
-  await page.reload();await page.getByRole('tab',{name:'Settings',exact:true}).click();await page.locator('#zoom-status').filter({hasText:'Connected'}).waitFor();assert.equal(await page.locator('#zoom-email').inputValue(),'bot@example.com');assert.equal(await page.locator('#zoom-password').inputValue(),'');
+  await page.reload();await page.locator('#zoom-status').filter({hasText:'Connected'}).waitFor();assert.equal(await page.locator('#zoom-email').inputValue(),'bot@example.com');assert.equal(await page.locator('#zoom-password').inputValue(),'');
   assert.deepEqual(errors,[]);console.log('Real HTTP/CSP, interactive input, encrypted persistence, desktop/mobile UI passed');
  }finally{await zoom.close();await new Promise(r=>app.close(r));await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

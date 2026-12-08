@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setPreJoinName, applyMeetingName } from '../src/zoom/meeting-name';
+import { setPreJoinName, applyMeetingName } from '../src/providers/meeting/zoom/meeting-name';
 test('authenticated pre-join replaces account identity with the requested meeting name',async()=>{
   let value='Account Name';
   const field:any={first(){return this;},async waitFor(){},async isVisible(){return true;},async fill(v:string){value=v;},async inputValue(){return value;}};

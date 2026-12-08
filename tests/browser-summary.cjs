@@ -13,10 +13,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const result={text:'## Решения\n- **Иван** отправит отчёт.\n<script>bad()</script>',provider:'openai',model:'gpt-4.1',effort:'default',prompt:'Only decisions',promptSource:'custom',createdAt:'2026-11-23T09:10:00Z',requests:1,contextFallback:false};
  await page.route('http://localhost:43219/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
+  if(path==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(path==='/api/settings/ai')return route.fulfill({json:{provider:'openai',providers:{openai:{model:'gpt-4.1',effort:'default',configured},zai:{model:'glm-4.7',effort:'default',configured:false}}}});
   if(path==='/api/settings/zoom')return route.fulfill({json:{status:'disconnected',connected:false}});
+  if(path==='/api/providers')return route.fulfill({json:{stt:[{id:'deepgram',name:'Deepgram',configured:true,model:'nova-3',languages:['ru'],capabilities:['batch','timestamps','diarization']}]}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:true}});
+  if(path==='/api/settings/whisper'||path==='/api/settings/gigaam')return route.fulfill({json:{address:'',source:null}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
+  if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(path==='/api/schedules')return route.fulfill({json:{schedules:[schedule]}});
   if(path==='/api/schedules/daily-rule'){
    const input=req.postDataJSON();saves++;

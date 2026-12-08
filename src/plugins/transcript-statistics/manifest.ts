@@ -1,0 +1,2 @@
+import type { PluginManifest } from '../../plugin-sdk';
+export const manifest: PluginManifest = { id: 'transcript-statistics', name: 'Transcript Statistics', version: '1.0.0', description: 'Word, segment and anonymous speaker counts from a completed transcript.', enabledByDefault: false, pluginApiVersion: 1, capabilities: ['transcript:read'], uiContributions: [{ type: 'meeting-tab', id: 'statistics', title: 'Statistics' }] };

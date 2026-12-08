@@ -9,6 +9,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('http://workspace.test/**',async route=>{
   const r=route.request(),p=new URL(r.url()).pathname;
+  if(p==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(p.startsWith('/api/settings/zoom')){
    if(p.endsWith('/connect')){posted=r.postDataJSON();status={status:'action_required',email:posted.email,browserAvailable:true,message:'Complete sign-in in the browser.'};}
    if(r.method()==='DELETE'||p.endsWith('/cancel'))status={status:'not_connected',email:'',browserAvailable:false};
@@ -17,12 +18,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   }
   if(p==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if(p==='/api/sessions')return route.fulfill({json:{sessions:[]}});
+  if (p === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(p==='/api/schedules')return route.fulfill({json:{schedules:[]}});
   if(p.startsWith('/api/'))return route.fulfill({json:{configured:false}});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',p==='/'?'index.html':p.slice(1))),contentType:p.endsWith('.js')?'text/javascript':p.endsWith('.css')?'text/css':'text/html'});
  });
  try{
   await page.goto('http://workspace.test');await page.getByRole('tab',{name:'Settings',exact:true}).click();
+  await page.getByRole('link',{name:'Zoom account',exact:true}).click();
   await page.getByLabel('Zoom email',{exact:true}).fill('bot@example.com');await page.getByLabel('Zoom password',{exact:true}).fill('secret');
   await page.locator('#zoom-connect').click();await page.getByRole('button',{name:'Continue in browser',exact:true}).waitFor();
   assert.equal(posted.password,'secret');assert.equal(await page.locator('#zoom-password').inputValue(),'');

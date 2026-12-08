@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AISettings, checkAI } from '../src/integrations/ai';
-import { CredentialStore, DeepgramSettings } from '../src/integrations/deepgram';
+import { AISettings, checkAI } from '../src/infrastructure/settings/ai';
+import { CredentialStore, DeepgramSettings } from '../src/infrastructure/settings/deepgram';
 const root = () => mkdtempSync(join(tmpdir(), 'ai-settings-'));
 
 test('AI provider keys coexist with legacy Deepgram credentials through updates and removal', () => {

@@ -10,6 +10,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const keys={},checked=[];let release,hold=null,failLoad=false,failAction=false;
  await page.route('http://workspace.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
+  if(path==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(path.startsWith('/api/settings/ai')){
    if(req.method()==='GET')return failLoad?route.fulfill({status:500,json:{error:'Storage unavailable'}}):route.fulfill({json:state});
    if(failAction)return route.fulfill({status:500,json:{error:'Could not save settings'}});
@@ -22,13 +23,15 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   }
   if(path==='/api/settings/zoom')return route.fulfill({json:{status:'disconnected',connected:false}});
   if(path==='/api/settings/deepgram')return route.fulfill({json:{configured:false}});
+  if(path==='/api/settings/whisper'||path==='/api/settings/gigaam')return route.fulfill({json:{address:'',source:null}});
   if(path==='/api/settings')return route.fulfill({json:{botName:'Notes',recordingMode:'audio'}});
   if(path==='/api/sessions')return route.fulfill({json:{sessions:[]}});
+  if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
   if(path==='/api/schedules')return route.fulfill({json:{schedules:[]}});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
  });
  try{
-  await page.goto('http://workspace.test/#settings');
+  await page.goto('http://workspace.test/#settings/ai');
   const provider=page.getByLabel('Summary provider',{exact:true}),openai=page.locator('#ai-openai-form'),zai=page.locator('#ai-zai-form');
   const key=page.getByLabel('OpenAI API key',{exact:true}),model=page.getByLabel('OpenAI model ID',{exact:true});
   const zkey=page.getByLabel('z.ai API key',{exact:true});

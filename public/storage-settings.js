@@ -1,0 +1,186 @@
+(() => {
+  const get = id => document.getElementById(id);
+  const manual = get("storage-manual");
+  const automatic = get("storage-automatic");
+  const dialog = get("storage-preview");
+  const confirm = get("storage-preview-confirm");
+  const cancel = get("storage-preview-cancel");
+  const policy = get("storage-policy");
+  const autoRule = get("storage-auto-rule");
+  const enabled = automatic.elements.namedItem("enabled");
+  const base = "/api/settings/storage";
+  let onConfirm;
+  let loaded = false;
+  let loading = false;
+  let busy = false;
+  let savedRule;
+
+  function formatDate(value) {
+    return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function space(bytes) {
+    const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+    if (bytes >= 1024 ** 3) return format.format(bytes / 1024 ** 3) + " GiB";
+    if (bytes >= 1024 ** 2) return format.format(bytes / 1024 ** 2) + " MiB";
+    return bytes >= 1024 ? format.format(bytes / 1024) + " KiB" : bytes + " B";
+  }
+
+  function count(total, unit) {
+    return total + " " + unit + (total === 1 ? "" : "s");
+  }
+
+  function readRule(form) {
+    return {
+      days: form.elements.namedItem("days").valueAsNumber,
+      types: [...form.querySelectorAll('[name="types"]:checked')].map(input => input.value),
+      protectAudio: form.elements.namedItem("protectAudio").checked,
+    };
+  }
+
+  function updateSchedule(state) {
+    let text = state.enabled ? "Next cleanup " + formatDate(state.nextRunAt) + "." : "Automatic cleanup is off.";
+    if (state.lastRun) text += " Last run " + formatDate(state.lastRun.at) + ". " + outcome(state.lastRun);
+    get("storage-schedule").textContent = text;
+  }
+
+  async function load() {
+    if (loaded || loading) return;
+    loading = true;
+    try {
+      const state = await api(base);
+      savedRule = state;
+      enabled.checked = state.enabled;
+      automatic.elements.namedItem("days").value = state.days;
+      automatic.elements.namedItem("protectAudio").checked = state.protectAudio;
+      for (const input of automatic.querySelectorAll('[name="types"]')) input.checked = state.types.includes(input.value);
+      autoRule.disabled = !state.enabled;
+      policy.disabled = false;
+      updateSchedule(state);
+      get("storage-automatic-feedback").textContent = "";
+      loaded = true;
+    } catch (error) {
+      get("storage-automatic-feedback").textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  }
+
+  window.addEventListener("hashchange", () => {
+    if (location.hash === "#settings/storage") void load();
+    else {
+      loaded = false;
+      policy.disabled = true;
+    }
+  });
+  if (location.hash === "#settings/storage") void load();
+
+  enabled.addEventListener("change", () => { autoRule.disabled = !enabled.checked; });
+
+  function showPreview(preview, scheduled, action) {
+    get("storage-preview-title").textContent = scheduled ? "Review automatic cleanup" : "Review files to delete";
+    get("storage-preview-total").textContent = preview.files
+      ? count(preview.files, "file") + " in " + count(preview.meetings.length, "meeting") + " · " +
+        space(preview.bytes) + " · recordings ended before " + formatDate(preview.cutoff)
+      : "No files match this rule today.";
+    const skipped = [];
+    if (preview.protectedAudio) skipped.push(count(preview.protectedAudio, "audio file") + " kept until a transcript is saved");
+    if (preview.busyMeetings) skipped.push(count(preview.busyMeetings, "meeting") + " in use");
+    get("storage-preview-skips").textContent = skipped.join(" · ");
+    const list = get("storage-preview-list");
+    list.replaceChildren(...preview.meetings.map(meeting => {
+      const item = document.createElement("li");
+      const types = Object.entries({ audio: "audio file", screen: "video", screenshot: "screenshot" })
+        .filter(([type]) => meeting.counts[type])
+        .map(([type, label]) => count(meeting.counts[type], label));
+      item.textContent = meeting.name + " · " + formatDate(meeting.endedAt) + " · " + types.join(", ") + " · " + space(meeting.bytes);
+      return item;
+    }));
+    list.hidden = !preview.files;
+    get("storage-preview-help").textContent = scheduled
+      ? "The daily rule applies to future matches too. If you enable or change the rule, the first run is in about 24 hours."
+      : "This permanently deletes the listed recording media. The meeting and its saved results remain.";
+    get("storage-preview-error").textContent = "";
+    confirm.textContent = scheduled ? "Save automatic cleanup" : "Delete " + count(preview.files, "file");
+    confirm.classList.toggle("stop-button", !scheduled);
+    confirm.hidden = !scheduled && !preview.files;
+    cancel.textContent = confirm.hidden ? "Close" : "Cancel";
+    onConfirm = action;
+    dialog.showModal();
+  }
+
+  function outcome(result) {
+    if (result.error) return result.error;
+    const parts = [count(result.deletedFiles, "file") + " deleted", space(result.freedBytes) + " freed"];
+    if (result.skippedFiles) parts.push(count(result.skippedFiles, "file") + " skipped");
+    if (result.protectedAudio) parts.push(count(result.protectedAudio, "audio file") + " protected");
+    if (result.busyMeetings) parts.push(count(result.busyMeetings, "meeting") + " in use");
+    if (result.errors) parts.push(count(result.errors, "error"));
+    return parts.join(" · ") + ".";
+  }
+
+  async function preview(form, scheduled, action) {
+    const feedback = get(scheduled ? "storage-automatic-feedback" : "storage-manual-feedback");
+    const rule = readRule(form);
+    if (!rule.types.length) {
+      feedback.textContent = "Select at least one media type.";
+      return;
+    }
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    feedback.textContent = "Checking recording files…";
+    try {
+      const result = await api(base + "/preview", "POST", rule);
+      feedback.textContent = "";
+      if (location.hash === "#settings/storage") showPreview(result, scheduled, () => action(rule, result));
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  manual.addEventListener("submit", event => {
+    event.preventDefault();
+    void preview(manual, false, async (_rule, result) => {
+      const deleted = await api(base + "/cleanup", "POST", { token: result.token });
+      get("storage-manual-feedback").textContent = outcome(deleted);
+    });
+  });
+
+  async function save(rule, active) {
+    const result = await api(base, "PUT", { ...rule, enabled: active });
+    savedRule = result;
+    updateSchedule(result);
+    get("storage-automatic-feedback").textContent = "Settings saved.";
+  }
+
+  automatic.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (enabled.checked) {
+      await preview(automatic, true, rule => save(rule, true));
+    } else {
+      const submit = automatic.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try { await save(savedRule, false); }
+      catch (error) { get("storage-automatic-feedback").textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+  });
+
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  confirm.addEventListener("click", async () => {
+    if (busy) return;
+    busy = confirm.disabled = cancel.disabled = true;
+    get("storage-preview-error").textContent = "";
+    try {
+      await onConfirm();
+      dialog.close();
+    } catch (error) {
+      get("storage-preview-error").textContent = error.message;
+    } finally {
+      busy = confirm.disabled = cancel.disabled = false;
+    }
+  });
+})();

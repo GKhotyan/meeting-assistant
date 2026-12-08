@@ -1,0 +1,3 @@
+# Core
+
+Keep meeting lifecycle, scheduling/DST, job recovery, summary orchestration and persistence here. Import only provider interfaces and public event/hook contracts; never concrete providers, Plugin Manager, plugins, HTTP or CredentialStore. The pure redaction utility is allowed. Inject dependencies through constructors. Preserve JSON/API behavior, successful prior results and legacy Deepgram fingerprints. Publish completion events only after successful save and make the saved snapshot immediately readable. Optional hooks must not break or retry paid operations, discard transcript text or become system instructions.

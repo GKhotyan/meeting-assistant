@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { modelPolicy, splitText } from '../src/summary/model';
-import { generateSummary } from '../src/summary/generate';
+import { splitText } from '../src/core/summary/model';
+import { modelPolicy } from '../src/providers/llm/model-policy';
+import { generateSummary } from './support/providers';
 
 const reply = (text = '## Decisions\n- Выпустить обновление.', reason = 'stop') => Response.json({ choices: [{ message: { content: text }, finish_reason: reason }], usage: { prompt_tokens: 12, completion_tokens: 8 } });
 const base = { provider: 'openai' as const, model: 'gpt-4.1', effort: 'default', apiKey: 'fixture-secret', prompt: 'Решения и задачи', transcript: 'Команда решила выпустить обновление.' };

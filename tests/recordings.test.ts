@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { AudioWriter, recordScreen } from "../src/recordings/writer";
+import { AudioWriter, recordScreen } from "../src/core/recording/writer";
 const dir = () => mkdtempSync(join(tmpdir(), "ea-audio-"));
 function fixture(root: string) {
   const p = join(root, "fixture.webm");

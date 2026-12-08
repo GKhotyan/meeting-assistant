@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { AdmissionError } from "../../vendor/vexa/join/shared/admission";
-import { ConnectionAttempt } from "../session/types";
-import { redact } from "../session/security";
+import { ConnectionAttempt } from "../core/meetings/types";
+import { redact } from "../infrastructure/security/redact";
 
 export interface AttemptState {
   attempts: ConnectionAttempt[];

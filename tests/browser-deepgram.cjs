@@ -12,7 +12,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   let checks = [];
   await page.route('http://workspace.test/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/settings/zoom') return route.fulfill({json:{status:'not_connected',email:'',browserAvailable:false}});
+    if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
+    if (path === '/api/settings/whisper' || path === '/api/settings/gigaam') return route.fulfill({json:{address:'',source:null}});
     if (path.startsWith('/api/settings/deepgram')) {
       if (delayed) { const pending = delayed; delayed = null; await pending; }
       if (failLoad && request.method() === 'GET') return route.fulfill({status:500,json:{error:'Storage unavailable'}});
@@ -27,6 +30,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     }
     if (path === '/api/settings') return route.fulfill({json:{botName:'Notes',recordingMode:'video'}});
     if (path === '/api/sessions') return route.fulfill({json:{sessions:[]}});
+    if (path === '/api/projects') return route.fulfill({json:{projects:[]}});
     if (path === '/api/schedules') return route.fulfill({json:{schedules:[]}});
     return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
   });
@@ -34,6 +38,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     delayed = new Promise(resolve => { release = resolve; });
     await page.goto('http://workspace.test');
     await page.getByRole('tab',{name:'Settings',exact:true}).click();
+    await page.getByRole('link',{name:'Transcription models',exact:true}).click();
     const key = page.getByLabel('Deepgram API key', {exact:true});
     await key.fill('first-draft');
     release();
@@ -60,7 +65,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.deepEqual(checks,['first-draft','saved-secret']);
     assert.equal(await page.locator('#deepgram-status').textContent(),'Key saved. Connection verified.');
     await page.reload();
-    await page.getByRole('tab',{name:'Settings',exact:true}).click();
     await page.getByText('Key saved. Connection has not been checked.',{exact:true}).waitFor();
     assert.equal(await key.inputValue(),'');
     await page.screenshot({path:'/tmp/deepgram-desktop.png',fullPage:true});
@@ -73,7 +77,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(saved,'');
     failLoad = true;
     await page.reload();
-    await page.getByRole('tab',{name:'Settings',exact:true}).click();
     await page.locator('#deepgram-feedback').filter({hasText:'Storage unavailable'}).waitFor();
     assert.equal(await key.isEnabled(),true);
     assert.deepEqual(errors,[]);

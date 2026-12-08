@@ -1,0 +1,7 @@
+# Questions in project Overview
+
+Implement the user's supplied specification on feature/projects, leaving changes local. Keep the existing Overview tab, period selection and POST /api/projects/:id/overview. Each request supplies start, end and a required question (1–8,000 characters); no conversation history or transcript retrieval. Reuse project membership, saved-summary lookup, context budgeting, configured provider and coverage. JSON mode returns a nonempty answer and meetingIds. Core validates all IDs against included summaries; the browser builds local source links below the answer and coverage. Empty citations are valid for insufficient evidence. Return empty answer/citations without a model call when no summaries exist.
+
+The system prompt grounds answers in supplied summaries, follows question language, content, length and format, distinguishes confirmed blockers from unknown outcomes, and explicitly admits insufficient evidence. External status requests get concrete, short coherent prose without internal detail. Questions are in the user message, separated from summaries as JSON fields. Include the encoded question in the byte budget.
+
+Reuse the single-response screen rather than build a chat or a second API. Add Ask about this project, Ask and Copy answer. Render answer text safely with preserved line breaks; copy only that text. Keep loading, error/manual retry, empty coverage, date/DST behavior, routing and stale-response protection. No automatic retry, real model requests, production changes, commit or push.

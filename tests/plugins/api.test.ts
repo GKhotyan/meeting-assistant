@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Controller } from '../../src/core/meetings/controller';
+import { createApp } from '../../src/server/app';
+import { transcriptFingerprint } from '../../src/core/summary/service';
+import { createHash } from 'node:crypto';
+export function fixture() {
+    const root = mkdtempSync(join(tmpdir(), 'ma-plugin-api-')), dir = join(root, 'recordings', 'test-id');
+    mkdirSync(dir, { recursive: true });
+    const session = { id: 'test-id', meetingName: 'Fixture <script>', botName: 'Test', status: 'completed', createdAt: '2026-01-01', files: [] };
+    const transcript = { audioFileId: 'audio-id', audioFile: 'audio.webm', language: 'ru', diarize: true, model: 'nova-3', createdAt: '2026-01-01', text: 'One two three', segments: [{ start: 2, end: 3, text: 'One', speaker: 0 }, { start: 5, end: 8, text: 'two three', speaker: 1 }] };
+    writeFileSync(join(dir, 'session.json'), JSON.stringify(session));
+    writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', transcript }));
+    return { root, dir, transcript };
+}
+test('catalog and functional routes share auth, origin, JSON validation and active-plugin gating', async (t) => {
+    const f = fixture(), server = createApp(new Controller(f.root, () => { throw Error('No worker'); }), { password: 'fixture', publicDir: join(process.cwd(), 'public') });
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise<void>(r => server.close(() => r())));
+    const url = 'http://127.0.0.1:' + (server.address() as any).port, auth = { Authorization: 'Basic ' + Buffer.from('assistant:fixture').toString('base64') };
+    const request = (path: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}) => fetch(url + path, { method, headers: { ...auth, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    assert.equal((await fetch(url + '/api/plugins')).status, 401);
+    const catalog = await (await request('/api/plugins')).json();
+    assert.equal(catalog.plugins[0].enabled, false);
+    assert.deepEqual(catalog.plugins[0].uiContributions, []);
+    assert.doesNotMatch(JSON.stringify(catalog), /apiKey|master.key/);
+    const endpoint = '/api/plugins/transcript-statistics/statistics?meetingId=test-id', toggle = '/api/plugins/transcript-statistics/enabled';
+    assert.equal((await request(endpoint)).status, 409);
+    assert.equal((await request('/api/plugins/missing')).status, 404);
+    assert.equal((await request(toggle, 'PUT', { enabled: 'yes' })).status, 400);
+    assert.equal((await request(toggle, 'PUT', { enabled: true }, { Origin: 'https://untrusted.example' })).status, 403);
+    assert.equal((await request(toggle, 'PUT', { enabled: true }, { 'Content-Type': 'text/plain' })).status, 415);
+    assert.equal((await request(toggle, 'PUT', { enabled: true })).status, 200);
+    const stats = await (await request(endpoint)).json();
+    assert.deepEqual(stats, { available: true, words: 3, segments: 2, speakers: 2, segmentRange: { start: 2, end: 8 }, language: 'ru', provider: 'deepgram', model: 'nova-3' });
+    assert.equal((await request('/api/plugins/transcript-statistics/statistics?meetingId=../../secrets')).status, 404);
+    assert.equal((await request('/api/plugins/transcript-statistics/statistics?meetingId=missing')).status, 404);
+    assert.equal((await request('/api/plugins/transcript-statistics/arbitrary?meetingId=test-id')).status, 404);
+    await request(toggle, 'PUT', { enabled: false });
+    assert.equal((await request(endpoint)).status, 409);
+});
+test('explicit Deepgram retains the exact historical fingerprint without rewriting legacy files', () => {
+    const f = fixture(), before = readFileSync(join(f.dir, 'transcription.json'), 'utf8');
+    const legacy = createHash('sha256').update(JSON.stringify(f.transcript)).digest('hex');
+    // Historical key order differs from storage order; compute the original canonical structure.
+    const t = f.transcript;
+    const expected = createHash('sha256').update(JSON.stringify({ text: t.text, audioFileId: t.audioFileId, audioFile: t.audioFile, language: t.language, diarize: t.diarize, model: t.model, createdAt: t.createdAt, segments: t.segments.map(s => ({ start: s.start, end: s.end, text: s.text, speaker: s.speaker })) })).digest('hex');
+    assert.equal(transcriptFingerprint(t), expected);
+    assert.equal(transcriptFingerprint({ ...t, provider: 'deepgram' }), expected);
+    assert.notEqual(transcriptFingerprint({ ...t, provider: 'fixture' }), expected);
+    assert.equal(readFileSync(join(f.dir, 'transcription.json'), 'utf8'), before);
+});
+test('corrupt plugin settings preserve bytes while core and catalog remain accessible', async (t) => {
+    const f = fixture();
+    mkdirSync(join(f.root, 'settings'));
+    const path = join(f.root, 'settings/plugins.json');
+    writeFileSync(path, 'damaged plugin state');
+    const server = createApp(new Controller(f.root, () => { throw Error(); }), { publicDir: join(process.cwd(), 'public') });
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise<void>(r => server.close(() => r())));
+    const url = 'http://127.0.0.1:' + (server.address() as any).port;
+    assert.equal((await fetch(url + '/api/sessions')).status, 200);
+    const result = await (await fetch(url + '/api/plugins')).json();
+    assert.equal(result.plugins[0].status, 'error');
+    assert.match(result.plugins[0].error, /settings/i);
+    assert.equal((await fetch(url + '/api/plugins/transcript-statistics/enabled', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) })).status, 409);
+    assert.equal(readFileSync(path, 'utf8'), 'damaged plugin state');
+});
+test('plugins retain access to prior successful results after replacement fails', async (t) => {
+    const f = fixture();
+    writeFileSync(join(f.dir, 'transcription.json'), JSON.stringify({ status: 'failed', error: 'replacement failed', transcript: f.transcript }));
+    const server = createApp(new Controller(f.root, () => { throw Error(); }), { publicDir: join(process.cwd(), 'public') });
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise<void>(r => server.close(() => r())));
+    const url = 'http://127.0.0.1:' + (server.address() as any).port;
+    await fetch(url + '/api/plugins/transcript-statistics/enabled', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+    const result = await (await fetch(url + '/api/plugins/transcript-statistics/statistics?meetingId=test-id')).json();
+    assert.equal(result.available, true);
+    assert.equal(result.words, 3);
+});

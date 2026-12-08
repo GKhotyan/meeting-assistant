@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Controller } from '../src/session/controller';
+import { Controller } from './support/controller';
 import { createApp } from '../src/server/app';
-import { ZoomConnection } from '../src/zoom/connection';
+import { ZoomConnection } from '../src/providers/meeting/zoom/connection';
 test('Zoom API protects credentials and interactive input with app and origin authentication',async()=>{
   const root=mkdtempSync(join(tmpdir(),'zoom-api-'));
   const zoom=new ZoomConnection(root,async()=>({async start(){},async verify(){return false;},async problem(){return '';},async state(){throw Error();},async close(){},async frame(){return Buffer.from('image');},async input(){}}));

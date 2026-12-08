@@ -1,11 +1,11 @@
-import { applyMeetingName } from "../zoom/meeting-name";
+import { applyMeetingName } from "../providers/meeting/zoom/meeting-name";
 import { connectWithRetries } from "./connect";
 import { maximizeZoomWindow } from "./window";
 import { watchBrowser } from "./lifecycle";
 import { readZoomParticipantCount, watchEmptyMeeting } from "./empty-meeting";
 import { launchZoomBrowser } from "./browser";
-import { ZoomSettings, RecoveryAccount, ZoomState } from '../integrations/zoom-settings';
-import { recoverZoomSession } from '../zoom/recovery';
+import { ZoomSettings, RecoveryAccount, ZoomState } from '../infrastructure/settings/zoom-settings';
+import { recoverZoomSession } from '../providers/meeting/zoom/recovery';
 
 import type { BrowserContext, Page } from "playwright";
 import { joinZoomMeeting } from "../../vendor/vexa/join/zoom/join";
@@ -18,10 +18,10 @@ import { startZoomRemovalMonitor } from "../../vendor/vexa/join/zoom/removal";
 import { setHooks } from "../../vendor/vexa/join/_host";
 import { createAudioRecorder } from "./audio";
 import { captureMeetingScreenshot } from "./share-capture";
-import { recordScreenshots } from "../recordings/screenshots";
-import { recordScreen } from "../recordings/writer";
-import { RecordingFile, StartInput } from "../session/types";
-import { redact } from "../session/security";
+import { recordScreenshots } from "../core/recording/screenshots";
+import { recordScreen } from "../core/recording/writer";
+import { RecordingFile, StartInput } from "../core/meetings/types";
+import { redact } from "../infrastructure/security/redact";
 import { join } from "node:path";
 let page: Page | undefined,
   context: BrowserContext | undefined,

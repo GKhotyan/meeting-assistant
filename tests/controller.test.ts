@@ -4,8 +4,8 @@ import { mkdtempSync, readdirSync, readFileSync, existsSync, mkdirSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { Controller } from "../src/session/controller";
-import { ZoomSettings } from "../src/integrations/zoom-settings";
+import { Controller } from "./support/controller";
+import { ZoomSettings } from "../src/infrastructure/settings/zoom-settings";
 const input = {
   meetingUrl: "https://zoom.us/j/12345678901?pwd=secret",
   botName: "Engineering Assistant",

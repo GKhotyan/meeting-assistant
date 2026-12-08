@@ -1,0 +1,45 @@
+const assert = require('node:assert/strict');
+const { spawn, fork } = require('node:child_process');
+const { mkdtempSync, existsSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { createServer } = require('node:net');
+(async () => {
+  for (const file of ['dist/src/worker/main.js', 'dist/capture.js', 'public/plugins/transcript-statistics.js', 'public/plugins/screen-ocr.js', 'public/plugins/jira.js', 'public/plugins/outgoing-webhooks.js']) assert.ok(existsSync(file), 'Missing ' + file);
+  const reservation = createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
+  const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
+  const root = mkdtempSync(join(tmpdir(), 'ma-main-smoke-'));
+  const child = spawn(process.execPath, ['dist/src/server/main.js'], { env: { ...process.env, DATA_DIR: root, HOST: '127.0.0.1', PORT: String(port), ACCESS_MODE: 'local', APP_PASSWORD: '', PUBLIC_ORIGIN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = ''; child.stdout.on('data', data => log += data); child.stderr.on('data', data => log += data);
+  const url = 'http://127.0.0.1:' + port;
+  try {
+    let healthy = false;
+    for (let i = 0; i < 100; i++) {
+      try { healthy = (await fetch(url + '/health')).ok; if (healthy) break; } catch {}
+      if (child.exitCode !== null) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(healthy, 'Startup failed: ' + log);
+    const catalog = await (await fetch(url + '/api/plugins')).json(); assert.equal(catalog.plugins[0].enabled, false);
+    assert.equal((await fetch(url + '/api/sessions')).status, 200);
+    console.log('Compiled main startup, health, catalog, sessions, capture and worker paths passed.');
+  } finally {
+    if (child.exitCode === null) await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(Error('Shutdown timed out')); }, 10000);
+      child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(Error('Shutdown exit ' + code + ': ' + log)); });
+      child.kill('SIGTERM');
+    });
+  }
+  await new Promise((resolve, reject) => {
+    const worker = fork(join(process.cwd(), 'dist/src/worker/main.js'), [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    let done = false, errors = '';
+    worker.stderr.on('data', data => errors += data);
+    const timer = setTimeout(() => { worker.kill('SIGKILL'); reject(Error('Compiled worker IPC timeout')); }, 10000);
+    worker.on('message', message => { if (message.type === 'done' && !message.error && message.files.length === 0) done = true; });
+    worker.once('error', error => { clearTimeout(timer); reject(error); });
+    worker.once('exit', code => { clearTimeout(timer); code === 0 && done ? resolve() : reject(Error('Compiled worker IPC failed: ' + errors)); });
+    // Exercise module loading and IPC without starting a browser or joining Zoom.
+    worker.send({ type: 'stop' });
+  });
+  console.log('Compiled worker starts, handles stop-before-start over IPC and exits cleanly.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

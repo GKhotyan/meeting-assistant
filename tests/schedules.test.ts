@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Scheduler, nextOccurrence } from "../src/session/schedules";
-import { AppError } from "../src/session/types";
+import { Scheduler, nextOccurrence } from "../src/core/scheduling/schedules";
+import { AppError } from "../src/core/meetings/types";
 
 const rule = { name: "Daily", meetingUrl: "https://zoom.us/j/12345678901?pwd=private",
   weekdays: [1, 2, 4, 5], time: "10:00", timeZone: "Europe/Moscow", recordingMode: "audio" as const };

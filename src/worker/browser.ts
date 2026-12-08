@@ -1,5 +1,5 @@
-import type { ZoomState } from "../integrations/zoom-settings";
-import { hydrateSession, verifyContext } from "../zoom/authentication";
+import type { ZoomState } from "../infrastructure/settings/zoom-settings";
+import { hydrateSession, verifyContext } from "../providers/meeting/zoom/authentication";
 import { AdmissionError } from "../../vendor/vexa/join/shared/admission";
 import { launchPersistentBrowser } from "../../vendor/vexa/remote-browser/browser";
 import { getAuthenticatedBrowserArgs } from "../../vendor/vexa/remote-browser/args";

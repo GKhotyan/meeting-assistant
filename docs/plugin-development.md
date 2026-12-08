@@ -1,0 +1,85 @@
+# Developing built-in plugins
+
+Plugin API version: **1**. Plugins are reviewed TypeScript source shipped with Meeting Assistant, not external binaries. “Enable” activates installed repository code; it never downloads or installs a package. This API does not promise compatibility with arbitrary external code. Additive optional contract changes can stay in v1; breaking changes require an API-version increment, migration notes and tests for every built-in plugin.
+
+## Structure and registration
+
+Use `src/plugins/transcript-statistics` as the working example:
+
+```text
+transcript-statistics/
+  manifest.ts
+  backend/index.ts
+  frontend/index.js
+  README.md
+```
+
+Import application contracts exclusively from `src/plugin-sdk`. Do not import Controller, Scheduler, Transcriptions, Summaries, Plugin Manager, CredentialStore, worker code or another plugin. Register the exported `Plugin` object in `src/plugins/index.ts`. If it has a browser contribution, register its fixed loader in `public/core/plugins.js`, build its local ESM bundle in `package.json`, and allowlist that asset in the HTTP server. No arbitrary user-supplied module paths or URLs are accepted.
+
+A manifest declares `id`, `name`, `version`, `description`, `enabledByDefault`, `pluginApiVersion`, `capabilities`, and `uiContributions`. IDs use lowercase words separated by hyphens, beginning with a letter, at most 80 characters. IDs must be unique, stable and safe for paths/URLs. No credentials belong in metadata. Dependencies can be declared in the contract, but nonempty dependencies are currently rejected rather than implicitly resolved. Corrupt or unreadable state disables all plugins with a catalog recovery error while Core remains available; toggles cannot overwrite the damaged file. Missing plugin state always means disabled; the built-in reference explicitly declares disabled by default.
+
+## Lifecycle and context
+
+Optional `activate`, `deactivate`, and `validateConfiguration` receive PluginContext and AbortSignal. Implement idempotent activation/deactivation, honor cancellation and release listeners/timers. Manager exposes activation status in its catalog; activation failures are sanitized, remain visible and do not stop core operations. A failed enabled plugin can be disabled and re-enabled to retry after configuration is fixed.
+
+Context provides safe meeting metadata (ID, name, status and creation timestamp), completed transcript snapshots, completed summary snapshots, scoped nonsecret settings, scoped JSON storage and logging. Snapshot objects are detached/frozen and do not offer mutation operations. Ready-data getters return undefined when no successful result exists. Retained successful results remain readable during a replacement or after its failure. Meeting getters reveal no Zoom URLs or account details. Scoped writes stay under `data/plugins/<id>/`; keys are single safe path segments. Do not put credentials in this storage or settings.
+
+The logger accepts only typed lifecycle/operation event names and records plugin identity; it rejects arbitrary payloads to prevent accidental secret logging. Context access is a code-level boundary for reviewed plugins, not a runtime sandbox against malicious code with Node imports. Secret-bearing integrations use an explicit narrow secure adapter. Jira receives only its own connection operations and the read-only projection of confirmed issue keys from the last successful Jira issue timeline report.
+
+## Events
+
+Implement `onEvent(event, context, signal)` for `meeting.created`, `meeting.started`, `meeting.completed`, `transcript.completed`, or `summary.generated`. Events contain only type, meeting ID and occurrence time; fetch safe completed data through context. Notifications follow successful persistence. Delivery is in-process, best effort and non-durable. There is no replay, exactly-once guarantee or automatic retry. Handlers should be idempotent when integrating with external systems. Disabled plugins receive no new calls; an already running call must observe its abort signal cooperatively.
+
+## Summary context hook
+
+`beforeSummaryGeneration(meetingId, context, signal)` returns fragments `{source, content, links?}`. Manager supplies the actual plugin ID; a plugin cannot impersonate another source. Execution is in sorted plugin-ID order with a cooperative 3-second deadline per plugin. Errors/timeouts are isolated. A result from an activation that was disabled or replaced while awaiting is ignored.
+
+Manager returns a `SummaryContext` envelope with attributed fragments and explicit omission/failure warnings. It filters individual source/content size and bounds aggregate context. Core independently checks the serialized size (16 KiB including metadata), uses only spare room after reserving full transcript parts, and records omitted-context warnings. Accepted fragments are JSON-encoded untrusted user-message data, not system instructions. Accepted source content and links are saved in summary provenance. Never use this hook to mutate prompts, meetings or global state. Optional extension failures do not retry generation or cause extra paid requests. The reference Statistics plugin has no hook and adds no artificial content to real summaries; test plugins cover this mechanism.
+
+## Schedule automation steps
+
+Declare an optional `automationSteps` array on the `Plugin` object. Each step has a stable local ID, a title, an optional list of named choices, and an asynchronous `run(context, meetingId, choice, signal)` handler. Return after the operation finishes and any result is saved. Honor the signal when doing I/O. Return an empty array when there is no summary context, or return bounded source fragments that the host attributes to the plugin. Use `PluginRouteConflict` for a failure with a safe user-facing message.
+
+The host advertises steps only while their plugin is active. Schedules persist explicit selections as `plugin-id:step-id` and an optional choice ID. Activating a plugin exposes its steps in **Add step**. Only a user saving the schedule adds a step to a chain. A saved step stays in place when its plugin or choice becomes unavailable. An execution that reaches that step stops there. Use stable IDs across releases and test availability, explicit selection and cancellation when adding contributions.
+
+## Routes and UI
+
+A backend route declares a fixed lowercase path and a handler. Meeting routes use `/api/plugins/<id>/<path>?meetingId=<id>` and accept GET or explicit POST. Settings routes explicitly declare `scope: "settings"` and use the same path without a meeting ID. They can also declare PUT and validate the supplied JSON object before saving. POST requires an empty JSON object by default. A meeting POST can opt into a JSON object with `acceptsInput: true`. Its handler receives the object as its fourth argument and validates its fields. Mutating methods share the host Origin, content type and body-size checks. The manager checks activation, the registered method and access to the meeting for meeting routes. Disabled functional endpoints return 409. Unknown plugins, endpoints or meetings return 404. Route handlers receive a signal that aborts on timeout or plugin deactivation. Routes can declare a deadline up to 30 seconds. Longer jobs should start asynchronously and cancel through plugin deactivation.
+
+Plugins that declare `screenshots:read` receive a screenshot reader in their context. The reader lists only ready screenshot entries for the specified meeting. Each entry opens an owned stream through the recording file guard and can read its bounded timestamp sidecar. The context exposes no recording directory paths.
+
+Catalog: `GET /api/plugins`; item: `GET /api/plugins/:id`; toggle: `PUT /api/plugins/:id/enabled` with exactly `{"enabled":true}` or false. Provider configuration remains independent.
+
+A `meeting-tab` contribution has an ID and title. Its URL uses `#meeting/<meeting-id>/plugin-<plugin-id>-<tab-id>`. A tab can require a ready screenshot through `requiresRecordingFile: 'screenshot'` or a local plugin result through `requiresMeetingData: true`. The latter calls the synchronous `meetingTabAvailable` hook. Keep this hook local and read-only. Meeting detail polling refreshes the available tab keys without contacting external services. The host waits for meeting metadata before resolving a conditional link.
+
+The host creates/removes tabs and panels, shares keyboard navigation with the core meeting tabs, and lazy-loads the active plugin's fixed browser module. Meeting modules implement `mount({element, meetingId, api, signal})` and may return cleanup. A `settings` contribution adds a form or controls within the enabled plugin's catalog card. Its module implements `mountSettings({element, api, signal})`. Both slots must remove listeners and timers and ignore asynchronous results after abort. Render external text with DOM methods. The host returns an unavailable plugin tab to Recording.
+
+## Transcript Statistics walkthrough
+
+Its backend reads only `context.transcripts.get(meetingId)`. It counts whitespace-separated words, segments and distinct valid nonnegative anonymous speaker IDs, and computes the min/max recognized segment range. It returns language, normalized STT provider and model. Missing speaker/timing/language data is null and displayed as Unavailable; no completed transcript returns `available:false`. Segment range is explicitly not meeting duration. Legacy provider-less Nova-3 data is normalized to Deepgram in the context adapter without modifying disk files.
+
+Its frontend imports only when the active Statistics tab is opened. It calls its gated endpoint and renders read-only metrics. It uses no credentials, models, external requests, extra containers, hooks or scheduled work. Disabling removes the contribution but preserves state and files.
+
+## Jira Cloud
+
+Jira stores its connection under `pluginSecrets.jira` inside the existing encrypted credential document. The composition root connects `context.jira.issueKeys()` to the public Screen OCR v1 reader. Screen OCR owns the report format, storage path and compatibility with existing reports. The settings response exposes the site URL, email and whether the connection is configured. The token is write-only at the HTTP boundary.
+
+Enable **Jira Cloud** under **Settings → Plugins**, save the HTTPS `atlassian.net` site URL, account email and an API token for that site, then choose **Test connection**. Run **Jira issue timeline** in the **OCR** tab of a meeting with screenshots. Once a saved report contains confirmed keys, open **Jira** and select **Fetch issues**. Descriptions are displayed as bounded plain text. Jira reads require whatever issue permissions the configured Atlassian account has.
+
+An enabled Jira plugin can read the last successful report after Screen OCR is disabled or a later analysis fails. Reading saved keys works without an OCR engine. A missing report or a successful report with no keys leaves the Jira tab hidden.
+
+On a project page, open **Jira**, enter a Jira project key and choose **Save project link**. **Load statuses** lists the Jira workflow statuses for each issue type in the linked project. The link stores the Jira site and project ID in the plugin's scoped storage. Switching Jira sites requires a link for the new site. The host checks that the local project exists before dispatching these built-in operations through the plugin activation gate.
+
+## Outgoing Webhooks
+
+In **Settings → Plugins**, enable **Outgoing Webhooks** and save an n8n webhook URL and its **X-API-Key token**. Use HTTPS for a remote instance. An HTTP URL reachable from the application server can be used for a local self-hosted instance. When running in Docker, use the address as seen by the application container. Changing the URL requires entering a token for the new destination.
+
+The **Meeting Analyzer → n8n** profile sends `meeting_key` and `summary` by default. The meeting key uses the saved meeting title and its creation date in UTC+3. Use the mapping table to select fields or rename JSON keys. The preview uses sample data. Select **Reset to profile** and save to restore the default mapping.
+
+Open the meeting's **Webhook** tab and select **Send to n8n**. The tab appears after the connection is saved and there is a saved summary. The server allows one in-flight POST per meeting and saved summary version. If a timeout, connection loss, or app interruption leaves delivery unconfirmed, the app remembers that state for the meeting, summary version, and webhook URL across restarts. **Send again** requires explicit confirmation because the previous POST may have started the n8n workflow. The warning clears when the app records a successful response. Redirects and automatic retries are disabled.
+
+## Verification
+
+Run `npm test` (recursive discovery), typecheck, build and `npm run test:browser` after the build. Browser checks use temporary data and a real local HTTP server; no Zoom meeting or paid API is contacted. Architecture tests prohibit internal/cross-plugin imports and static cycles. Add fixtures for missing data, unsafe paths/symlinks, lifecycle races, timeouts, backend auth/gating, navigation, reload and cleanup. Run the full suite when changing SDK contracts.
+
+Plugin secrets belong in their own namespace in the encrypted CredentialStore document, supplied through a narrow server-created adapter. Preserve unrelated provider fields. Keep secret values out of plugins.json, scoped JSON storage and manifest metadata.

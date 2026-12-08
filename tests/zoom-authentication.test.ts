@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { authenticatedView } from '../src/zoom/authentication';
+import { authenticatedView } from '../src/providers/meeting/zoom/authentication';
 test('only a signed-in Zoom profile counts as authentication, not a URL or cookie jar', () => {
   const valid = {url:'https://us05web.zoom.us/profile',password:false,profile:true,signOut:true,challenge:false};
   assert.equal(authenticatedView(valid),true);

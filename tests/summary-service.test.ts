@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Controller } from '../src/session/controller';
-import { DeepgramSettings } from '../src/integrations/deepgram';
-import { AISettings } from '../src/integrations/ai';
-import { Transcriptions } from '../src/transcription/service';
-import { Summaries, transcriptFingerprint } from '../src/summary/service';
+import { Controller } from './support/controller';
+import { DeepgramSettings } from '../src/infrastructure/settings/deepgram';
+import { AISettings } from '../src/infrastructure/settings/ai';
+import { Transcriptions } from './support/providers';
+import { Summaries } from './support/providers';
+import {  transcriptFingerprint } from '../src/core/summary/service';
 const response=()=>Response.json({choices:[{message:{content:'## Решения\nВыпустить обновление.'},finish_reason:'stop'}]});
 function fixture(transport: typeof fetch=async()=>response()) {
  const root=mkdtempSync(join(tmpdir(),'summary-')),dir=join(root,'recordings','Daily_test-id');mkdirSync(dir,{recursive:true});

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Screen OCR setup</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <section>
+      <h1>Screen OCR setup</h1>
+      <p>The optional Meeting Assistant image includes Python, Pillow and Tesseract with English and Russian OCR data.</p>
+      <p>From the existing installation directory, wait for recordings to finish, then build and switch the application service.</p>
+      <pre>docker compose -f compose.yaml -f compose.ocr.yaml build app
+docker compose -f compose.yaml -f compose.ocr.yaml up -d --no-build app</pre>
+      <p>Use the same Compose project, environment file, and data and recordings mounts. The override replaces the application image and uses the existing meeting storage.</p>
+      <p>To switch back to the standard image, run <code>docker compose up -d --no-build app</code> from the same directory.</p>
+      <a href="/">Back to Meeting Assistant</a>
+    </section>
+  </main>
+</body>
+</html>
