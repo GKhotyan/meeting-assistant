@@ -46,6 +46,7 @@ const {createApp}=require('../dist/src/server/app.js');
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.goto(url);await page.getByRole('tab',{name:'Settings',exact:true}).click();
+  await page.getByRole('link',{name:'Zoom account',exact:true}).click();
   await page.locator('#zoom-email').fill('bot@example.com');await page.locator('#zoom-password').fill('temporary-password');await page.locator('#zoom-connect').click();
   await page.locator('#zoom-browser-open').waitFor({state:'visible'});await page.locator('#zoom-browser-open').click();
   await page.waitForFunction(()=>document.querySelector('#zoom-browser-image').naturalWidth===1280);
@@ -64,7 +65,7 @@ const {createApp}=require('../dist/src/server/app.js');
   await page.setViewportSize({width:390,height:844});await page.locator('#zoom-title').scrollIntoViewIfNeeded();await page.screenshot({path:'/tmp/zoom-live-settings-mobile.png'});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const restored=new ZoomConnection(root,async()=>{throw Error('Must not open on restart');});assert.equal(restored.metadata().status,'connected');await restored.close();
-  await page.reload();await page.getByRole('tab',{name:'Settings',exact:true}).click();await page.locator('#zoom-status').filter({hasText:'Connected'}).waitFor();assert.equal(await page.locator('#zoom-email').inputValue(),'bot@example.com');assert.equal(await page.locator('#zoom-password').inputValue(),'');
+  await page.reload();await page.locator('#zoom-status').filter({hasText:'Connected'}).waitFor();assert.equal(await page.locator('#zoom-email').inputValue(),'bot@example.com');assert.equal(await page.locator('#zoom-password').inputValue(),'');
   assert.deepEqual(errors,[]);console.log('Real HTTP/CSP, interactive input, encrypted persistence, desktop/mobile UI passed');
  }finally{await zoom.close();await new Promise(r=>app.close(r));await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

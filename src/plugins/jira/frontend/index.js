@@ -196,42 +196,114 @@ function issueItem(issue) {
   return item;
 }
 
-export async function mount({ element, meetingId, api, signal }) {
-  const connection = await api(endpoint + 'connection', 'GET', undefined, signal);
-  if (signal.aborted) return;
-  if (!connection.configured) {
-    element.append(settingsLink());
-    return;
-  }
-
+export function mount({ element, meetingId, api, signal }) {
+  const meetingPath = '/api/sessions/' + encodeURIComponent(meetingId);
+  const issuesPath = endpoint + 'issues?meetingId=' + encodeURIComponent(meetingId);
   const button = node('button', 'Fetch issues');
   button.type = 'button';
+  button.disabled = true;
   const feedback = status();
+  const message = node('span');
+  const dots = node('span', '…', 'jira-progress-dots');
+  dots.hidden = true;
+  dots.setAttribute('aria-hidden', 'true');
+  feedback.append(message, dots);
+  const actions = node('div', '', 'jira-fetch-actions');
+  const configure = settingsLink();
+  configure.hidden = true;
+  actions.append(button, feedback, configure);
   const results = node('ul', '', 'jira-issues');
-  element.append(button, feedback, results);
-  button.addEventListener('click', async () => {
-    button.disabled = true;
-    feedback.className = 'muted';
-    feedback.textContent = 'Fetching issues…';
-    results.replaceChildren();
+  element.append(actions, results);
+
+  let timer, automation, result, resultKey, error = '', pollError = '';
+  let loaded = false, configured = true, running = false, submitting = false;
+  let checkedMeeting = false, restored = false, action = 0;
+  const workflowActive = () => ['queued', 'running'].includes(automation?.status);
+
+  function render() {
+    const fetching = submitting || running || (workflowActive() && automation.currentStep === 'jira:issues');
+    const waiting = workflowActive() && !result;
+    const unavailable = result?.unavailable ?? [];
+    const issueCount = result?.issues.length ?? 0;
+    const workflowError = !result && automation?.currentStep === 'jira:issues' &&
+      ['failed', 'interrupted'].includes(automation.status) ? automation.error : '';
+    const problem = error || pollError || (unavailable.length ? 'Unavailable issues: ' + unavailable.join(', ') : '') || workflowError;
+    const copy = fetching ? 'Fetching Jira issues' : waiting ? 'Waiting for meeting automation' :
+      problem || (!loaded ? 'Loading Jira status' : !configured ? '' :
+        result ? (issueCount === 1 ? '1 Jira issue loaded.' : issueCount ? issueCount + ' Jira issues loaded.' :
+          'No confirmed Jira issues in this meeting.') : 'No Jira issues loaded yet.');
+    button.disabled = !loaded || !configured || fetching || workflowActive();
+    button.hidden = !configured;
+    configure.hidden = configured;
+    dots.hidden = !fetching && !waiting && loaded;
+    feedback.hidden = !copy;
+    feedback.className = !fetching && !waiting && problem ? 'error' : 'muted';
+    if (message.textContent !== copy) message.textContent = copy;
+
+    const nextKey = JSON.stringify(result?.issues);
+    if (nextKey !== resultKey) {
+      resultKey = nextKey;
+      results.replaceChildren(...(result?.issues ?? []).map(issueItem));
+    }
+  }
+
+  async function fetchIssues() {
+    if (button.disabled) return;
+    action++;
+    submitting = true;
+    error = '';
+    render();
     try {
-      const data = await api(endpoint + 'issues?meetingId=' + encodeURIComponent(meetingId), 'POST', {}, signal);
+      const data = await api(issuesPath, 'POST', {}, signal);
       if (signal.aborted) return;
-      if (!data.configured) {
-        element.replaceChildren(settingsLink());
-        return;
+      configured = data.configured;
+      if (result?.issues.length && !data.issues.length && data.unavailable.length)
+        error = 'Unavailable issues: ' + data.unavailable.join(', ');
+      else result = configured ? data : undefined;
+    } catch (failure) {
+      if (!signal.aborted) error = failure.message;
+    } finally {
+      submitting = false;
+      if (!signal.aborted) render();
+    }
+  }
+
+  async function refresh() {
+    const current = action;
+    try {
+      if (submitting) return;
+      if (!checkedMeeting || workflowActive()) {
+        const meeting = await api(meetingPath, 'GET', undefined, signal);
+        if (signal.aborted) return;
+        checkedMeeting = true;
+        automation = meeting.automation;
       }
-      results.append(...data.issues.map(issueItem));
-      feedback.textContent = data.unavailable.length ? 'Unavailable issues: ' + data.unavailable.join(', ') :
-        data.issues.length ? '' : 'No confirmed Jira issues in this meeting.';
-      feedback.className = data.unavailable.length ? 'error' : 'muted';
-    } catch (error) {
-      if (!signal.aborted) {
-        feedback.className = 'error';
-        feedback.textContent = error.message;
+      const data = await api(issuesPath, 'GET', undefined, signal);
+      if (signal.aborted || current !== action) return;
+      loaded = true;
+      configured = data.configured;
+      running = data.running;
+      result = data.result;
+      pollError = '';
+      render();
+      // Older completed workflows have summary context but no saved Jira list.
+      if (!restored && !result && automation?.completed?.includes('jira:issues') && !button.disabled) {
+        restored = true;
+        await fetchIssues();
+      }
+    } catch (failure) {
+      if (!signal.aborted && current === action) {
+        pollError = failure.message;
+        loaded = true;
+        render();
       }
     } finally {
-      if (!signal.aborted) button.disabled = false;
+      if (!signal.aborted) timer = setTimeout(refresh, 1500);
     }
-  }, { signal });
+  }
+
+  button.addEventListener('click', () => void fetchIssues(), { signal });
+  render();
+  void refresh();
+  return () => clearTimeout(timer);
 }

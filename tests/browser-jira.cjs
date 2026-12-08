@@ -192,7 +192,16 @@ async function run() {
     assert.equal((await request('POST', issues('no-report'), {})).status(), 200);
     assert.equal((await request('POST', issues('empty-report'), {})).status(), 200);
     assert.equal(calls.length, 2);
+    let releaseFirstFetch;
+    holdIssue = new Promise(resolve => { releaseFirstFetch = resolve; });
+    const firstFetchStarted = new Promise(resolve => { issueStarted = resolve; });
     await fetchButton.click();
+    try {
+      await firstFetchStarted;
+      assert.equal(await fetchButton.isDisabled(), true);
+      await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
+      assert.equal((await request('POST', issues('with-frames'), {})).status(), 409);
+    } finally { releaseFirstFetch(); }
     await page.getByText('Checkout', { exact: true }).waitFor();
     await page.getByText('In Progress', { exact: true }).waitFor();
     await page.getByText('Description', { exact: true }).click();
@@ -202,6 +211,9 @@ async function run() {
     assert.deepEqual(calls.slice(2).sort(), [
       '/rest/api/3/issue/ABC-1?fields=summary,status,description', '/rest/api/3/issue/ABC-2?fields=summary,status,description',
     ]);
+    await page.reload();
+    await page.getByText('Checkout', { exact: true }).waitFor();
+    assert.equal(calls.length, 4, 'reopening uses the saved Jira results');
     let releaseIssue;
     holdIssue = new Promise(resolve => { releaseIssue = resolve; });
     const started = new Promise(resolve => { issueStarted = resolve; });
@@ -227,7 +239,7 @@ async function run() {
     assert.equal(await secret.inputValue(), '');
     await open('with-frames');
     await fetchButton.waitFor();
-    assert.equal(await page.getByText('Checkout', { exact: true }).count(), 0);
+    await page.getByText('Checkout', { exact: true }).waitFor();
 
     const projectUrl = project => url + '/#project/' + project.id;
     await page.goto(projectUrl(pim));

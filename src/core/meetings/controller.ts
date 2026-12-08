@@ -14,8 +14,8 @@ export interface MeetingAccountStore {
     markExpired(): void;
 }
 const guest: MeetingAccountStore = { connectionSession: () => undefined, session: () => undefined, recoveryAccount: () => undefined, saveRecovered: () => false, markExpired: () => { } };
-import { constants, openSync, closeSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, } from "node:fs";
-import { dirname, join } from "node:path";
+import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, unlinkSync, } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Session, Status, StartInput, AppError, terminal, RecordingMode, ConnectionAttempt } from "./types";
@@ -151,6 +151,11 @@ export class Controller {
                     problem = "cannot persist session.json recovery";
                     writeJsonAtomic(join(this.checkedDirectory(directory), "session.json"), s);
                 }
+                try {
+                    this.reconcileMediaCleanup(s, directory);
+                } catch {
+                    console.warn('Could not reconcile media cleanup for meeting ' + s.id);
+                }
                 this.recordingDirectories.set(s.id, directory);
                 this.sessions.set(s.id, s);
             } catch {
@@ -225,6 +230,42 @@ export class Controller {
         rmSync(this.getSessionDirectory(id), { recursive: true, force: true });
         this.sessions.delete(id);
         this.recordingDirectories.delete(id);
+    }
+    prepareMediaCleanup(id: string, fileIds: string[]) {
+        const session = this.sessions.get(id);
+        if (!session || !terminal(session.status)) throw new AppError(409, "Recording is still in use");
+        const directory = this.getSessionDirectory(id);
+        this.reconcileMediaCleanup(session, directory);
+        writeJsonAtomic(join(directory, 'media-cleanup.pending.json'), fileIds);
+    }
+    finishMediaCleanup(id: string) {
+        const session = this.sessions.get(id);
+        if (session) this.reconcileMediaCleanup(session, this.getSessionDirectory(id));
+    }
+    // Reconcile only the targeted manifest entries if cleanup was interrupted after unlink.
+    private reconcileMediaCleanup(session: Session, directory: string) {
+        const journal = join(directory, 'media-cleanup.pending.json');
+        if (!lstatSync(journal, { throwIfNoEntry: false })) return;
+        const fd = openSync(journal, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        let ids: unknown;
+        try {
+            const info = fstatSync(fd);
+            if (!info.isFile() || info.size > 2 * 1024 * 1024) throw Error('Invalid media cleanup journal');
+            ids = JSON.parse(readFileSync(fd, 'utf8'));
+        } finally {
+            closeSync(fd);
+        }
+        if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string'))
+            throw Error('Invalid media cleanup journal');
+        const pending = new Set(ids);
+        const files = session.files.filter(file => !pending.has(file.id) || file.status !== 'ready' ||
+            basename(file.name) !== file.name || file.name.includes('\\') ||
+            lstatSync(join(directory, file.name), { throwIfNoEntry: false }) !== undefined);
+        if (files.length !== session.files.length) {
+            writeJsonAtomic(join(directory, 'session.json'), { ...session, files });
+            session.files = files;
+        }
+        unlinkSync(journal);
     }
     setProject(id: string, projectId: unknown) {
         const session = this.sessions.get(id);

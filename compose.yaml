@@ -13,6 +13,7 @@ services:
       APP_PASSWORD: "${APP_PASSWORD:-}"
       WHISPER_SERVER_URL: "${WHISPER_SERVER_URL:-}"
       GIGAAM_SERVER_URL: "${GIGAAM_SERVER_URL:-}"
+      STORAGE_ANALYZER_ORIGIN: "${STORAGE_ANALYZER_ORIGIN:-}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
     volumes:
       - type: bind

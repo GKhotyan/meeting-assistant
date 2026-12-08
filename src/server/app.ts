@@ -1,3 +1,4 @@
+import { storageRoutes } from './routes/storage';
 import { projectsRoutes } from './routes/projects';
 import {transcriptionRoutes} from './routes/transcription';
 import {summaryRoutes} from './routes/summary';
@@ -100,7 +101,8 @@ export function createApp(
       await services.ready;
       if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins,automation:services.automation})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation};
+      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings};
+      if (await storageRoutes(context)) return;
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
       if (await schedulesRoutes(context)) return;
@@ -119,6 +121,7 @@ export function createApp(
         "/ai-settings.js": "ai-settings.js",
         "/local-stt-settings.js": "local-stt-settings.js",
         "/whisper-settings.js": "local-stt-settings.js",
+        "/storage-settings.js": "storage-settings.js",
         "/zoom-settings.js": "zoom-settings.js",
         "/meeting.js": "meeting.js",
         "/meeting-summary.js": "meeting-summary.js",

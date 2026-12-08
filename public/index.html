@@ -16,6 +16,7 @@
 <script defer src="/ai-settings.js"></script>
 <script defer src="/local-stt-settings.js"></script>
 <script defer src="/zoom-settings.js"></script>
+<script defer src="/storage-settings.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#page-title">Skip to content</a>
@@ -26,7 +27,14 @@
     <button id="tab-now" role="tab" aria-selected="true" aria-controls="panel-now"><span aria-hidden="true">▤</span>Meetings</button>
     <button id="tab-projects" role="tab" aria-selected="false" aria-controls="panel-projects" tabindex="-1"><span aria-hidden="true">▱</span>Projects</button>
     <button id="tab-schedule" role="tab" aria-selected="false" aria-controls="panel-schedule" tabindex="-1"><span aria-hidden="true">▦</span>Schedule</button>
-    <button id="tab-settings" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1"><span aria-hidden="true">⚙</span>Settings</button>
+    <button id="tab-settings" role="tab" aria-selected="false" aria-expanded="false" aria-controls="panel-settings settings-navigation" tabindex="-1"><span aria-hidden="true">⚙</span>Settings</button>
+  </nav>
+  <nav id="settings-navigation" class="settings-navigation" aria-label="Settings sections" hidden>
+    <a href="#settings/plugins">Plugins</a>
+    <a href="#settings/zoom">Zoom account</a>
+    <a href="#settings/transcription">Transcription models</a>
+    <a href="#settings/ai">AI models</a>
+    <a href="#settings/storage">Storage</a>
   </nav>
   <div class="sidebar-bottom"><span class="local-dot"></span> Your files, your storage<p>Self-hosted. Always yours.</p></div>
 </aside>
@@ -172,7 +180,7 @@
               <summary>Summary instructions (prompt) <span id="schedule-summary-state" class="instruction-state">Default instructions</span></summary>
               <div class="summary-instructions-body">
                 <p id="schedule-ai-provider" class="muted">Uses the provider and model saved in AI settings.</p>
-                <a class="summary-settings-link" href="#settings">Manage AI settings</a>
+                <a class="summary-settings-link" href="#settings/ai">Manage AI settings</a>
                 <label for="schedule-prompt" class="sr-only">Summary prompt</label>
                 <p id="schedule-prompt-help" class="muted">Describe what the summary should focus on, its structure, and output language. Leave empty to use the default instructions.</p>
                 <textarea id="schedule-prompt" rows="10" maxlength="8000" aria-describedby="schedule-prompt-help schedule-prompt-count" placeholder="For example: Summarize decisions, action items, owners, and open questions."></textarea>
@@ -203,11 +211,11 @@
 
   </section>
   <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-    <section class="settings-card" aria-labelledby="plugins-title">
+    <section class="settings-card" data-settings-section="plugins" aria-labelledby="plugins-title">
       <h2 id="plugins-title">Plugins</h2><p class="muted">Enable built-in extensions without restarting the application. Providers remain available independently.</p>
       <div id="plugins-catalog" class="plugins-catalog">Loading plugins…</div><p id="plugins-feedback" class="error" role="status"></p>
     </section>
-    <form id="zoom-form" class="settings-form integration-settings settings-card" aria-labelledby="zoom-title">
+    <form id="zoom-form" class="settings-form integration-settings settings-card" data-settings-section="zoom" aria-labelledby="zoom-title" hidden>
       <div class="zoom-field-heading"><h2 id="zoom-title">Zoom account <span class="muted">Optional</span></h2><span class="field-help"><button class="field-help-button" type="button" aria-label="About the bot Zoom account" aria-describedby="zoom-account-help">?</button><span class="field-help-tooltip" id="zoom-account-help" role="tooltip">Use the email and password of a separate Zoom account registered specifically for your bot. Signing up is straightforward. Connecting an account is optional, but may improve the bot’s chances of passing Zoom’s checks and joining meetings. It does not guarantee admission.</span></span></div>
       <p class="muted">Connect an account for future meetings, or leave disconnected to join as a guest. Each meeting keeps its own bot name when Zoom permits it.</p>
       <p id="zoom-status" role="status" aria-live="polite">Loading Zoom account…</p>
@@ -218,7 +226,7 @@
       <div class="actions"><button id="zoom-connect" type="submit" disabled>Connect</button><button id="zoom-check" class="secondary" type="button" hidden>Check connection</button><button id="zoom-disconnect" class="secondary" type="button" hidden>Disconnect</button><button id="zoom-cancel" class="secondary" type="button" hidden>Cancel sign-in</button><button id="zoom-browser-open" class="secondary" type="button" hidden>Continue in browser</button><button id="zoom-reload" class="secondary" type="button" hidden>Retry loading</button></div>
       <p id="zoom-feedback" role="status" aria-live="polite"></p>
     </form>
-    <form id="deepgram-form" class="settings-form integration-settings settings-card" aria-labelledby="deepgram-title">
+    <form id="deepgram-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="deepgram-title" hidden>
       <h2 id="deepgram-title">Deepgram</h2>
       <p class="muted">Configure your API key for meeting transcription.</p>
       <p id="deepgram-status" class="muted" role="status">Loading key status…</p>
@@ -228,7 +236,7 @@
       <div class="actions"><button id="deepgram-save" type="submit" disabled>Save key</button><button id="deepgram-check" class="secondary" type="button" disabled>Check connection</button><button id="deepgram-remove" class="secondary" type="button" disabled>Remove key</button></div>
       <p id="deepgram-feedback" role="status" aria-live="polite"></p>
     </form>
-    <form id="whisper-form" class="settings-form integration-settings settings-card" aria-labelledby="whisper-title">
+    <form id="whisper-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="whisper-title" hidden>
       <h2 id="whisper-title">Whisper (local)</h2>
       <p class="muted">Transcribe completed recordings through your own whisper.cpp server.</p>
       <label for="whisper-address">Whisper server URL</label>
@@ -244,7 +252,7 @@
       <p id="whisper-status" class="muted" role="status">Loading Whisper settings…</p>
       <p id="whisper-feedback" role="status" aria-live="polite"></p>
     </form>
-    <form id="gigaam-form" class="settings-form integration-settings settings-card" aria-labelledby="gigaam-title">
+    <form id="gigaam-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="gigaam-title" hidden>
       <h2 id="gigaam-title">GigaAM-v3 (local)</h2>
       <p class="muted">Transcribe completed Russian-language recordings through your own gigastt server.</p>
       <label for="gigaam-address">GigaAM-v3 server URL</label>
@@ -260,7 +268,57 @@
       <p id="gigaam-status" class="muted" role="status">Loading GigaAM-v3 settings…</p>
       <p id="gigaam-feedback" role="status" aria-live="polite"></p>
     </form>
-    <section id="ai-settings" class="integration-settings ai-settings settings-card" aria-labelledby="ai-title">
+    <section class="integration-settings settings-card storage-settings" data-settings-section="storage" aria-labelledby="storage-title" hidden>
+      <h2 id="storage-title">Storage</h2>
+      <p class="muted">Free up space by deleting recording media. Meetings, transcripts, and summaries are kept. Deletion also affects Meeting Analyzer if it shares this storage.</p>
+      <div class="storage-grid">
+        <form id="storage-manual" class="ai-provider-card storage-card" aria-labelledby="storage-manual-title">
+          <h3 id="storage-manual-title">Manual cleanup</h3>
+          <fieldset>
+            <label>Delete media older than (days)<input name="days" type="number" min="1" max="3650" step="1" value="30" required /></label>
+            <fieldset class="storage-types"><legend>Media types</legend>
+              <label><input type="checkbox" name="types" value="audio" checked /> Audio</label>
+              <label><input type="checkbox" name="types" value="screen" checked /> Video</label>
+              <label><input type="checkbox" name="types" value="screenshot" checked /> Screenshots</label>
+            </fieldset>
+            <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until a transcript is saved</label>
+            <div class="actions"><button type="submit">Preview cleanup</button></div>
+          </fieldset>
+          <p class="muted" role="status" id="storage-manual-feedback"></p>
+        </form>
+        <form id="storage-automatic" class="ai-provider-card storage-card" aria-labelledby="storage-automatic-title">
+          <h3 id="storage-automatic-title">Automatic cleanup</h3>
+          <fieldset id="storage-policy" disabled>
+            <label class="storage-check"><input type="checkbox" name="enabled" /> Enable daily cleanup</label>
+            <fieldset id="storage-auto-rule" disabled>
+              <label>Keep media for (days)<input name="days" type="number" min="1" max="3650" step="1" value="30" required /></label>
+              <fieldset class="storage-types"><legend>Media types</legend>
+                <label><input type="checkbox" name="types" value="audio" checked /> Audio</label>
+                <label><input type="checkbox" name="types" value="screen" checked /> Video</label>
+                <label><input type="checkbox" name="types" value="screenshot" checked /> Screenshots</label>
+              </fieldset>
+              <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until a transcript is saved</label>
+            </fieldset>
+            <div class="actions"><button type="submit">Save settings</button></div>
+          </fieldset>
+          <p class="muted" id="storage-schedule" role="status"></p>
+          <p id="storage-automatic-feedback" role="status"></p>
+        </form>
+      </div>
+      <dialog id="storage-preview" class="storage-preview" aria-labelledby="storage-preview-title">
+        <h2 id="storage-preview-title"></h2>
+        <p id="storage-preview-total"></p>
+        <p id="storage-preview-skips" class="muted"></p>
+        <ul id="storage-preview-list"></ul>
+        <p id="storage-preview-help" class="muted"></p>
+        <p id="storage-preview-error" role="status"></p>
+        <div class="actions">
+          <button type="button" class="secondary" id="storage-preview-cancel" autofocus>Cancel</button>
+          <button type="button" id="storage-preview-confirm"></button>
+        </div>
+      </dialog>
+    </section>
+    <section id="ai-settings" class="integration-settings ai-settings settings-card" data-settings-section="ai" aria-labelledby="ai-title" hidden>
       <h2 id="ai-title">AI models</h2>
       <p class="muted">Configure both providers independently, then choose which one generates meeting summaries.</p>
       <form id="ai-provider-form" class="ai-selection">

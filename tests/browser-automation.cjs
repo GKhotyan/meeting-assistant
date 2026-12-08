@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { createHash } = require('node:crypto');
 const { appendFileSync, mkdtempSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
@@ -27,7 +28,9 @@ async function run() {
     '  process.stdout.write(' + JSON.stringify(JSON.stringify(report)) + ');\n}\n', { mode: 0o700 });
   process.env.SCREEN_OCR_PYTHON = engine;
   const mark = name => appendFileSync(log, name + '\n');
-  const workers = [], delivered = [], llmInputs = [];
+  const workers = [], delivered = [], llmInputs = [], jiraFields = [];
+  let releaseJira;
+  const holdJira = new Promise(resolve => { releaseJira = resolve; });
   let server, receiver, browser;
   try {
     receiver = createServer(async (req, res) => {
@@ -56,7 +59,8 @@ async function run() {
       jiraFetch: async url => {
         mark('jira');
         assert.equal(new URL(url).pathname, '/rest/api/3/issue/ABC-42');
-        assert.equal(new URL(url).searchParams.get('fields'), 'summary,status');
+        jiraFields.push(new URL(url).searchParams.get('fields'));
+        await holdJira;
         return Response.json({ key: 'ABC-42', fields: {
           summary: 'Delivery check', status: { name: 'In Progress' }, description: 'Private fixture description',
         } });
@@ -160,7 +164,18 @@ async function run() {
     assert.equal(readFileSync(log, 'utf8'), '');
     finish(id, workers[0]);
     await page.goto(base + '/#meeting/' + id + '/recording');
+    try {
+      await page.getByRole('tab', { name: 'Jira', exact: true }).click();
+      const fetchIssues = page.getByRole('button', { name: 'Fetch issues' });
+      await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
+      assert.equal(await fetchIssues.isDisabled(), true);
+    } finally { releaseJira(); }
+    await page.getByText('Delivery check', { exact: true }).waitFor();
     await page.locator('#meeting-automation').filter({ hasText: 'Completed' }).waitFor();
+    assert.deepEqual(jiraFields, ['summary,status']);
+    await page.reload();
+    await page.getByText('Delivery check', { exact: true }).waitFor();
+    assert.deepEqual(jiraFields, ['summary,status'], 'opening saved workflow results does not fetch again');
     assert.equal(readFileSync(log, 'utf8'), 'deepgram\nocr\njira\nsummary\nn8n\n');
     const context = llmInputs.join('\n');
     for (const data of ['ABC-42', 'Delivery check', 'In Progress', 'firstSeenUnixMs', '1792998002000', 'audioStartOffsetMs', '2000', 'endEstimated']) assert.ok(context.includes(data), data);
@@ -182,6 +197,13 @@ async function run() {
     scheduler.update(scheduler.list()[0].id, { automation: { ...workflow, enabled: false } });
     await page.getByRole('tab', { name: 'Schedule', exact: true }).click();
     await card.getByText('Automation: Off', { exact: true }).waitFor();
+    await toggle('jira', true);
+    // Simulate a workflow completed before the Jira list was saved separately.
+    const snapshot = 'meeting-issues-' + createHash('sha256').update(id).digest('hex') + '.json';
+    rmSync(join(root, 'plugins', 'jira', snapshot));
+    await page.goto(base + '/#meeting/' + id + '/plugin-jira-issues');
+    await page.getByText('Delivery check', { exact: true }).waitFor();
+    assert.deepEqual(jiraFields, ['summary,status', 'summary,status,description']);
     assert.deepEqual(errors, []);
     console.log('AUTOMATION_BROWSER_PASS');
   } finally {

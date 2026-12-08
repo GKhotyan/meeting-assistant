@@ -75,12 +75,21 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     const firstCard = page.locator('.schedule-card').filter({ hasText: '07:00' });
     const select = page.locator('#schedule-project');
     const assignment = page.locator('#meeting-project');
+    async function expectProjectCard(name) {
+      const card = page.locator('#projects').getByRole('link', { name, exact: true });
+      await card.waitFor();
+      assert.equal(await card.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.borderTopStyle, style.borderRightStyle, style.borderBottomStyle, style.borderLeftStyle]
+          .every(side => side === 'solid') && parseFloat(style.borderTopLeftRadius) > 0;
+      }), true, 'the project link should have a rounded border on all sides');
+      return card;
+    }
     async function createProject(name) {
       await tab('Projects').click();
       await page.locator('#project-name').fill(name);
       await button('Create project').click();
-      const createdLink = page.locator('#projects').getByRole('link', { name, exact: true });
-      await createdLink.waitFor();
+      const createdLink = await expectProjectCard(name);
       assert.equal(new URL(page.url()).hash, '#projects', 'creation must keep the Projects list open');
       assert.equal(await page.locator('#project-form').isVisible(), true);
       assert.equal(await page.locator('#project-name').inputValue(), '');
@@ -148,7 +157,9 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await checkOverview(a, 'Проект А');
     await setSchedule('Проект А');
     await tab('Projects').click();
-    await page.getByRole('link', { name: 'Проект А', exact: true }).click();
+    const savedCard = await expectProjectCard('Проект А');
+    await savedCard.press('Enter');
+    await page.waitForURL(a);
     assert.equal(page.url(), a);
     await checkOverview(a, 'Проект А');
     await expectHistory(a, historical);

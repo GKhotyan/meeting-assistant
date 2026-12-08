@@ -25,6 +25,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  });
  try{
   await page.goto('http://workspace.test');await page.getByRole('tab',{name:'Settings',exact:true}).click();
+  await page.getByRole('link',{name:'Zoom account',exact:true}).click();
   await page.getByLabel('Zoom email',{exact:true}).fill('bot@example.com');await page.getByLabel('Zoom password',{exact:true}).fill('secret');
   await page.locator('#zoom-connect').click();await page.getByRole('button',{name:'Continue in browser',exact:true}).waitFor();
   assert.equal(posted.password,'secret');assert.equal(await page.locator('#zoom-password').inputValue(),'');

@@ -71,7 +71,7 @@ async function analyze(frames: readonly ReadyScreenshot[], signal: AbortSignal, 
     }
 }
 
-export function createJiraTimeline() {
+export function createJiraTimeline(onActivity?: (id: string, busy: boolean) => void) {
     let running: { meetingId: string; abort: AbortController; done: Promise<Awaited<ReturnType<typeof analyze>> | undefined>; progress: { processed: number; total: number } } | undefined;
     let failure: { meetingId: string; error?: 'invalid-report' } | undefined;
     let activation = 0;
@@ -113,7 +113,11 @@ export function createJiraTimeline() {
             if (!abort.signal.aborted)
                 failure = { meetingId: id, error: error instanceof InvalidOcrReport ? 'invalid-report' : undefined };
             return undefined;
-        }).finally(() => { running = undefined; });
+        }).finally(() => {
+            running = undefined;
+            onActivity?.(id, false);
+        });
+        onActivity?.(id, true);
         running = { meetingId: id, abort, done, progress };
         return { status: status(context, id, true), done };
     }

@@ -4,8 +4,8 @@ import { jiraIssueTimeline } from './scenarios/jira-issue-timeline/metadata';
 import { scenarioRegistry } from './scenarios/registry';
 import { createJiraTimeline } from './scenarios/jira-issue-timeline/backend';
 
-export function createScreenOcr(): Plugin {
-    const timeline = createJiraTimeline();
+export function createScreenOcr(onActivity?: (id: string, busy: boolean) => void): Plugin {
+    const timeline = createJiraTimeline(onActivity);
     const runners = new Map([[jiraIssueTimeline.id as string, timeline.automate]]);
     return {
         manifest,

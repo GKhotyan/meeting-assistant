@@ -31,7 +31,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
  });
  try{
-  await page.goto('http://workspace.test/#settings');
+  await page.goto('http://workspace.test/#settings/ai');
   const provider=page.getByLabel('Summary provider',{exact:true}),openai=page.locator('#ai-openai-form'),zai=page.locator('#ai-zai-form');
   const key=page.getByLabel('OpenAI API key',{exact:true}),model=page.getByLabel('OpenAI model ID',{exact:true});
   const zkey=page.getByLabel('z.ai API key',{exact:true});

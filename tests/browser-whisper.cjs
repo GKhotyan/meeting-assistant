@@ -118,6 +118,7 @@ async function main() {
     page.setDefaultTimeout(15000);
     await page.goto(base);
     await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+    await page.getByRole('link', { name: 'Transcription models', exact: true }).click();
     const card = page.getByRole('form', { name: 'Whisper (local)', exact: true });
     const address = card.getByLabel('Whisper server URL');
     await card.getByRole('button', { name: 'Use Docker Desktop address' }).click();
@@ -135,7 +136,6 @@ async function main() {
     assert.deepEqual(await get(settings), { address: whisperOrigin, source: 'saved' });
     assert.equal(await configured(), true);
     await page.reload();
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
     await card.getByRole('button', { name: 'Reset address' }).click();
     await card.getByText('Address reset.', { exact: true }).waitFor();
     assert.deepEqual(await get(settings), { address: real ? whisperOrigin : '', source: real ? 'environment' : null });

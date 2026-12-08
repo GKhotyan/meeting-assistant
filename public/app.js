@@ -342,7 +342,39 @@ function navigateTab(name) {
   else MeetingView.route();
 }
 const workspaceTabs = ["now", "projects", "schedule", "settings"];
-function switchTab(name) {
+const settingsNavigation = $("settings-navigation");
+const settingsLinks = [...settingsNavigation.querySelectorAll("a")];
+const settingsCards = [...$("panel-settings").querySelectorAll("[data-settings-section]")];
+let settingsTarget = null;
+function setSettingsExpanded(expanded) {
+  $("tab-settings").setAttribute("aria-expanded", String(expanded));
+  settingsNavigation.hidden = !expanded;
+  if (!expanded) settingsTarget = null;
+}
+function scrollToSettingsTarget() {
+  const target = settingsTarget && $(settingsTarget);
+  if (!target) return;
+  settingsTarget = null;
+  target.scrollIntoView({ block: "nearest" });
+}
+function openSettings(destination) {
+  const model = ["deepgram", "whisper", "gigaam"].includes(destination);
+  const section = model ? "transcription" : settingsLinks.some(link => link.hash === "#settings/" + destination)
+    ? destination : "plugins";
+  switchTab("settings", section);
+  window.scrollTo(0, 0);
+  if (destination && destination !== section) {
+    settingsTarget = model ? destination + "-form" : "plugin-settings-" + destination;
+    scrollToSettingsTarget();
+  }
+}
+window.addEventListener("plugins-changed", scrollToSettingsTarget);
+settingsNavigation.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  setSettingsExpanded(false);
+  $("tab-settings").focus();
+});
+function switchTab(name, settingsSection = "plugins") {
   if (name === "schedule") {
     void SummaryInstructions.refreshProvider();
     void ScheduleAutomation.refresh();
@@ -350,7 +382,7 @@ function switchTab(name) {
   window.MeetingView?.close();
   $("panel-meeting").hidden = true;
 
-  const titles = { projects: ["Projects", ""], now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", "Make your assistant feel like part of the team."] };
+  const titles = { projects: ["Projects", ""], now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", ""] };
   $("page-title").textContent = titles[name][0];
   $("page-description").textContent = titles[name][1];
   for (const id of workspaceTabs) {
@@ -359,17 +391,29 @@ function switchTab(name) {
     $("tab-" + id).tabIndex = selected ? 0 : -1;
     $("panel-" + id).hidden = !selected;
   }
-  window.PluginUI?.settingsVisible(name === "settings");
+  settingsTarget = null;
+  setSettingsExpanded(name === "settings");
+  if (name === "settings") {
+    for (const card of settingsCards) card.hidden = card.dataset.settingsSection !== settingsSection;
+    for (const link of settingsLinks) {
+      if (link.hash === "#settings/" + settingsSection) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  window.PluginUI?.settingsVisible(name === "settings" && settingsSection === "plugins");
 }
 for (const name of workspaceTabs) {
-  $("tab-" + name).addEventListener("click", () => navigateTab(name));
+  $("tab-" + name).addEventListener("click", () => {
+    if (name === "settings" && !$("panel-settings").hidden) setSettingsExpanded(settingsNavigation.hidden);
+    else navigateTab(name);
+  });
   $("tab-" + name).addEventListener("keydown", event => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const tabs = workspaceTabs;
     const direction = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1;
     const target = event.key === "Home" ? "now" : event.key === "End" ? "settings" : tabs[(tabs.indexOf(name) + direction + tabs.length) % tabs.length];
-    navigateTab(target);
+    if (target !== name) navigateTab(target);
     $("tab-" + target).focus();
   });
 }
@@ -526,7 +570,7 @@ window.addEventListener("automation-catalog-changed", () => {
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  navigateTab("settings");
+  location.hash = event.currentTarget.hash;
   $("tab-settings").focus();
 });
 $("add-schedule").addEventListener("click", () => editSchedule());

@@ -18,6 +18,19 @@ const Projects = (() => {
     a.href = href;
     return a;
   };
+  function projectCard(project) {
+    const card = document.createElement("a");
+    card.className = "project-card";
+    card.href = pageHash(project.id, 1);
+    const icon = document.createElement("span");
+    icon.className = "project-card-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "▱";
+    const name = document.createElement("span");
+    name.textContent = project.name;
+    card.append(icon, name);
+    return card;
+  }
   function options(select, projects, id) {
     select.replaceChildren(new Option("No project", ""), ...projects.map(p => new Option(p.name, p.id)));
     select.value = id || "";
@@ -116,8 +129,8 @@ const Projects = (() => {
     const current = () => generation === routeGeneration && location.hash === hash;
     try {
       if (hash !== "#projects" && !match) {
-        switchTab(edit || hash === "#schedule" ? "schedule" : settings ? "settings" : "now");
-        if (settings?.[1]) $("plugin-settings-" + settings[1])?.scrollIntoView();
+        if (settings) openSettings(settings[1]);
+        else switchTab(edit || hash === "#schedule" ? "schedule" : "now");
         if (edit) {
           const { schedules } = await api("/api/schedules");
           if (!current()) return;
@@ -142,7 +155,7 @@ const Projects = (() => {
       if (!match) {
         const { projects } = await api("/api/projects");
         if (!current()) return;
-        $("projects").replaceChildren(...projects.map(p => link(p.name, pageHash(p.id, 1))));
+        $("projects").replaceChildren(...projects.map(projectCard));
         if (!projects.length) $("project-status").textContent = "No projects yet.";
         return;
       }
@@ -255,7 +268,7 @@ const Projects = (() => {
         if (hash !== location.hash) return;
         if (renamed) await routeWorkspace();
         else {
-          $("projects").append(link(p.name, pageHash(p.id, 1)));
+          $("projects").append(projectCard(p));
           $("project-status").textContent = "";
           editor(false);
         }

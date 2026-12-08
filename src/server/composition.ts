@@ -1,3 +1,6 @@
+import { MediaCleanup } from '../core/recording/cleanup';
+import { StorageSettings } from './storage-settings';
+import { analyzerActivity } from './analyzer-activity';
 import { ZoomConnection } from '../providers/meeting/zoom/connection';
 import type { Controller, MeetingAccountStore } from '../core/meetings/controller';
 import { ZoomSettings, validateZoomState } from '../infrastructure/settings/zoom-settings';
@@ -38,6 +41,7 @@ export function composeServices(controller: Controller, options: {
     gigaamOrigin?: string;
     aiFetch?: typeof fetch;
     jiraFetch?: typeof fetch;
+    storageAnalyzerOrigin?: string;
     schedules?: () => (SummarySchedule & { automation?: AutomationConfig })[];
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
@@ -67,12 +71,22 @@ export function composeServices(controller: Controller, options: {
         connection: webhookConnection(controller.root),
         savedSummary: (id: string) => summaries.savedArtifact(id),
     };
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch),
+    const scanningScreenshots = new Set<string>();
+    const onScreenOcrActivity = (id: string, busy: boolean) => {
+        if (busy) scanningScreenshots.add(id);
+        else scanningScreenshots.delete(id);
+    };
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onScreenOcrActivity),
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined));
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);
-    return { zoom, ai, deepgram, localSTT, stt, llm, transcriptions, summaries, overviews, plugins, automation, ready, close: async () => { closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
+    const cleanup = new MediaCleanup(controller,
+        (id, file) => transcriptions.hasSavedTranscript(id, file),
+        id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || scanningScreenshots.has(id),
+        analyzerActivity(options.storageAnalyzerOrigin));
+    const storageSettings = new StorageSettings(storage, cleanup);
+    return { cleanup, storageSettings, zoom, ai, deepgram, localSTT, stt, llm, transcriptions, summaries, overviews, plugins, automation, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

@@ -53,7 +53,14 @@ export class Transcriptions {
     }
     isRunning(id: string) { return this.active.has(id); }
     isBusy() { return this.active.size > 0; }
-    get(id: string): TranscriptionState {
+    hasSavedTranscript(id: string, file: { id: string; name: string }) {
+        try {
+            const transcript = this.read(id).transcript;
+            return !!transcript?.text?.trim() && (transcript.audioFileId ? transcript.audioFileId === file.id : transcript.audioFile === file.name);
+        }
+        catch { return false; }
+    }
+    private read(id: string): TranscriptionState {
         const path = this.path(id);
         const active = this.active.get(id);
         if (active)
@@ -75,7 +82,11 @@ export class Transcriptions {
             if (fd !== undefined)
                 closeSync(fd);
         }
-        if (state.status === 'processing') {
+        return state;
+    }
+    get(id: string): TranscriptionState {
+        const state = this.read(id);
+        if (!this.isRunning(id) && state.status === 'processing') {
             state.status = 'interrupted';
             state.error = state.mayIncurCharges === false
                 ? 'The server restarted during transcription. Start a new transcription to try again.'

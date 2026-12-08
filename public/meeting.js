@@ -119,7 +119,7 @@ window.MeetingView = (() => {
     element('transcription-submit').textContent = running ? 'Transcribing…' : ['failed','interrupted'].includes(state?.status) ? 'Retry transcription' : state?.transcript ? 'Transcribe again' : 'Get transcription';
     const settings = element('transcription-settings');
     settings.hidden = !loaded || configured;
-    settings.href = provider?.id === 'gigaam' ? '#settings/gigaam' : '#settings';
+    settings.href = '#settings/' + (provider?.id || 'transcription');
     settings.textContent = providerCopy.settingsLabel;
     const status = element('transcription-status');
     status.className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
@@ -219,18 +219,10 @@ window.MeetingView = (() => {
   function route() {
     const match = /^#meeting\/([a-zA-Z0-9-]+)\/([a-z][a-z0-9-]*)(?:\?from=(project\/[a-zA-Z0-9-]+(?:\/page\/[1-9][0-9]*|\/overview)?))?$/.exec(location.hash);
     if (!match) {
-      const settings = /^#settings(?:\/([a-z][a-z0-9-]*))?$/.exec(location.hash);
-      if (settings) {
-        switchTab('settings');
-        if (settings[1]) {
-          const target = settings[1] === 'gigaam' ? element('gigaam-form') : element('plugin-settings-' + settings[1]);
-          target?.scrollIntoView();
-        }
-      } else {
-        void Projects.routeWorkspace();
-      }
+      void Projects.routeWorkspace();
       return;
     }
+    setSettingsExpanded(false);
     PluginUI.settingsVisible(false);
     const back = element('meeting-back');
     back.href = match[3] ? '#' + match[3] : '#';

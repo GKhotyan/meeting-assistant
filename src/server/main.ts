@@ -31,6 +31,7 @@ const services=composeServices(controller,{
   whisperOrigin: process.env.WHISPER_SERVER_URL,
   gigaamOrigin: process.env.GIGAAM_SERVER_URL,
   schedules: () => scheduler.list(),
+  storageAnalyzerOrigin: process.env.STORAGE_ANALYZER_ORIGIN,
 });
 const server = createApp(controller, {
   password: process.env.APP_PASSWORD,
@@ -42,6 +43,7 @@ const server = createApp(controller, {
 });
 server.listen(Number(process.env.PORT || 8088), host, () => {
   scheduler.start();
+  services.storageSettings.start();
   console.log(
     "Meeting Assistant listening on port " + (process.env.PORT || 8088),
   );
@@ -50,6 +52,7 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  services.storageSettings.close();
   services.automation.close();
   server.close();
   await zoom.close();
