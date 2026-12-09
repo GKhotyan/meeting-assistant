@@ -60,6 +60,51 @@ class FastHeaderTests(unittest.TestCase):
 
 
 class FastPipelineTests(unittest.TestCase):
+    def test_split_board_url_and_unreadable_breadcrumb_are_reread_independently(self):
+        from PIL import Image
+        from jira_ocr.pipeline import recognize_image
+        from jira_ocr.recognition import Word
+
+        quick = [
+            Word('https://jira.test/board?selectedissue=ABC-', 155, 55, 345, 13, 64, (1, 1, 1)),
+            Word('1238issueViewVariant=modern', 503, 55, 180, 10, 20, (1, 1, 1)),
+            Word('ABC.', 300, 180, 20, 7, 62, (2, 1, 1)),
+            Word('|', 350, 181, 3, 8, 25, (3, 1, 1)),
+            Word('@', 362, 179, 9, 10, 46, (3, 1, 1)),
+            Word('aRN', 380, 180, 17, 7, 0, (3, 1, 1)),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'image.png'
+            Image.new('RGB', (1400, 1000)).save(path)
+            for url, header, prefixes, extra, expected in [
+                ('ABC-123', 'ABC-123', (), [], 'ABC-123'),
+                ('ABC-124', 'ABC-123', (), [], None),
+                ('ABC-123', 'ABC-124', (), [], None),
+                ('ABC-123', 'ABC-123', ('OTHER',), [], None),
+                ('ABC-123', 'ABC-123', (), line('XYZ-456', 400, 180, 4), None),
+                ('ABC-123', 'ABC-123', (), line('XYZ-456', 700, 180, 4), None),
+            ]:
+                with self.subTest(url=url, header=header, prefixes=prefixes, extra=extra):
+                    doubled = [replace(w, x=w.x*2, y=w.y*2, width=w.width*2, height=w.height*2)
+                               for w in quick+extra]
+
+                    def read(source, language, psm, timeout):
+                        if not isinstance(source, bytes):
+                            return [], 1400, 1000
+                        if psm == 11:
+                            return doubled, 2800, 600
+                        with Image.open(io.BytesIO(source)) as image:
+                            width, height = image.size
+                        if width < 500:
+                            return line('='+url, 12, 12, 1), width, height
+                        return line('ABC-900 / '+header, 12, 12, 1), width, height
+
+                    with patch('jira_ocr.pipeline._ocr_image', side_effect=read):
+                        result = recognize_image(path, prefixes=prefixes)
+                    self.assertEqual(result['issueKey'], expected)
+                    if expected:
+                        self.assertEqual(result['ocrMode'], 'header_verified_url')
+
     @unittest.skipUnless(shutil.which('tesseract'), 'requires local Tesseract')
     def test_real_small_breadcrumb_and_url_are_recognized_together(self):
         from PIL import Image
