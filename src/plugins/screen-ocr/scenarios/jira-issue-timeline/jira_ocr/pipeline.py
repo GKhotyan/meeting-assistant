@@ -305,6 +305,82 @@ def _verify_header_url(path, words, width, height, prefixes, language, timeout):
     return None
 
 
+def _read_enlarged_line(image, box, language, timeout, line):
+    crop = image.crop(box)
+    scale = 6
+    crop = crop.resize((crop.width*scale, crop.height*scale), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    crop.save(buffer, format='PNG')
+    local, _, _ = _ocr_image(buffer.getvalue(), language, 7, timeout)
+    return [replace(w, x=w.x//scale+box[0], y=w.y//scale+box[1],
+                    width=max(1, (w.width+scale-1)//scale), height=max(1, (w.height+scale-1)//scale),
+                    line=line) for w in local]
+
+
+def _recover_split_board_key(path, words, width, height, prefixes, language, timeout):
+    """Use a broken selectedIssue token to locate two independent pixel rereads."""
+    address_rows = [row for row in _lines(words) if height*.035 <= row['y'] < height*ADDRESS_BAR_BOTTOM]
+    if any(URL_KEY.search(row['text']) for row in address_rows):
+        return None
+    fragments = []
+    for row in address_rows:
+        tokens = [w for _, _, w in row['spans']]
+        for before, after in zip(tokens, tokens[1:]):
+            prefix = re.search(r'[?&]selectedissue=([A-Z][A-Z0-9_]{1,19})-$', before.text, re.I)
+            # With small text, Tesseract can join the next query parameter to
+            # the issue number and read its leading ampersand as an eight.
+            digits = re.match(r'^([0-9]{1,10})[&8]issueviewvariant=', after.text, re.I)
+            if prefix and digits and 0 <= after.x-before.x-before.width <= after.height:
+                fragments.append((before, after, prefix[1].upper(), len(digits[1])))
+    if len(fragments) != 1:
+        return None
+    before, after, project, digit_count = fragments[0]
+    if prefixes and project not in {p.upper() for p in prefixes}:
+        return None
+    unit = after.height
+    anchors = [w for w in words if height*.12 <= w.y < height*.3
+               and re.fullmatch(re.escape(project)+r'[.-][0-9]*', w.text)]
+    if len(anchors) != 1 or unit < 1:
+        return None
+    anchor = anchors[0]
+    address_box = (max(0, after.x-(len(project)+1)*unit-5), max(0, after.y-6),
+                   min(width, after.x+round(digit_count*unit*.55)), min(height, after.y+unit+6))
+    nearby = [w for w in words if anchor.x-3*unit <= w.x < anchor.x+12*unit
+              and abs(w.y-anchor.y) <= unit//2]
+    header_box = (max(0, anchor.x-3*unit), max(0, anchor.y-unit+1),
+                  min(width, max(w.x+w.width for w in nearby)+5*unit), min(height, anchor.y+unit+6))
+    with Image.open(path) as image:
+        address = _read_enlarged_line(image, address_box, language, timeout, before.line)
+        match = KEY.fullmatch(' '.join(w.text for w in address).lstrip('=- '))
+        if not match or match[1] != project or len(match[2]) != digit_count:
+            return None
+        confidence = min(w.confidence for w in address)
+        if confidence < 60:
+            return None
+        breadcrumb = _read_enlarged_line(image, header_box, language, timeout, anchor.line)
+    removed = {before, after, *nearby}
+    # Do not let a reread erase other confidently observed keys or link context.
+    recovered_keys = {(key[1], key[2]) for row in _lines(breadcrumb) for key in KEY.finditer(row['text'])}
+    for row in _lines(words):
+        if not any(w in removed for _, _, w in row['spans']) or row['y'] < height*.12:
+            continue
+        if LINK_CONTEXT.search(row['text']):
+            return None
+        for observed in KEY.finditer(row['text']):
+            selected = [w for start, end, w in row['spans'] if start < observed.end() and end > observed.start()]
+            if (any(w in removed for w in selected) and min(w.confidence for w in selected) >= 60
+                    and (observed[1], observed[2]) not in recovered_keys):
+                return None
+    key = f'{match[1]}-{match[2]}'
+    verified = replace(before, text='?selectedIssue='+key, confidence=confidence)
+    checked = [w for w in words if w not in removed]+[verified]+breadcrumb
+    result = classify_header(checked, width, height, prefixes)
+    if result:
+        result['candidates'][0]['evidence'].extend(['localized_url_key', 'localized_header_key'])
+        return result, checked
+    return None
+
+
 def recognize_image(path, language='eng+rus', psm=11, prefixes=(), timeout=60, *, fast=True):
     started = perf_counter()
     result, mode = None, 'full'
@@ -345,6 +421,11 @@ def recognize_image(path, language='eng+rus', psm=11, prefixes=(), timeout=60, *
                     if recovered is not None:
                         words = recovered
                         result['candidates'][0]['evidence'].append('localized_header_key')
+                else:
+                    split = _recover_split_board_key(path, words, width, height, prefixes, quick_language, timeout)
+                    if split is not None:
+                        result, words = split
+                        mode = 'header_verified_url'
         except (OSError, ValueError, RuntimeError):
             # Cropping/quick OCR is optional: preserve the original recognition path.
             result = None
