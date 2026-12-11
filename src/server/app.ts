@@ -101,7 +101,7 @@ export function createApp(
       await services.ready;
       if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins,automation:services.automation})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings};
+      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,llm:services.llm,compatibleModels:services.compatibleModels,llmUsage:services.llmUsage,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings,isAnalyzingScreenshots:services.isAnalyzingScreenshots};
       if (await storageRoutes(context)) return;
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
@@ -119,6 +119,8 @@ export function createApp(
         "/schedule-summary.js": "schedule-summary.js",
         "/schedule-automation.js": "schedule-automation.js",
         "/ai-settings.js": "ai-settings.js",
+        "/compatible-model-settings.js": "compatible-model-settings.js",
+        "/llm-statistic.js": "llm-statistic.js",
         "/local-stt-settings.js": "local-stt-settings.js",
         "/whisper-settings.js": "local-stt-settings.js",
         "/storage-settings.js": "storage-settings.js",
@@ -129,6 +131,7 @@ export function createApp(
         "/core/plugins.js": "core/plugins.js",
         "/plugins/transcript-statistics.js": "plugins/transcript-statistics.js",
         "/plugins/screen-ocr.js": "plugins/screen-ocr.js",
+        "/plugins/ai-screen-analysis.js": "plugins/ai-screen-analysis.js",
         "/plugins/jira.js": "plugins/jira.js",
         "/plugins/outgoing-webhooks.js": "plugins/outgoing-webhooks.js",
         "/screen-ocr-setup.html": "screen-ocr-setup.html",

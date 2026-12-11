@@ -1,15 +1,16 @@
-import { selectContext } from './context';
+import { MAX_PLUGIN_CONTEXT_BYTES, selectContext } from './context';
 import type { ContextFragment } from '../../plugin-sdk';
 import { AppError } from '../meetings/types';
 import type { AIProvider } from '../../providers/llm/types';
 import { inputByteBudget, splitText } from './model';
-import type { LLMProviders } from '../../providers/llm/types';
+import type { LLMProvider } from '../../providers/llm/types';
 export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 export const MAX_SUMMARY_REQUESTS = 64;
 export interface SummaryInput {
     contextWarnings?: string[];
     additionalContext?: ContextFragment[];
     finalContext?: readonly ContextFragment[];
+    transcriptTiming?: (budget: number) => { text: string; omitted: boolean };
     provider: AIProvider;
     model: string;
     effort: string;
@@ -40,13 +41,15 @@ const tasks = {
     merging: '\n\nCombine the ordered notes into a coherent summary following the summary instructions, their exact structure and exclusions. Remove duplication without losing relevant facts or uncertainty. Do not invent transitions, resolutions or additional sections. Follow the requested length; otherwise aim for a result under 1,500 words.',
 };
 const prefixes = { summarizing: 'TRANSCRIPT:\n', extracting: 'TRANSCRIPT PART:\n', merging: 'ORDERED NOTES:\n' };
-export async function generateSummary(input: SummaryInput, providers: LLMProviders, progress: (value: SummaryProgress) => void = () => { }): Promise<GeneratedSummary> {
-    const provider = providers.get(input.provider);
+const supplementaryGrounding = '\n\nUse supplementary sources only to clarify references supported by recorded speech. Match shared identifiers and meaning. Time overlap is a clue and needs corroboration from the conversation. Preserve uncertainty and omit unconfirmed associations. Base decisions and commitments on what was said.';
+export async function generateSummary(input: SummaryInput, provider: LLMProvider, progress: (value: SummaryProgress) => void = () => { }): Promise<GeneratedSummary> {
     const policy = provider.describe(input.model, input.effort);
     if (!input.transcript.trim())
         throw new AppError(400, 'The transcript contains no speech to summarize.');
     if (Buffer.byteLength(input.transcript) > MAX_TRANSCRIPT_BYTES)
         throw new AppError(400, 'The transcript is too large. Summaries support up to 8 MiB of transcript text.');
+    const additionalContext = input.additionalContext ?? [];
+    const finalContext = [...(input.finalContext ?? []), ...additionalContext.filter(fragment => fragment?.finalOnly === true)];
     const system = grounding + input.prompt;
     const overhead = Math.max(...Object.keys(tasks).map(key => Buffer.byteLength(tasks[key as keyof typeof tasks] + prefixes[key as keyof typeof tasks])));
     // Reserve the full output allowance (including thinking), framing and safety margin.
@@ -56,7 +59,7 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
     const initial = splitText(input.transcript, budget);
     // Retain the original chunking and reserve every source byte before considering plugins.
     const spare = budget - Math.max(...initial.map(part => Buffer.byteLength(part)));
-    const selected = selectContext(input.additionalContext ?? [], Math.max(0, spare));
+    const selected = selectContext(additionalContext.filter(fragment => fragment?.finalOnly !== true), Math.max(0, spare));
     const warnings = new Set([...(input.contextWarnings ?? []), ...selected.contextWarnings]);
     let accepted = selected.additionalContext;
     const contextMetadata = () => ({ ...accepted.length ? { additionalContext: accepted } : {}, ...warnings.size ? { contextWarnings: [...warnings] } : {} });
@@ -68,17 +71,29 @@ export async function generateSummary(input: SummaryInput, providers: LLMProvide
         progress({ stage, completedRequests: requests, parts });
         requests++;
         try {
-            const fragments = final && input.finalContext?.length
-                ? [...input.finalContext, ...selected.additionalContext] : selected.additionalContext;
-            const supplementary = selectContext(fragments, Math.max(0, budget - Buffer.byteLength(text)));
-            if (final && input.finalContext?.length) {
+            const hasFinalContext = final && finalContext.length > 0;
+            const fragments = hasFinalContext
+                ? [...finalContext, ...selected.additionalContext] : selected.additionalContext;
+            const spare = budget - Buffer.byteLength(text);
+            const guidanceBytes = hasFinalContext ? Buffer.byteLength(supplementaryGrounding) : 0;
+            const supplementary = selectContext(fragments, Math.max(0, spare - guidanceBytes));
+            if (hasFinalContext) {
                 const used = [...selected.additionalContext, ...supplementary.additionalContext];
                 accepted = [...new Map(used.map(fragment => [JSON.stringify(fragment), fragment])).values()];
             }
             for (const warning of supplementary.contextWarnings)
                 warnings.add(warning);
-            const context = supplementary.context;
-            const result = await provider.generate({ model: input.model, effort: input.effort, apiKey: input.apiKey, messages: [{ role: 'system', content: system + tasks[stage] }, { role: 'user', content: prefixes[stage] + text + context }] });
+            const guidance = hasFinalContext && supplementary.context ? supplementaryGrounding : '';
+            let timing = '';
+            if (final && supplementary.additionalContext.some(fragment => fragment.includeTranscriptTiming) && input.transcriptTiming) {
+                const contextBytes = Buffer.byteLength(supplementary.context);
+                const timingBudget = Math.min(MAX_PLUGIN_CONTEXT_BYTES, spare - Buffer.byteLength(guidance)) - contextBytes;
+                const selectedTiming = input.transcriptTiming(timingBudget);
+                timing = selectedTiming.text;
+                if (selectedTiming.omitted)
+                    warnings.add('Some transcript timing was omitted to preserve the full transcript and model context budget.');
+            }
+            const result = await provider.generate({ model: input.model, effort: input.effort, apiKey: input.apiKey, messages: [{ role: 'system', content: system + tasks[stage] + guidance }, { role: 'user', content: prefixes[stage] + text + timing + supplementary.context }] });
             usage.inputTokens += result.usage.inputTokens;
             usage.outputTokens += result.usage.outputTokens;
             progress({ stage, completedRequests: requests, parts });

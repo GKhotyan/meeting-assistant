@@ -25,6 +25,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
     if (path === '/api/settings/zoom') return route.fulfill({json:{status:'disconnected',connected:false}});
     if (path === '/api/settings/ai') return route.fulfill({json:{provider:'zai',providers:{zai:{model:'glm-4.7',effort:'default',configured:false},openai:{model:'gpt-4.1',effort:'default',configured:false}}}});
+    if (path === '/api/settings/ai/compatible-models') return route.fulfill({json:{models:[]}});
     if (path === '/api/settings/deepgram') return route.fulfill({json:{configured:false}});
     if (path === '/api/settings/whisper' || path === '/api/settings/gigaam') return route.fulfill({json:{address:'',source:null}});
     if (path === '/api/settings') {
@@ -115,7 +116,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     await sections.waitFor();
     assert.equal(await settings.getAttribute('aria-expanded'), 'true');
     assert.deepEqual(await sections.getByRole('link').allTextContents(),
-      ['Plugins', 'Zoom account', 'Transcription models', 'AI models', 'Storage']);
+      ['Plugins', 'Zoom account', 'Transcription models', 'AI models', 'LLM Statistic', 'Storage']);
     await sections.getByRole('link', { name: 'Transcription models' }).click();
     await page.locator('#gigaam-form').waitFor();
     assert.equal(await page.locator('#whisper-form').isVisible(), true);

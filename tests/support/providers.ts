@@ -17,4 +17,4 @@ export class Transcriptions extends CoreTranscriptions {
 export class Summaries extends CoreSummaries {
     constructor(c: Controller, t: CoreTranscriptions, a: AISettings, f?: typeof fetch, s: () => SummarySchedule[] = () => []) { super(c, t, a, new LLMRegistry([new OpenAIProvider(() => !!a.key('openai'), f), new ZaiProvider(() => !!a.key('zai'), f)]), s); }
 }
-export const generateSummary = (input: Parameters<typeof generate>[0], transport?: typeof fetch, progress?: Parameters<typeof generate>[2]) => generate(input, llms(transport), progress);
+export const generateSummary = (input: Parameters<typeof generate>[0], transport?: typeof fetch, progress?: Parameters<typeof generate>[2]) => generate(input, llms(transport).get(input.provider), progress);

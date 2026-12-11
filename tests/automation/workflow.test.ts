@@ -82,10 +82,12 @@ test('serial steps wait, pass attributed context, and claim each recording once'
     await workflow.run('meeting', config);
     assert.deepEqual(calls, ['mock:first', 'core:summary']);
     assert.equal(workflow.status('meeting')?.status, 'completed');
+    assert.deepEqual(workflow.status('meeting')?.plannedSteps, ['mock:first', 'core:summary']);
 
     writeFileSync(join(root, 'automation.json'), JSON.stringify({ status: 'running', currentStep: 'core:summary', completed: [] }));
     const restarted = new Automation(() => steps, async () => assert.fail('must not replay'), () => root);
     assert.equal(restarted.status('meeting')?.status, 'interrupted');
+    assert.equal(restarted.status('meeting')?.plannedSteps, undefined);
     await restarted.run('meeting', config);
 });
 
@@ -111,6 +113,7 @@ test('overlapping recordings wait for the preceding workflow', async t => {
     try {
         assert.deepEqual(calls, ['first']);
         assert.equal(workflow.status('second')?.status, 'queued');
+        assert.deepEqual(workflow.status('second')?.plannedSteps, ['core:summary']);
     } finally {
         release();
         await Promise.all([first, second]);

@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { MeetingReader } from '../meetings/types';
 import { AppError } from '../meetings/types';
-import type { AIProvider } from '../../providers/llm/types';
+import type { AIProvider, LLMProvider } from '../../providers/llm/types';
 export interface SummarySettings {
     metadata(): {
         provider: AIProvider;
         providers: Record<AIProvider, {
             model: string;
             effort: string;
+            name?: string;
         }>;
     };
     key?(provider: AIProvider): string;
@@ -20,6 +21,7 @@ import { generateSummary, MAX_TRANSCRIPT_BYTES, type GeneratedSummary, type Summ
 import type { LLMProviders } from '../../providers/llm/types';
 import { resolveInstructions, type SummaryInstructions, type SummarySchedule } from './instructions';
 import { isSummaryRecord, summaryText } from './saved-summary';
+import { selectTranscriptTiming } from './context';
 
 const summaryStatuses = ['idle', 'processing', 'completed', 'failed', 'interrupted'];
 
@@ -33,6 +35,7 @@ function isSavedTextResult(result: unknown): boolean {
 
 interface Provenance {
     provider: AIProvider;
+    providerName?: string;
     model: string;
     effort: string;
     prompt: string;
@@ -211,27 +214,34 @@ export class Summaries {
         const source = summarySource(transcript);
         if (Buffer.byteLength(source) > MAX_TRANSCRIPT_BYTES)
             throw new AppError(400, 'The transcript is too large. Summaries support up to 8 MiB of text, including speaker turns.');
-        const settings = this.ai.metadata(), provider = settings.provider, preferences = settings.providers[provider];
+        const { summaryModel, ...instructions } = resolveInstructions(session, this.schedules());
+        const settings = this.ai.metadata(), provider = summaryModel?.provider ?? settings.provider;
+        if (!Object.hasOwn(settings.providers, provider))
+            throw new AppError(400, 'The summary provider saved in Schedule is unavailable. Edit the scheduled meeting to choose another provider.');
+        const preferences = settings.providers[provider];
+        const model = summaryModel?.model ?? preferences.model;
+        const effort = summaryModel ? summaryModel.effort ?? 'default' : preferences.effort;
         const selectedProvider = this.providers.get(provider);
         if (!selectedProvider.availability().configured)
             throw new AppError(400, 'Configure the selected provider or save its API key in AI settings first.');
         const apiKey = this.ai.key?.(provider);
-        selectedProvider.describe(preferences.model, preferences.effort);
+        selectedProvider.describe(model, effort);
         const previous = this.get(id);
         if (previous.result && !(raw as {
             regenerate?: boolean;
         }).regenerate)
             throw new AppError(409, 'Confirm Generate again to replace the saved summary. Provider charges may apply.');
-        const job: Provenance = { provider, model: preferences.model, effort: preferences.effort,
-            ...resolveInstructions(session, this.schedules()),
+        const job: Provenance = { provider, model, effort,
+            ...(preferences.name && { providerName: preferences.name }),
+            ...instructions,
             transcriptHash: transcriptFingerprint(transcript), transcriptCreatedAt: transcript.createdAt, audioFile: transcript.audioFile };
         const state: SummaryState = { status: 'processing', startedAt: new Date().toISOString(), job, ...(previous.result ? { result: previous.result } : {}) };
         this.save(id, state);
         this.active.set(id, state);
-        void this.run(id, source, apiKey, job, state, suppliedContext);
+        void this.run(id, { text: source, transcript }, apiKey, selectedProvider, job, state, suppliedContext);
         return this.get(id);
     }
-    private async run(id: string, transcript: string, apiKey: string | undefined, job: Provenance, state: SummaryState, suppliedContext?: readonly ContextFragment[]) {
+    private async run(id: string, source: { text: string; transcript: Transcript }, apiKey: string | undefined, provider: LLMProvider, job: Provenance, state: SummaryState, suppliedContext?: readonly ContextFragment[]) {
         try {
             // Hooks finish before the first paid request. They cannot modify the job or prompt.
             let context: SummaryContext = { fragments: [], warnings: [] };
@@ -241,7 +251,11 @@ export class Summaries {
             catch {
                 context.warnings.push('Some plugin context could not be loaded. The summary uses available sources.');
             }
-            const generated = await generateSummary({ ...job, transcript, apiKey, additionalContext: context.fragments, finalContext: suppliedContext, contextWarnings: context.warnings }, this.providers, progress => {
+            const generated = await generateSummary({
+                ...job, transcript: source.text, apiKey,
+                transcriptTiming: budget => selectTranscriptTiming(source.transcript, budget),
+                additionalContext: context.fragments, finalContext: suppliedContext, contextWarnings: context.warnings,
+            }, provider, progress => {
                 state.progress = progress;
                 this.save(id, state);
             });

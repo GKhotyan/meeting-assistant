@@ -21,6 +21,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       }
       if (path.startsWith('/api/')) {
         const json = path === '/api/sessions' ? { sessions: sessions.map(s => ({ ...s, error: 'Diagnostics revision ' + ++polls })) }
+          : path === '/api/sessions/done' ? sessions.find(s => s.id === 'done')
+          : path === '/api/sessions/done/transcription' ? { status: 'idle' }
           : path === '/api/plugins' ? { plugins: [] } : path === '/api/schedules' ? { schedules: [] }
           : { botName: 'Assistant', recordingMode: 'audio' };
         return route.fulfill({ json });
@@ -45,6 +47,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await done.getByRole('link', { name: 'Summary ready' }).getAttribute('href'), '#meeting/done/summary');
     await toggle.click();
     assert.equal(await done.locator('.meeting-details').isVisible(), true);
+    assert.doesNotMatch(await done.locator('.meeting-details').innerText(), /Zoom warning/);
     const before = polls;
     await page.waitForTimeout(2300);
     assert.ok(polls > before);
@@ -63,6 +66,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.screenshot({ path: '/tmp/compact-meetings-mobile.png', fullPage: true });
     await page.setViewportSize({ width: 1100, height: 1000 });
     await page.screenshot({ path: '/tmp/compact-meetings-desktop.png', fullPage: true });
+    await done.getByRole('link', { name: 'Completed review' }).click();
+    await page.locator('#meeting-meta').filter({ hasText: 'Assistant' }).waitFor();
+    assert.equal(await page.locator('#meeting-error').textContent(), '');
+    await page.getByRole('link', { name: 'Back to meetings', exact: true }).click();
     page.once('dialog', dialog => dialog.dismiss());
     await done.getByRole('button', { name: 'Delete recording' }).click();
     assert.equal(deletes, 0);

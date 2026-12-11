@@ -37,8 +37,9 @@ interface DocumentNode {
 }
 
 function descriptionText(value: unknown, redact: (text: string) => string): string {
-    if (typeof value === 'string') return redact(value).slice(0, 4000);
-    let remaining = 4000;
+    if (typeof value === 'string') return redact(value);
+    // Keep one extra character so the caller can detect truncation.
+    let remaining = 4001;
     const parts: string[] = [];
     function append(text: string) {
         parts.push(text.slice(0, remaining));
@@ -56,7 +57,7 @@ function descriptionText(value: unknown, redact: (text: string) => string): stri
         if (remaining > 0 && ['paragraph', 'heading', 'hardBreak', 'tableRow'].includes(node.type ?? '')) append('\n');
     }
     visit(value as DocumentNode, 0);
-    return parts.join('').trim();
+    return parts.join('');
 }
 
 function safeFailure(status: number): string {
@@ -143,9 +144,8 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 ? { valid: true, message: 'Jira connection successful.' }
                 : { valid: false, message: 'Jira did not return an authenticated account.' };
         },
-        async issue(key: string, includeDescription = true) {
-            const fieldsQuery = includeDescription ? 'summary,status,description' : 'summary,status';
-            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=' + fieldsQuery);
+        async issue(key: string) {
+            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=summary,status,description');
             const issue = result.data as { key?: unknown; fields?: {
                 summary?: unknown; status?: { name?: unknown }; description?: unknown;
             } } | undefined;
@@ -153,12 +153,15 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
             if (!fields || typeof fields.summary !== 'string') return;
             const canonicalKey = typeof issue?.key === 'string' && issue.key.length <= 128 &&
                 /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(issue.key) ? issue.key : key;
+            const text = descriptionText(fields.description, redact);
+            const clipped = text.slice(0, 4000);
             return {
                 key,
                 url: config.baseUrl + '/browse/' + canonicalKey,
                 summary: redact(fields.summary).slice(0, 1000),
                 status: typeof fields.status?.name === 'string' ? redact(fields.status.name).slice(0, 200) : null,
-                description: includeDescription ? redact(descriptionText(fields.description, redact)) : '',
+                description: redact(typeof fields.description === 'string' ? clipped : clipped.trim()),
+                ...(text.length > clipped.length && { descriptionTruncated: true as const }),
             };
         },
         get expired() { return deadline.aborted; },

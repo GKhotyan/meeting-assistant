@@ -19,6 +19,9 @@ export interface RouteContext {
         deepgramFetch?: typeof fetch;
     };
     ai: ReturnType<typeof composeServices>['ai'];
+    llm: ReturnType<typeof composeServices>['llm'];
+    llmUsage: ReturnType<typeof composeServices>['llmUsage'];
+    compatibleModels: ReturnType<typeof composeServices>['compatibleModels'];
     deepgram: ReturnType<typeof composeServices>['deepgram'];
     localSTT: ReturnType<typeof composeServices>['localSTT'];
     transcriptions: ReturnType<typeof composeServices>['transcriptions'];
@@ -26,6 +29,7 @@ export interface RouteContext {
     plugins: ReturnType<typeof composeServices>['plugins'];
     automation: ReturnType<typeof composeServices>['automation'];
     cleanup: ReturnType<typeof composeServices>['cleanup'];
+    isAnalyzingScreenshots: ReturnType<typeof composeServices>['isAnalyzingScreenshots'];
     storageSettings: ReturnType<typeof composeServices>['storageSettings'];
     summaries: ReturnType<typeof composeServices>['summaries'];
 }

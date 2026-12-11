@@ -1,4 +1,5 @@
 const endpoint = '/api/plugins/jira/';
+const ocrSourceId = 'screen-ocr';
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -198,7 +199,9 @@ function issueItem(issue) {
 
 export function mount({ element, meetingId, api, signal }) {
   const meetingPath = '/api/sessions/' + encodeURIComponent(meetingId);
-  const issuesPath = endpoint + 'issues?meetingId=' + encodeURIComponent(meetingId);
+  const issuesPath = endpoint + 'issue-sources?meetingId=' + encodeURIComponent(meetingId);
+  const sourceSelect = node('select', '', 'jira-issue-source');
+  sourceSelect.setAttribute('aria-label', 'Issue source');
   const button = node('button', 'Fetch issues');
   button.type = 'button';
   button.disabled = true;
@@ -211,28 +214,54 @@ export function mount({ element, meetingId, api, signal }) {
   const actions = node('div', '', 'jira-fetch-actions');
   const configure = settingsLink();
   configure.hidden = true;
-  actions.append(button, feedback, configure);
+  actions.append(sourceSelect, button, feedback, configure);
   const results = node('ul', '', 'jira-issues');
   element.append(actions, results);
 
-  let timer, automation, result, resultKey, error = '', pollError = '';
-  let loaded = false, configured = true, running = false, submitting = false;
+  let timer, automation, resultKey, submitting, pollError = '';
+  let sources = [];
+  const fetchErrors = new Map();
+  let loaded = false, configured = true, running = false;
   let checkedMeeting = false, restored = false, action = 0;
   const workflowActive = () => ['queued', 'running'].includes(automation?.status);
+  const selectedSource = () => sources.find(source => source.id === sourceSelect.value);
+  const canFetch = source => Boolean(source && loaded && configured && !submitting && !running && !workflowActive());
+
+  function showSources(next) {
+    const previous = sourceSelect.value;
+    if (next.length !== sources.length || next.some((source, i) =>
+      source.id !== sources[i].id || source.title !== sources[i].title)) {
+      sourceSelect.replaceChildren(...next.map(source => {
+        const option = node('option', source.title);
+        option.value = source.id;
+        return option;
+      }));
+    }
+    sources = next;
+    sourceSelect.value = (next.find(source => source.id === previous) ??
+      next.find(source => source.id === ocrSourceId) ?? next[0])?.id ?? '';
+  }
 
   function render() {
-    const fetching = submitting || running || (workflowActive() && automation.currentStep === 'jira:issues');
-    const waiting = workflowActive() && !result;
+    const source = selectedSource();
+    const result = source?.result;
+    const ocrSelected = !source || source.id === ocrSourceId;
+    const fetching = submitting ? source?.id === submitting :
+      running || (ocrSelected && workflowActive() && automation.currentStep === 'jira:issues');
+    const waiting = ocrSelected && workflowActive() && !result;
     const unavailable = result?.unavailable ?? [];
     const issueCount = result?.issues.length ?? 0;
-    const workflowError = !result && automation?.currentStep === 'jira:issues' &&
+    const workflowError = ocrSelected && !result && automation?.currentStep === 'jira:issues' &&
       ['failed', 'interrupted'].includes(automation.status) ? automation.error : '';
-    const problem = error || pollError || (unavailable.length ? 'Unavailable issues: ' + unavailable.join(', ') : '') || workflowError;
+    const problem = fetchErrors.get(source?.id) || source?.error || pollError ||
+      (unavailable.length ? 'Unavailable issues: ' + unavailable.join(', ') : '') || workflowError;
     const copy = fetching ? 'Fetching Jira issues' : waiting ? 'Waiting for meeting automation' :
       problem || (!loaded ? 'Loading Jira status' : !configured ? '' :
         result ? (issueCount === 1 ? '1 Jira issue loaded.' : issueCount ? issueCount + ' Jira issues loaded.' :
-          'No confirmed Jira issues in this meeting.') : 'No Jira issues loaded yet.');
-    button.disabled = !loaded || !configured || fetching || workflowActive();
+          'No confirmed Jira issues in this meeting.') : source ? 'No Jira issues loaded yet.' : 'No saved Jira issue keys for this meeting.');
+    sourceSelect.hidden = !configured || !sources.length;
+    sourceSelect.disabled = sources.length < 2;
+    button.disabled = !canFetch(source);
     button.hidden = !configured;
     configure.hidden = configured;
     dots.hidden = !fetching && !waiting && loaded;
@@ -240,30 +269,31 @@ export function mount({ element, meetingId, api, signal }) {
     feedback.className = !fetching && !waiting && problem ? 'error' : 'muted';
     if (message.textContent !== copy) message.textContent = copy;
 
-    const nextKey = JSON.stringify(result?.issues);
+    const nextKey = JSON.stringify([source?.id, result?.issues]);
     if (nextKey !== resultKey) {
       resultKey = nextKey;
       results.replaceChildren(...(result?.issues ?? []).map(issueItem));
     }
   }
 
-  async function fetchIssues() {
-    if (button.disabled) return;
+  async function fetchIssues(source) {
+    if (!canFetch(source)) return;
     action++;
-    submitting = true;
-    error = '';
+    submitting = source.id;
+    fetchErrors.delete(source.id);
     render();
     try {
-      const data = await api(issuesPath, 'POST', {}, signal);
+      const data = await api(issuesPath, 'POST', { source: source.id }, signal);
       if (signal.aborted) return;
       configured = data.configured;
-      if (result?.issues.length && !data.issues.length && data.unavailable.length)
-        error = 'Unavailable issues: ' + data.unavailable.join(', ');
-      else result = configured ? data : undefined;
+      pollError = '';
+      if (source.result?.issues.length && !data.issues.length && data.unavailable.length)
+        fetchErrors.set(source.id, 'Unavailable issues: ' + data.unavailable.join(', '));
+      else source.result = configured ? data : undefined;
     } catch (failure) {
-      if (!signal.aborted) error = failure.message;
+      if (!signal.aborted) fetchErrors.set(source.id, failure.message);
     } finally {
-      submitting = false;
+      submitting = undefined;
       if (!signal.aborted) render();
     }
   }
@@ -274,7 +304,7 @@ export function mount({ element, meetingId, api, signal }) {
       if (submitting) return;
       if (!checkedMeeting || workflowActive()) {
         const meeting = await api(meetingPath, 'GET', undefined, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || current !== action) return;
         checkedMeeting = true;
         automation = meeting.automation;
       }
@@ -283,13 +313,14 @@ export function mount({ element, meetingId, api, signal }) {
       loaded = true;
       configured = data.configured;
       running = data.running;
-      result = data.result;
+      showSources(data.sources);
       pollError = '';
       render();
       // Older completed workflows have summary context but no saved Jira list.
-      if (!restored && !result && automation?.completed?.includes('jira:issues') && !button.disabled) {
+      const ocr = sources.find(source => source.id === ocrSourceId);
+      if (!restored && ocr && !ocr.result && automation?.completed?.includes('jira:issues') && canFetch(ocr)) {
         restored = true;
-        await fetchIssues();
+        await fetchIssues(ocr);
       }
     } catch (failure) {
       if (!signal.aborted && current === action) {
@@ -302,7 +333,8 @@ export function mount({ element, meetingId, api, signal }) {
     }
   }
 
-  button.addEventListener('click', () => void fetchIssues(), { signal });
+  sourceSelect.addEventListener('change', render, { signal });
+  button.addEventListener('click', () => void fetchIssues(selectedSource()), { signal });
   render();
   void refresh();
   return () => clearTimeout(timer);

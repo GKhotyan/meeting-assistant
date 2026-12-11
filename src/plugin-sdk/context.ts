@@ -1,9 +1,32 @@
 import type { Readable } from 'node:stream';
 
 export interface ReadyScreenshot {
+    readonly id?: string;
     readonly name: string;
     open(): Readable;
     readSidecar(): string | undefined;
+}
+
+export interface ImageAnalysisModel {
+    readonly id: string;
+    readonly name: string;
+    readonly model: string;
+}
+
+export interface AnalysisImage {
+    readonly bytes: Uint8Array;
+    readonly mime: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+export interface ImageAnalysis {
+    models(saved?: Pick<ImageAnalysisModel, 'id' | 'model'>): readonly (ImageAnalysisModel & {
+        readonly selection: string;
+        /** Opaque persistent identity of the connection, when its address can be edited. */
+        readonly connectionRevision?: string;
+    })[];
+    prepare(id: string, selection: string, model?: string): (ImageAnalysisModel & {
+        analyze(image: AnalysisImage, instructions: string, signal: AbortSignal): Promise<string>;
+    }) | undefined;
 }
 
 export interface MeetingSnapshot {
@@ -34,6 +57,11 @@ export interface JiraCloudConnection {
     readonly email: string;
     readonly apiToken: string;
 }
+export interface JiraIssueSource {
+    readonly id: string;
+    readonly title: string;
+    readonly keys: readonly string[];
+}
 
 export interface OutgoingWebhookConnection {
     readonly url: string;
@@ -42,6 +70,8 @@ export interface OutgoingWebhookConnection {
 }
 
 export interface PluginContext {
+    /** Provisioned by the host for approved plugins declaring llm:analyze-image. */
+    readonly imageAnalysis?: ImageAnalysis;
     /** Provisioned only for the built-in Outgoing Webhooks plugin. */
     readonly outgoingWebhooks?: {
         readonly connection: {
@@ -58,6 +88,7 @@ export interface PluginContext {
         };
         issueKeys(meetingId: string): readonly string[];
         hasIssueTimeline(meetingId: string): boolean;
+        issueSources?(meetingId: string): readonly JiraIssueSource[];
     };
     /** Present only for plugins declaring screenshots:read. */
     readonly screenshots?: {

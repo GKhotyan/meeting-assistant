@@ -10,6 +10,10 @@ export function createScreenOcr(onActivity?: (id: string, busy: boolean) => void
     return {
         manifest,
         deactivate: timeline.stop,
+        beforeSummaryGeneration(meetingId, context, signal) {
+            signal.throwIfAborted();
+            return timeline.summaryContext(context, meetingId);
+        },
         automationSteps: [{
             id: 'analyze', title: 'Screen OCR', timeoutMs: 3605000,
             choices: scenarioRegistry.filter(scenario => scenario.availability === 'available' && runners.has(scenario.id))

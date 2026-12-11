@@ -50,6 +50,8 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
             throw new AppError(409, "Wait for transcription to finish before deleting this meeting.");
         if (summaries.isRunning(detail[1]))
             throw new AppError(409, "Wait for summary generation to finish before deleting this meeting.");
+        if (context.isAnalyzingScreenshots(detail[1]))
+            throw new AppError(409, "Wait for screenshot analysis to finish before deleting this meeting.");
         controller.deleteSession(detail[1]);
         json(200, { status: "deleted" });
         return true;
@@ -60,7 +62,13 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
             throw new AppError(404, "Session not found");
         const pluginTabs = context.plugins.meetingTabs(session.id);
         const automationRun = session.scheduleId ? automation.status(session.id) : undefined;
-        json(200, { ...present(session), ...(pluginTabs ? { pluginTabs } : {}), ...(automationRun ? { automation: automationRun } : {}) });
+        const scheduled = !automationRun && session.scheduleId
+            ? context.options.scheduler?.list().find(rule => rule.id === session.scheduleId)?.automation : undefined;
+        const automationStepIds = automationRun?.plannedSteps ?? (automationRun
+            ? [...automationRun.completed, ...(automationRun.currentStep ? [automationRun.currentStep] : [])]
+            : scheduled?.enabled ? scheduled.steps.map(step => step.id) : []);
+        json(200, { ...present(session), ...(pluginTabs ? { pluginTabs } : {}),
+            ...(automationRun ? { automation: automationRun } : {}), ...(automationStepIds.length ? { automationStepIds } : {}) });
         return true;
     }
     return false;

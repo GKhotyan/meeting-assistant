@@ -1,9 +1,26 @@
 (() => {
   const el = name => document.getElementById('ai-' + name);
   const names = { openai: 'OpenAI', zai: 'z.ai' };
-  const suggestions = { openai: ['gpt-4.1','gpt-5'], zai: ['glm-5.3','glm-5.3-flash','glm-5.3-flashx','glm-5.2','glm-5.1','glm-5','glm-4.7','glm-4.7-flash','glm-4.7-flashx'] };
+  const suggestions = { openai: ['gpt-4.1','gpt-4.1-mini','gpt-4.1-nano','gpt-5','gpt-5-mini','gpt-5-nano'], zai: ['glm-5.4','glm-5.3','glm-5.3-flash','glm-5.3-flashx','glm-5.2','glm-5.1','glm-5','glm-4.7','glm-4.7-flash','glm-4.7-flashx','glm-4.6v-flash','glm-4.6v-flashx'] };
   let saved = null, loaded = false, busy = false;
+  let compatibleNames = new Map();
   const field = (provider, name) => el(provider + '-' + name);
+  const providerName = id => names[id] || compatibleNames.get(id) || 'Unavailable provider';
+  const savedModels = settings => Object.entries(settings.providers)
+    .filter(([id]) => !Object.hasOwn(names, id)).map(([id, options]) => ({ id, name: options.name }));
+  function providerOptions(models, selected = el('provider').value) {
+    compatibleNames = new Map(models.map(({ id, name }) => [id, name]));
+    const select = el('provider');
+    const option = ([id, name]) => new Option(name, id);
+    select.replaceChildren(...Object.entries(names).map(option));
+    if (compatibleNames.size) {
+      const group = document.createElement('optgroup');
+      group.label = 'OpenAI-compatible models';
+      group.append(...Array.from(compatibleNames, option));
+      select.append(group);
+    }
+    select.value = Object.hasOwn(names, selected) || compatibleNames.has(selected) ? selected : saved.provider;
+  }
   function syncPreset() {
     const model = field('zai','model').value.trim();
     field('zai','preset').value = suggestions.zai.includes(model) ? model : '';
@@ -25,7 +42,7 @@
     field(provider,'key').type = 'password'; field(provider,'toggle').textContent = 'Show key'; field(provider,'toggle').setAttribute('aria-pressed','false');
   }
   function controls() {
-    el('provider').disabled = busy || !loaded; el('apply-provider').disabled = busy || !loaded;
+    el('provider').disabled = busy || !loaded; el('apply-provider').disabled = busy || !loaded || !el('provider').value;
     el('reload').disabled = busy;
     field('zai','preset').disabled = busy || !loaded;
     for (const provider of Object.keys(names)) {
@@ -35,7 +52,7 @@
     }
   }
   function status() {
-    el('active').textContent = 'Active summary provider: ' + names[saved.provider] + '. Applies to new summary jobs.';
+    el('active').textContent = 'Active summary provider: ' + providerName(saved.provider) + '. Applies to new summary jobs.';
     for (const provider of Object.keys(names)) field(provider,'status').textContent =
       (saved.provider === provider ? 'Active for summaries. ' : '') + (saved.providers[provider].configured ? 'API key saved. Connection has not been checked.' : 'No API key saved.');
   }
@@ -43,7 +60,7 @@
     busy = true; controls(); feedback(null);
     try {
       const value = await request(); saved = value; loaded = true;
-      el('provider').value = saved.provider;
+      providerOptions(savedModels(saved), saved.provider);
       for (const provider of Object.keys(names)) {
         field(provider,'model').value = saved.providers[provider].model;
         field(provider,'effort').value = saved.providers[provider].effort;
@@ -99,9 +116,16 @@
   el('provider-form').addEventListener('submit',async event => {
     event.preventDefault(); if (busy || !loaded) return;
     const provider = el('provider').value; busy = true; controls(); feedback(null,'Applying provider…');
-    try { saved = await request('PUT',{provider},'/provider'); status(); feedback(null,'Summary provider updated. Both provider configurations were kept.'); }
+    try { saved = await request('PUT',{provider},'/provider'); providerOptions(savedModels(saved), saved.provider); status(); feedback(null,'Summary provider updated.'); }
     catch(error) { feedback(null,error.message,true); }
     finally { busy = false; controls(); }
+  });
+  el('provider').addEventListener('change', controls);
+  window.addEventListener('compatible-models-changed', event => {
+    if (!loaded) return;
+    providerOptions(event.detail);
+    status();
+    controls();
   });
   el('reload').addEventListener('click',load);
   void load();

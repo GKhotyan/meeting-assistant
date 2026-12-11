@@ -22,6 +22,7 @@ import { recordScreenshots } from "../core/recording/screenshots";
 import { recordScreen } from "../core/recording/writer";
 import { RecordingFile, StartInput } from "../core/meetings/types";
 import { redact } from "../infrastructure/security/redact";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 let page: Page | undefined,
   context: BrowserContext | undefined,
@@ -39,11 +40,25 @@ let closeBrowser: (() => Promise<void>) | undefined;
 const connectionAbort = new AbortController();
 let connectionTask: Promise<Awaited<ReturnType<typeof launchZoomBrowser>>> | undefined;
 let config: any;
+let sessionDir: string;
 let fault: string | undefined;
 let files: RecordingFile[] = [];
 const send = (m: unknown) => {
   if (process.connected) process.send?.(m);
 };
+async function saveDiagnostic(filename: string, frame: Buffer) {
+  await writeFile(join(sessionDir, filename), frame, { mode: 0o600, flag: "wx" });
+  console.log(`Diagnostic screenshot saved to ${filename}`);
+}
+async function captureDiagnostic(page: Page, filename: string) {
+  if (page.isClosed()) return;
+  try {
+    const frame = await page.screenshot({ type: "png", timeout: 5000 });
+    await saveDiagnostic(filename, frame);
+  } catch {
+    console.log(`Diagnostic screenshot unavailable: ${filename}`);
+  }
+}
 function persistRecovery(account: RecoveryAccount, zoomState?: ZoomState): Promise<boolean> {
   const signal = connectionAbort.signal;
   signal.throwIfAborted();
@@ -83,6 +98,7 @@ async function stop(error?: string) {
     } catch (e) {
       fault ??= redact(String(e));
     }
+    if (fault && page) await captureDiagnostic(page, "recording-error.png");
     try {
       if (page && !page.isClosed())
         await leaveZoomMeeting(page, config, "manual_leave");
@@ -109,6 +125,7 @@ process.on("message", async (m: any) => {
   }
   if (m.type !== "start" || started) return;
   started = true;
+  sessionDir = m.sessionDir;
   let zoomState = m.zoomState;
   try {
     const input = m.input as StartInput;
@@ -118,7 +135,9 @@ process.on("message", async (m: any) => {
       if (recoveryAttempted) throw Error('Zoom sign-in required. Reconnect your account in Settings.');
       recoveryAttempted = true;
       send({ type: 'status', status: 'joining', detail: 'Zoom session expired. Signing in automatically…' });
-      zoomState = await recoverZoomSession(zoomSettings, connectionAbort.signal, undefined, persistRecovery);
+      zoomState = await recoverZoomSession(zoomSettings, connectionAbort.signal, undefined, persistRecovery, {
+        saveFailureFrame: frame => saveDiagnostic("zoom-sign-in-error.png", frame),
+      });
     } : undefined;
     config = {
       platform: "zoom",
@@ -143,9 +162,12 @@ process.on("message", async (m: any) => {
     connectionTask = connectWithRetries({
       signal: connectionAbort.signal,
       open: async () => {
-        connectionAttempt++;
+        const attempt = ++connectionAttempt;
         if (!zoomState && zoomSettings && recoverAuthentication) await recoverAuthentication();
-        return launchZoomBrowser(zoomState);
+        return launchZoomBrowser(zoomState, async probe => {
+          if (!connectionAbort.signal.aborted)
+            await captureDiagnostic(probe, `connection-attempt-${attempt}-error.png`);
+        });
       },
       recoverAuthentication,
       async connect(browser) {
@@ -167,19 +189,8 @@ process.on("message", async (m: any) => {
         } catch (error) {
           // Capture before retry cleanup navigates away or closes the failed page.
           // Diagnostic failures must never replace the connection error.
-          if (!connectionAbort.signal.aborted && !browser.page.isClosed()) {
-            const filename = `connection-attempt-${attempt}-error.png`;
-            try {
-              await browser.page.screenshot({
-                path: join(m.sessionDir, filename),
-                type: "png",
-                timeout: 5000,
-              });
-              console.log(`Connection attempt ${attempt}: diagnostic screenshot saved to ${filename}`);
-            } catch (captureError) {
-              console.log(`Connection attempt ${attempt}: screenshot unavailable: ${redact(String(captureError))}`);
-            }
-          }
+          if (!connectionAbort.signal.aborted)
+            await captureDiagnostic(browser.page, `connection-attempt-${attempt}-error.png`);
           throw error;
         } finally { detach?.(); }
       },
@@ -209,10 +220,8 @@ process.on("message", async (m: any) => {
       .first()
       .click({ timeout: 1000 })
       .catch(() => {});
-    if (config.authenticated) {
-      const named = await applyMeetingName(page!, input.botName);
-      if (named !== 'applied') send({type:'name_warning', detail:'Zoom did not confirm the requested bot name. The account name may be visible; the host may restrict renaming.'});
-    }
+    if (config.authenticated)
+      await applyMeetingName(page!, input.botName);
     // Some Zoom tenants require an explicit computer-audio confirmation after admission.
     const computer = page!
       .getByRole("button", { name: /Join (?:with )?Computer Audio/i })

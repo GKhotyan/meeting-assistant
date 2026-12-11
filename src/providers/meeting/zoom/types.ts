@@ -20,6 +20,7 @@ export interface LoginDriver {
     requiresAction?(): Promise<boolean>;
     state(): Promise<ZoomState>;
     frame(): Promise<Buffer>;
+    failureFrame?(): Promise<Buffer>;
     input(action: BrowserInput): Promise<void | {
         credentialsChanged: boolean;
     }>;

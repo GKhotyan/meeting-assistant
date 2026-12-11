@@ -6,6 +6,7 @@ const sample = {
   meeting_name: 'Еженедельный синк',
   created_at: '2026-11-30T21:00:00Z',
   summary: 'Текст резюме встречи',
+  model: 'glm-5.4',
 };
 const deliveries = new Map();
 

@@ -12,6 +12,7 @@ export interface LLMInput {
     messages: {
         role: 'system' | 'user';
         content: string;
+        image?: { bytes: Uint8Array; mime: 'image/jpeg' | 'image/png' | 'image/webp' };
     }[];
     /** Request a JSON object; providers own the wire format. Omitted for ordinary text summaries. */
     responseFormat?: 'json';
@@ -33,6 +34,9 @@ export interface LLMProvider {
         configured: boolean;
     };
     describe(model: string, effort: string): ModelCapabilities;
+    readonly imageModels?: readonly string[];
+    supportsImageInput?(model: string): boolean;
+    supportsImageJsonOutput?(model: string): boolean;
     generate(input: LLMInput): Promise<LLMResult>;
 }
 export interface LLMProviders {

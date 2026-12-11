@@ -25,6 +25,7 @@ substitute("src/worker/browser.ts", {
       probe("diagnostic-screenshot", { number, options });
       if (scenario === "screenshot-failure") throw Error("Screenshot unavailable");
       if (closed) throw Error("Screenshot after browser cleanup");
+      return Buffer.from('meeting screenshot');
     };
     const locator = { first: () => locator, click: async () => {}, isVisible: async () => false, allTextContents: async () => ["2"] };
     page.locator = () => locator;
@@ -44,6 +45,7 @@ let loginChecks=0;
 substitute('src/providers/meeting/zoom/login-browser.ts',{createLoginBrowser:async()=>({
   async start(){probe('sign-in');},async verify(){return scenario==='auth-delayed' ? ++loginChecks>=2 : scenario!=='auth-challenge';},
   async problem(){return '';},async requiresAction(){return scenario==='auth-challenge';},
+  async failureFrame(){probe('login-screenshot');return Buffer.from('masked login screenshot');},
   async state(){return {cookies:[{name:'cred',value:'fresh',domain:'.zoom.us',path:'/',expires:-1,httpOnly:true,secure:true,sameSite:'Lax'}],origins:[]};},
   async close(){probe('login-closed');}
 })});
@@ -63,9 +65,12 @@ substitute("vendor/vexa/join/zoom/leave.ts", {
 });
 substitute("src/worker/window.ts", { maximizeZoomWindow: async () => {} });
 substitute("src/providers/meeting/zoom/meeting-name.ts", { applyMeetingName: async () => { probe('name-checked'); return 'applied'; } });
-substitute("src/worker/audio.ts", { createAudioRecorder: async () => ({
+substitute("src/worker/audio.ts", { createAudioRecorder: async (_page,_dir,onFault) => {
+  if (scenario === "fault-recording") setImmediate(() => onFault(Error("recording failure")));
+  return {
   startedAtMs: Date.now(), stop: async () => { probe("audio-stopped"); return { id: "audio", kind: "audio" }; },
-}) });
+  };
+} });
 // Use real browser lifecycle and empty-meeting watcher; Zoom removal is an external event source.
 substitute("vendor/vexa/join/zoom/removal.ts", { startZoomRemovalMonitor: () => () => {} });
 process.on("message", m => { if (m.type === "probe-crash") current.emit("crash"); });

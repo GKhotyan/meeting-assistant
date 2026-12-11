@@ -8,7 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
 import type { PluginContext } from '../../src/plugin-sdk';
 import { createScreenOcrIssueKeysV1 } from '../../src/plugins/screen-ocr';
+import { createScreenOcr } from '../../src/plugins/screen-ocr/backend';
 import { createJiraTimeline } from '../../src/plugins/screen-ocr/scenarios/jira-issue-timeline/backend';
+import { jiraTimelineReportKey } from '../../src/plugins/screen-ocr/scenarios/jira-issue-timeline/report';
 
 test('Screen OCR v1 reads existing reports without rewriting them', t => {
     const root = mkdtempSync(join(tmpdir(), 'ma-ocr-legacy-'));
@@ -69,12 +71,77 @@ if (process.argv.at(-1) !== '--check') process.stdout.write(require('node:fs').r
         }
     }
 
-    return { run, reader };
+    return { run, reader, context, output };
 }
 
 const empty = { issueKeys: [], intervals: [], firstCaptureMs: 1000, timingNote: 'Test interval.' };
 const interval = { issueKey: 'ABC-123', startMs: 1000, endMs: 6000, endEstimated: false };
 const report = { ...empty, issueKeys: ['ABC-123'], intervals: [interval] };
+
+test('Screen OCR uses saved issue intervals in summary context without accessing screenshots', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-ocr-summary-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const files = new ScopedStore(root);
+    const reportPath = ['plugins', 'screen-ocr', jiraTimelineReportKey('meeting') + '.json'];
+    const intervals = [
+        { ...interval, lastSeenMs: 5000, endEstimated: true, audio: { startMs: 0, lastSeenMs: 4000, endMs: 5000 } },
+        { ...interval, startMs: 6500, endMs: 7000, lastSeenMs: 8000, audio: { startMs: 5500, lastSeenMs: 3000, endMs: 2000 } },
+        ...Array.from({ length: 23 }, (_, index) => ({
+            ...interval, startMs: 10000 + index * 10000, endMs: 11000 + index * 10000,
+        })),
+    ];
+    files.write(reportPath, { ...report, intervals });
+    const context: PluginContext = {
+        storage: {
+            read: key => files.read(['plugins', 'screen-ocr', key + '.json']),
+            write: () => assert.fail('summary context should only read saved reports'),
+        },
+        screenshots: { list: () => assert.fail('summary context should use the saved intervals') },
+        meetings: { get: () => undefined },
+        transcripts: { get: () => undefined },
+        summaries: { get: () => undefined },
+        settings: { get: () => ({}) },
+        log: () => {},
+    };
+    const plugin = createScreenOcr();
+    assert.ok(plugin.beforeSummaryGeneration, 'Screen OCR should supply a summary hook');
+    const fragments = await plugin.beforeSummaryGeneration('meeting', context, AbortSignal.timeout(1000));
+    assert.ok(fragments.length > 1);
+    for (const fragment of fragments) {
+        assert.equal(fragment.source, 'Screen OCR · Jira issue timeline');
+        assert.equal(fragment.kind, 'jira-timeline');
+        assert.equal(fragment.finalOnly, true);
+        assert.ok(Buffer.byteLength(JSON.stringify({ pluginId: 'screen-ocr', ...fragment })) <= 8192);
+    }
+    const timeline = fragments.flatMap(fragment => JSON.parse(fragment.content).intervals);
+    assert.equal(timeline.length, 25);
+    assert.deepEqual(timeline[0], {
+        issueKey: 'ABC-123', firstSeenUnixMs: 1000, lastSeenUnixMs: 5000, endCaptureUnixMs: 6000, endEstimated: true,
+        audioStartOffsetMs: 0, audioLastSeenOffsetMs: 4000, audioEndOffsetMs: 5000,
+    });
+    assert.deepEqual(timeline[1], {
+        issueKey: 'ABC-123', firstSeenUnixMs: 6500, endCaptureUnixMs: 7000, endEstimated: false,
+        audioStartOffsetMs: 5500,
+    });
+    assert.deepEqual(timeline.at(-1), {
+        issueKey: 'ABC-123', firstSeenUnixMs: 230000, endCaptureUnixMs: 231000, endEstimated: false,
+    });
+    files.write(reportPath, { ...report, intervals: [{ ...interval, issueKey: 'bad-key' }] });
+    assert.deepEqual(await plugin.beforeSummaryGeneration('meeting', context, AbortSignal.timeout(1000)), []);
+});
+
+test('Screen OCR automation and the saved report contribute identical summary context', async t => {
+    const { context, output } = createOcrFixture(t);
+    const plugin = createScreenOcr();
+    const step = plugin.automationSteps?.find(({ id }) => id === 'analyze');
+    assert.ok(step);
+    assert.ok(plugin.beforeSummaryGeneration);
+    writeFileSync(output, JSON.stringify(report));
+    const signal = AbortSignal.timeout(5000);
+    const workflow = await step.run(context, 'meeting', 'jira-issue-timeline', signal);
+    assert.equal(workflow.length, 1);
+    assert.deepEqual(workflow, await plugin.beforeSummaryGeneration('meeting', context, signal));
+});
 
 test('invalid OCR output preserves the previous report and Jira keys, while a valid empty report replaces them', async t => {
     const { run, reader } = createOcrFixture(t);

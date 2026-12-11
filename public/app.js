@@ -211,12 +211,6 @@ function render(sessions) {
       countdown.textContent = retryLabel(s.nextRetryAt);
       secondary.append(countdown);
     }
-    if (s.nameWarning) {
-      const warning = document.createElement("p");
-      warning.textContent = s.nameWarning;
-      warning.className = "muted";
-      secondary.append(warning);
-    }
     if (s.error) {
       const error = document.createElement("p");
       error.textContent = s.error;
@@ -401,6 +395,8 @@ function switchTab(name, settingsSection = "plugins") {
     }
   }
   window.PluginUI?.settingsVisible(name === "settings" && settingsSection === "plugins");
+  window.CompatibleModelSettings?.settingsVisible(name === "settings" && settingsSection === "ai");
+  if (name === "settings" && settingsSection === "llm-statistic") void LLMStatistic.refresh();
 }
 for (const name of workspaceTabs) {
   $("tab-" + name).addEventListener("click", () => {
@@ -432,7 +428,7 @@ function editSchedule(rule) {
   $("schedule-time").value = rule?.time || "10:00";
   $("schedule-zone").value = rule?.timeZone || "Europe/Moscow";
   $("schedule-mode").value = rule?.recordingMode || "video";
-  SummaryInstructions.reset(rule?.summaryPrompt || "");
+  SummaryInstructions.reset(rule?.summaryPrompt || "", rule?.summaryModel);
   ScheduleAutomation.reset(rule?.automation);
   void ScheduleAutomation.refresh();
   for (const input of document.querySelectorAll('input[name="weekday"]')) {
@@ -515,7 +511,10 @@ function renderSchedules() {
     bot.textContent = "Bot: " + (rule.botName ?? "Engineering Assistant");
     const instructions = document.createElement("p");
     instructions.className = "muted";
-    instructions.textContent = "Summary: " + (rule.summaryPrompt?.trim() ? "Custom instructions" : "Default instructions");
+    const summaryModel = rule.summaryModel?.model || (rule.summaryModel ? "Saved model profile" : "");
+    const effort = rule.summaryModel?.effort;
+    instructions.textContent = "Summary: " + [summaryModel, effort && effort !== "default" ? "Reasoning: " + effort : "",
+      rule.summaryPrompt?.trim() ? "Custom instructions" : "Default instructions"].filter(Boolean).join(" · ");
     const automation = document.createElement("p");
     automation.className = "muted schedule-automation-line";
     automation.textContent = ScheduleAutomation.describe(rule.automation);
@@ -587,6 +586,7 @@ $("schedule-form").addEventListener("submit", async event => {
     weekdays, time: $("schedule-time").value, timeZone: $("schedule-zone").value,
     recordingMode: $("schedule-mode").value,
     summaryPrompt: $("schedule-prompt").value,
+    ...SummaryInstructions.payload(),
     ...ScheduleAutomation.payload(),
   };
   const id = editingScheduleId;

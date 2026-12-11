@@ -18,15 +18,18 @@ export function createPluginContext(
   canReadScreenshots = false,
   jira?: PluginContext['jira'],
   outgoingWebhooks?: PluginContext['outgoingWebhooks'],
+  imageAnalysis?: PluginContext['imageAnalysis'],
 ): PluginContext {
   return {
     jira,
     outgoingWebhooks,
+    imageAnalysis,
     screenshots: canReadScreenshots ? {
       list(meetingId) {
         return (meetings.getSession(meetingId)?.files ?? [])
           .filter(file => file.kind === 'screenshot' && file.status === 'ready')
           .map(file => Object.freeze({
+            id: file.id,
             name: file.name,
             open() {
               const opened = openReadyFile(meetings, meetingId, file.id);

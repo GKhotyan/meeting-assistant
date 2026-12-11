@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "tsc && esbuild browser-entry.ts --bundle --format=iife --global-name=EngineeringCapture --outfile=dist/capture.js && esbuild src/plugins/transcript-statistics/frontend/index.js --bundle --format=esm --outfile=public/plugins/transcript-statistics.js && esbuild src/plugins/screen-ocr/frontend/index.js --bundle --format=esm --outfile=public/plugins/screen-ocr.js && esbuild src/plugins/jira/frontend/index.js --bundle --format=esm --outfile=public/plugins/jira.js && esbuild src/plugins/outgoing-webhooks/frontend/index.js --bundle --format=esm --outfile=public/plugins/outgoing-webhooks.js",
+    "build": "tsc && esbuild browser-entry.ts --bundle --format=iife --global-name=EngineeringCapture --outfile=dist/capture.js && esbuild src/plugins/transcript-statistics/frontend/index.js --bundle --format=esm --outfile=public/plugins/transcript-statistics.js && esbuild src/plugins/screen-ocr/frontend/index.js --bundle --format=esm --outfile=public/plugins/screen-ocr.js && esbuild src/plugins/ai-screen-analysis/frontend/index.js --bundle --format=esm --outfile=public/plugins/ai-screen-analysis.js && esbuild src/plugins/jira/frontend/index.js --bundle --format=esm --outfile=public/plugins/jira.js && esbuild src/plugins/outgoing-webhooks/frontend/index.js --bundle --format=esm --outfile=public/plugins/outgoing-webhooks.js",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.cjs",
     "test:vendor": "tsx vendor/vexa/join/zoom/join.test.ts && tsx vendor/vexa/join/zoom/admission.test.ts",
