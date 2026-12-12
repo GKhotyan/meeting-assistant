@@ -52,9 +52,12 @@ window.MeetingSummary = (() => {
     const selected = settings?.providers[provider];
     const model = selection?.model ?? selected?.model;
     const effort = selection ? selection.effort ?? 'default' : selected?.effort;
-    const ready = meeting?.status === 'completed' && transcription?.status === 'completed' && !!transcription.transcript?.text?.trim();
+    const previous = ['failed','interrupted'].includes(transcription?.status) && !!transcription.previousTranscriptHash;
+    const ready = meeting?.status === 'completed' && !transcription?.summaryUnavailable &&
+      (transcription?.status === 'completed' || previous) && !!transcription.transcript?.text?.trim();
     el('submit').disabled = !loaded || running || !selected?.configured || !ready;
-    el('submit').textContent = running ? 'Generating…' : result ? 'Generate again' : ['failed','interrupted'].includes(state?.status) ? 'Retry summary' : 'Generate summary';
+    el('submit').textContent = running ? 'Generating…' : previous ? 'Generate from previous transcript' :
+      result ? 'Generate again' : ['failed','interrupted'].includes(state?.status) ? 'Retry summary' : 'Generate summary';
     el('settings').hidden = !loaded || !!selected?.configured;
     el('provider').textContent = selected ? (selection ? 'Schedule: ' : 'AI settings default: ') + providerName(provider) + ' · ' + model +
       ' · Reasoning: ' + (effort === 'default' ? 'model default' : effort) : '';
@@ -62,14 +65,19 @@ window.MeetingSummary = (() => {
     el('status').className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
     el('status').textContent = !loaded ? 'Loading summary…' : state?.status === 'processing' ?
       (progress ? { summarizing:'Summarizing transcript', extracting:'Extracting notes from ' + progress.parts + ' transcript parts', merging:'Merging ordered notes' }[progress.stage] + '… ' + progress.completedRequests + ' requests completed.' : 'Preparing summary…') :
-      state?.error || (!ready ? 'Complete a nonempty transcription before generating a summary.' :
+      state?.error || transcription?.summaryUnavailable ||
+      (transcription?.status === 'processing' ? 'Wait for transcription to finish before generating a summary.' :
+        !ready ? 'Complete a nonempty transcription before generating a summary.' :
         selection && !selected ? 'The summary provider saved in Schedule is unavailable. Edit the scheduled meeting to choose another provider.' :
-        !selected?.configured ? 'Save an API key for the selected AI provider in Settings.' : result ? 'Summary ready.' : 'No summary yet.');
+        !selected?.configured ? 'Save an API key for the selected AI provider in Settings.' :
+        previous ? 'The latest transcription ' + (transcription.status === 'failed' ? 'failed' : 'was interrupted') +
+          '. You can use the previous transcript from ' + new Date(transcription.transcript.createdAt).toLocaleString('en-US') + '.' :
+        result ? 'Summary ready.' : 'No summary yet.');
     el('previous').hidden = !result || state.status === 'completed';
     el('stale').hidden = !result || !state.stale;
     el('stale').textContent = state?.instructionsChanged
       ? 'Summary instructions have changed. Generate again to use the current instructions. The saved summary still shows its original instructions below.'
-      : 'The transcript has changed or is being replaced. This summary uses an earlier transcript. Generate again after transcription completes to update it.';
+      : 'The transcript has changed or is unavailable. Review the saved transcript before generating again.';
     const instructions = state?.instructions;
     el('instructions-origin').textContent = instructions ? 'Current instructions (prompt): ' + (instructions.promptOrigin === 'schedule' ? 'Schedule · ' + instructions.scheduleName : instructions.promptOrigin === 'recording' ? 'Recording snapshot' : 'Default instructions') : '';
     el('edit-prompt').hidden = !loaded || instructions?.promptOrigin !== 'schedule' || !instructions?.scheduleId;
@@ -157,11 +165,15 @@ window.MeetingSummary = (() => {
     el('submit').addEventListener('click', async () => {
       if (!id || isRunning() || el('submit').disabled) return;
       const regenerate = !!state?.result;
-      if (regenerate && !window.confirm('Generate a new summary? This sends the current transcript and summary instructions to the displayed AI provider. Provider charges may apply. The previous summary is kept if generation fails.')) return;
+      const previousTranscriptHash = transcription.previousTranscriptHash;
+      if (regenerate) {
+        const source = previousTranscriptHash ? 'the previous successful transcript' : 'the current transcript';
+        if (!window.confirm('Generate a new summary? This sends ' + source + ' and summary instructions to the displayed AI provider. Provider charges may apply. The previous summary is kept if generation fails.')) return;
+      }
       const current = generation, meetingId = id, path = endpoint();
       requestNumber++; pending = null; busy = true; el('feedback').textContent = ''; render(); onChange();
       try {
-        const value = await api(path,'POST',regenerate ? { regenerate:true } : {});
+        const value = await api(path,'POST',{ ...(regenerate && { regenerate:true }), ...(previousTranscriptHash && { previousTranscriptHash }) });
         if (current !== generation || meetingId !== id) return;
         requestNumber++; state = value;
       } catch(error) {

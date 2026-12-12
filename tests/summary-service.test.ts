@@ -60,6 +60,39 @@ test('rejects incomplete, empty and invalid input before generation and reports 
  assert.equal(f.service.get('test-id').stale,true);
 });
 
+test('an interrupted replacement supports explicit first generation and freshness follows the retained source and prompt', async () => {
+ const f = fixture();
+ const path = join(f.dir, 'transcription.json');
+ const save = (status: string, changes: object = {}) =>
+  writeFileSync(path, JSON.stringify({ status, transcript: { ...f.transcript, ...changes } }));
+ const previousTranscriptHash = transcriptFingerprint(f.transcript);
+ const schedules = [{ id: 'daily', name: 'Daily', summaryPrompt: 'Decisions', lastRun: { sessionId: 'test-id' } }];
+ const service = new Summaries(f.controller, f.transcriptions, f.ai, async () => response(), () => schedules);
+ save('processing');
+ assert.equal(f.transcriptions.get('test-id').status, 'interrupted');
+ assert.throws(() => service.start('test-id', {}));
+ service.start('test-id', { previousTranscriptHash });
+ const summary = await finish(service);
+ assert.equal(summary.status, 'completed');
+ assert.equal(summary.stale, false);
+ assert.equal(summary.result?.transcriptHash, previousTranscriptHash);
+ save('failed', { provider: 'deepgram' });
+ assert.equal(service.get('test-id').stale, false);
+ schedules[0].summaryPrompt = 'Next steps';
+ assert.equal(service.get('test-id').instructionsChanged, true);
+ assert.equal(service.get('test-id').stale, true);
+ schedules[0].summaryPrompt = 'Decisions';
+ assert.equal(service.get('test-id').stale, false);
+ for (const changes of [{ provider: 'other' }, { text: 'Changed' }, { segments: null }]) {
+  save('failed', changes);
+  assert.equal(service.get('test-id').stale, true);
+  assert.throws(() => service.start('test-id', { regenerate: true, previousTranscriptHash }));
+ }
+ save('completed');
+ assert.equal(service.get('test-id').stale, false);
+ assert.throws(() => service.start('test-id', { regenerate: true, previousTranscriptHash }));
+});
+
 test('legacy recordings use default instructions without altering session metadata',async()=>{
  const f=fixture();const path=join(f.dir,'session.json'),value=JSON.parse(readFileSync(path,'utf8'));delete value.summaryPrompt;delete value.summaryPromptSource;writeFileSync(path,JSON.stringify(value));
  const controller=new Controller(f.root,()=>{throw Error();});const service=new Summaries(controller,new Transcriptions(controller,new DeepgramSettings(f.root)),f.ai,async()=>response());

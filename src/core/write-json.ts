@@ -1,8 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { renameSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 
 export function writeJsonAtomic(path: string, value: unknown) {
     const temporary = path + '.' + randomUUID() + '.tmp';
-    writeFileSync(temporary, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, path);
+    const fd = openSync(temporary, 'wx', 0o600);
+    try {
+        try {
+            writeFileSync(fd, JSON.stringify(value, null, 2));
+        } finally {
+            closeSync(fd);
+        }
+        renameSync(temporary, path);
+    } catch (error) {
+        try { unlinkSync(temporary); } catch { /* Preserve the original storage error. */ }
+        throw error;
+    }
 }

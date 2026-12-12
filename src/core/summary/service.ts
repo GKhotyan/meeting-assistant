@@ -1,7 +1,7 @@
 import type { EventSink, SummaryExtensions, ContextFragment, SummaryContext } from '../../plugin-sdk';
 import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { MeetingReader } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import type { AIProvider, LLMProvider } from '../../providers/llm/types';
@@ -17,11 +17,13 @@ export interface SummarySettings {
     key?(provider: AIProvider): string;
 }
 import type { Transcript, Transcriptions } from '../transcription/service';
-import { generateSummary, MAX_TRANSCRIPT_BYTES, type GeneratedSummary, type SummaryProgress } from './generate';
+import { generateSummary, type GeneratedSummary, type SummaryProgress } from './generate';
 import type { LLMProviders } from '../../providers/llm/types';
 import { resolveInstructions, type SummaryInstructions, type SummarySchedule } from './instructions';
 import { isSummaryRecord, summaryText } from './saved-summary';
 import { selectTranscriptTiming } from './context';
+import { assessTranscript, transcriptFingerprint } from './source';
+export { summarySource, transcriptFingerprint } from './source';
 
 const summaryStatuses = ['idle', 'processing', 'completed', 'failed', 'interrupted'];
 
@@ -64,22 +66,6 @@ export interface SummaryState {
 }
 export class SavedSummaryReadError extends AppError {
     constructor() { super(409, 'Cannot read the saved summary. Check the meeting files.'); }
-}
-export function transcriptFingerprint(transcript: Transcript): string {
-    return createHash('sha256').update(JSON.stringify({
-        ...(transcript.provider && transcript.provider !== 'deepgram' ? { provider: transcript.provider } : {}),
-        text: transcript.text, audioFileId: transcript.audioFileId, audioFile: transcript.audioFile,
-        language: transcript.language, diarize: transcript.diarize, model: transcript.model, createdAt: transcript.createdAt,
-        segments: transcript.segments.map(s => ({ start: s.start, end: s.end, text: s.text, speaker: s.speaker })),
-    })).digest('hex');
-}
-/** Keep the complete text even when utterances omit words or differ in punctuation.
- * Speaker numbers are anonymous voices, never participant identities. */
-export function summarySource(transcript: Transcript): string {
-    if (!transcript.diarize || !transcript.segments.some(s => Number.isInteger(s.speaker)))
-        return transcript.text;
-    const turns = transcript.segments.map(s => `[${s.start.toFixed(2)}–${s.end.toFixed(2)}s · ${Number.isInteger(s.speaker) ? 'Speaker ' + (s.speaker! + 1) : 'Unidentified speaker'}] ${s.text}`);
-    return transcript.text + '\n\nTIMED SPEAKER TURNS (additional detail from the same transcript, not a second meeting; anonymous voice numbers do not identify participants):\n' + turns.join('\n');
 }
 export class Summaries {
     private active = new Map<string, SummaryState>();
@@ -174,8 +160,8 @@ export class Summaries {
         let stale = false;
         if (state.result) {
             try {
-                const current = this.transcriptions.get(id);
-                stale = current.status !== 'completed' || !current.transcript || transcriptFingerprint(current.transcript) !== state.result.transcriptHash;
+                const { transcript } = assessTranscript(this.transcriptions.get(id));
+                stale = !transcript || transcriptFingerprint(transcript) !== state.result.transcriptHash;
             }
             catch {
                 stale = true;
@@ -200,20 +186,27 @@ export class Summaries {
             throw new AppError(404, 'Session not found');
         if (this.active.size)
             throw new AppError(409, 'A summary is already in progress. Wait for it to finish.');
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(k => k !== 'regenerate') ||
-            ('regenerate' in raw && typeof raw.regenerate !== 'boolean'))
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+            Object.keys(raw).some(k => k !== 'regenerate' && k !== 'previousTranscriptHash') ||
+            ('regenerate' in raw && typeof raw.regenerate !== 'boolean') ||
+            ('previousTranscriptHash' in raw && (typeof raw.previousTranscriptHash !== 'string' || !/^[a-f0-9]{64}$/.test(raw.previousTranscriptHash))))
             throw new AppError(400, 'Invalid summary options.');
         if (session.status !== 'completed')
             throw new AppError(409, 'Wait for the meeting recording to complete before generating a summary.');
         const transcription = this.transcriptions.get(id);
-        if (transcription.status !== 'completed' || !transcription.transcript)
-            throw new AppError(409, 'Complete transcription before generating a summary.');
-        const transcript = transcription.transcript;
-        if (!transcript.text.trim())
-            throw new AppError(400, 'The transcript contains no speech to summarize.');
-        const source = summarySource(transcript);
-        if (Buffer.byteLength(source) > MAX_TRANSCRIPT_BYTES)
-            throw new AppError(400, 'The transcript is too large. Summaries support up to 8 MiB of text, including speaker turns.');
+        if (transcription.status === 'processing')
+            throw new AppError(409, 'Wait for transcription to finish before generating a summary.');
+        const input = assessTranscript(transcription);
+        if (!input.transcript)
+            throw new AppError(input.status, input.error);
+        const { transcript, source } = input;
+        const transcriptHash = transcriptFingerprint(transcript);
+        const previous = transcription.status === 'failed' || transcription.status === 'interrupted';
+        const selection = 'previousTranscriptHash' in raw ? raw.previousTranscriptHash : undefined;
+        if (previous && !selection)
+            throw new AppError(409, 'Select the previous successful transcript to generate a summary.');
+        if (selection && (!previous || selection !== transcriptHash))
+            throw new AppError(409, 'The selected transcript has changed. Review it before generating a summary.');
         const { summaryModel, ...instructions } = resolveInstructions(session, this.schedules());
         const settings = this.ai.metadata(), provider = summaryModel?.provider ?? settings.provider;
         if (!Object.hasOwn(settings.providers, provider))
@@ -226,16 +219,14 @@ export class Summaries {
             throw new AppError(400, 'Configure the selected provider or save its API key in AI settings first.');
         const apiKey = this.ai.key?.(provider);
         selectedProvider.describe(model, effort);
-        const previous = this.get(id);
-        if (previous.result && !(raw as {
-            regenerate?: boolean;
-        }).regenerate)
+        const saved = this.get(id);
+        if (saved.result && !('regenerate' in raw && raw.regenerate))
             throw new AppError(409, 'Confirm Generate again to replace the saved summary. Provider charges may apply.');
         const job: Provenance = { provider, model, effort,
             ...(preferences.name && { providerName: preferences.name }),
             ...instructions,
-            transcriptHash: transcriptFingerprint(transcript), transcriptCreatedAt: transcript.createdAt, audioFile: transcript.audioFile };
-        const state: SummaryState = { status: 'processing', startedAt: new Date().toISOString(), job, ...(previous.result ? { result: previous.result } : {}) };
+            transcriptHash, transcriptCreatedAt: transcript.createdAt, audioFile: transcript.audioFile };
+        const state: SummaryState = { status: 'processing', startedAt: new Date().toISOString(), job, ...(saved.result ? { result: saved.result } : {}) };
         this.save(id, state);
         this.active.set(id, state);
         void this.run(id, { text: source, transcript }, apiKey, selectedProvider, job, state, suppliedContext);

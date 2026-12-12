@@ -7,7 +7,58 @@ import { Controller } from '../src/core/meetings/controller';
 import { analyzerActivity } from '../src/server/analyzer-activity';
 import { StorageSettings } from '../src/server/storage-settings';
 import { ScopedStore } from '../src/infrastructure/storage/scoped-store';
-import { MediaCleanup } from '../src/core/recording/cleanup';
+import { MediaCleanup, type CleanupRule } from '../src/core/recording/cleanup';
+import { composeServices } from '../src/server/composition';
+
+test('protected cleanup rechecks the saved summary source, including speaker turns, before deleting audio', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'cleanup-source-'));
+    const directory = join(root, 'recordings', 'fixture');
+    mkdirSync(directory, { recursive: true });
+    const audio = join(directory, 'audio.webm');
+    writeFileSync(audio, 'old');
+    const file = { id: 'audio', kind: 'audio', name: 'audio.webm', status: 'ready', startedAtMs: 1, bytes: 3 };
+    writeFileSync(join(directory, 'session.json'), JSON.stringify({
+        id: 'fixture', meetingName: 'Fixture', status: 'completed', files: [file],
+        createdAt: '2021-01-01T00:00:00Z', endedAt: '2021-01-02T00:00:00Z',
+    }));
+    const services = composeServices(new Controller(root, () => { throw Error('Unexpected worker'); }));
+    t.after(async () => { await services.close(); rmSync(root, { recursive: true, force: true }); });
+    const rule: CleanupRule = { days: 30, types: ['audio'], protectAudio: true };
+    const transcript = {
+        audioFileId: file.id, audioFile: file.name, model: 'nova-3', language: 'en', createdAt: '2021-01-03',
+        text: 'Ready', diarize: true, segments: [{ start: 0, end: 1, speaker: 0, text: 'Ready' }],
+    };
+    const path = join(directory, 'transcription.json');
+    const save = (changes: object, status = 'completed') =>
+        writeFileSync(path, JSON.stringify({ status, transcript: { ...transcript, ...changes } }));
+    save({ audioFileId: undefined }, 'interrupted');
+    const preview = await services.cleanup.preview(rule);
+    assert.equal(preview.files, 1, 'Legacy name-only match');
+    save({ segments: [null] });
+    assert.equal((await services.cleanup.execute(preview.token)).skippedFiles, 1);
+    assert.deepEqual(services.transcriptions.summary('fixture'), { status: 'completed', invalidTranscript: true });
+    for (const changes of [
+        { segments: undefined }, { segments: [null] }, { segments: [{ start: 2, end: 1, text: 'Invalid' }] },
+        { segments: [{ start: '1', end: 2, text: 'Invalid' }] }, { text: '  ' }, { text: 42 },
+        { model: null }, { createdAt: 'invalid' }, { diarize: 'yes' },
+        { segments: [{ start: 0, end: 1, speaker: 0, text: 'я'.repeat(4 * 1024 * 1024) }] },
+    ]) {
+        save(changes);
+        assert.equal((await services.cleanup.preview(rule)).protectedAudio, 1);
+        assert.throws(() => services.summaries.start('fixture', {}), /transcript/i);
+    }
+    for (const changes of [{ audioFileId: 'other' }, { audioFile: 'other.webm' }]) {
+        save(changes);
+        assert.equal((await services.cleanup.preview(rule)).protectedAudio, 1);
+    }
+    save({}, 'idle');
+    assert.equal((await services.cleanup.preview(rule)).protectedAudio, 1);
+    save({ segments: null }, 'failed');
+    const automatic = await services.cleanup.automatic(rule, Date.now(), () => true);
+    assert.equal(automatic?.protectedAudio, 1);
+    assert.equal(automatic?.deletedFiles, 0);
+    assert.equal(readFileSync(audio, 'utf8'), 'old');
+});
 
 test('cleanup protects untranscribed audio and only removes unchanged previewed media', async t => {
     const root = mkdtempSync(join(tmpdir(), 'storage-cleanup-'));
@@ -66,7 +117,7 @@ test('automatic cleanup persists the rule and waits until the next daily run', a
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const store = new ScopedStore(root);
     let runs = 0;
-    const automatic = async () => ({ deletedFiles: ++runs, freedBytes: 123, skippedFiles: 0, errors: 0 });
+    const automatic = async () => ({ deletedFiles: ++runs, freedBytes: 123, skippedFiles: 0, errors: 0, protectedAudio: 0, busyMeetings: 0 });
     const first = new StorageSettings(store, { automatic });
     const now = Date.parse('2026-03-01T12:00:00Z');
     assert.equal(first.get().enabled, false);

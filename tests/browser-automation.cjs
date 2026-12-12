@@ -196,6 +196,7 @@ async function run() {
       writeFileSync(join(dir, 'audio.webm'), 'audio');
       writeFileSync(join(dir, 'shot.jpg'), screenshot);
       writeFileSync(join(dir, 'shot.jpg.json'), JSON.stringify({ capturedAtMs: now.getTime() + 2000, audioOffsetMs: 2000 }));
+      worker.emit('message', { type: 'status', status: 'recording' });
       worker.emit('message', { type: 'done', files: [
         { id: 'audio', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: 5 },
         { id: 'shot', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: screenshot.length },

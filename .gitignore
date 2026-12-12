@@ -5,6 +5,7 @@ data/
 *.log
 .superpowers/
 docs/research/artifacts/
+/AUDIT-2026-12-12.ru.md
 
 # Local configuration and operating-system files
 .env.*
