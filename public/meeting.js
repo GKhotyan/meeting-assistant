@@ -51,6 +51,7 @@ window.MeetingView = (() => {
     window.PluginUI?.unmount();
     if (id) { element('meeting-audio').pause(); element('meeting-audio').removeAttribute('src'); element('meeting-audio').load(); }
     MeetingSummary.close();
+    ScheduleAutomation.renderRun(null);
     id = null; generation++; requestNumber++; pendingRefresh = null;
   }
   function selectTab(next) {

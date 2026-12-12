@@ -260,8 +260,21 @@ async function run() {
       '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
     ]);
     finish(visionMeeting, workers[2], screenshot);
-    await page.goto(base + '/#meeting/' + visionMeeting + '/recording');
-    await page.locator('#meeting-automation').filter({ hasText: 'Completed' }).waitFor();
+    const visionMeetingUrl = base + '/api/sessions/' + visionMeeting;
+    let releaseMeeting;
+    const holdMeeting = new Promise(resolve => { releaseMeeting = resolve; });
+    await page.route(visionMeetingUrl, async route => {
+      await holdMeeting;
+      await route.continue();
+    }, { times: 1 });
+    const requested = page.waitForRequest(visionMeetingUrl);
+    const automationStatus = page.locator('#meeting-automation');
+    try {
+      await page.goto(base + '/#meeting/' + visionMeeting + '/recording');
+      await requested;
+      assert.equal(await automationStatus.isVisible(), false, 'the previous meeting status must be hidden while the new meeting loads');
+    } finally { releaseMeeting(); }
+    await automationStatus.filter({ hasText: 'Completed' }).waitFor();
     const weights = new Map(await tabWeights());
     assert.equal(weights.get('AI Screen Analysis'), 750);
     assert.equal(weights.get('OCR'), 600);
