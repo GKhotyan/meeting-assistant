@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
+import { accessConfig } from "../src/server/access";
 import { Scheduler } from "../src/core/scheduling/schedules";
 import { CredentialStore } from "../src/infrastructure/security/credential-store";
 async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch, gigaamOrigin?: string) {
@@ -334,6 +335,34 @@ test("API challenges missing credentials and rejects cross-site mutation", async
     );
   } finally {
     await a.close();
+  }
+});
+test("HTTPS proxy configuration enforces both Basic Auth and the exact browser origin", async () => {
+  const origin = "https://meet.example.org:8443";
+  const config = accessConfig({
+    ACCESS_MODE: "server", APP_PASSWORD: " fixture ", PUBLIC_ORIGIN: origin,
+    HOST: "0.0.0.0", BIND_ADDRESS: "127.0.0.1",
+  });
+  const a = await app(config.password, undefined, config.publicOrigin);
+  try {
+    const update = (browserOrigin: string, password: string) => fetch(a.base + "/api/settings", {
+      method: "PUT",
+      headers: {
+        Authorization: "Basic " + Buffer.from("assistant:" + password).toString("base64"),
+        Origin: browserOrigin,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ botName: "Proxy fixture" }),
+    });
+    assert.equal((await fetch(a.base + "/health")).status, 200);
+    assert.equal((await fetch(a.base + "/api/sessions")).status, 401);
+    assert.equal((await update(origin, "fixture")).status, 401);
+    assert.equal((await update("http://meet.example.org:8443", " fixture ")).status, 403);
+    assert.equal((await update("https://meet.example.org", " fixture ")).status, 403);
+    assert.equal((await update(origin, " fixture ")).status, 200);
+  } finally {
+    await a.close();
+    rmSync(a.root, { recursive: true, force: true });
   }
 });
 test("configured public origin allows proxy requests while rejecting other origins and spoofed forwarded hosts", async () => {

@@ -4,7 +4,7 @@
 
 Meeting Assistant is a self-hosted application for recording and transcribing Zoom meetings. It joins as a guest or with an optional Zoom account, captures audio alongside video or timestamped screenshots, and transcribes completed recordings with Deepgram Nova-3, local Whisper, or local GigaAM-v3. Generate summaries from saved transcripts with OpenAI or z.ai. Manage recordings, recurring meetings, transcription, and summaries from one web interface. Deploy locally with Docker or on your own Linux server.
 
-Recordings, transcripts, and summaries are stored on your host. External processing is optional: audio is sent to Deepgram only when you start transcription, and transcript text is sent to OpenAI or z.ai only when you start summary generation. Recording itself requires no transcription API key.
+Recordings, transcripts and summaries stay on your host. Recording requires no transcription or AI key. Manual actions and enabled schedule steps can send data to other services and incur charges. Review [data transfers and retention](#data-transfers-and-retention) before enabling them.
 
 [Architecture](docs/architecture.md) · [Plugin development](docs/plugin-development.md) · [Provider development](docs/provider-development.md) · [Contributing](CONTRIBUTING.md) · [Validation notes](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
@@ -19,7 +19,7 @@ Recordings, transcripts, and summaries are stored on your host. External process
 - **Deepgram transcription** — Nova-3 speech recognition with language selection, formatted text, timestamps, and optional speaker diarization. Click a timestamp to play the corresponding audio.
 - **Local transcription** — Whisper and GigaAM-v3 can transcribe completed recordings in Russian with timed segments. [Set up Whisper](docs/whisper.md) · [Set up GigaAM-v3](docs/gigaam.md)
 - **Persistent transcripts** — results and processing status are saved alongside each recording and remain available after a restart.
-- **Meeting summaries** — manually generate summaries through OpenAI or z.ai, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
+- **Meeting summaries** — generate summaries manually or by schedule through OpenAI, z.ai or a saved OpenAI-compatible endpoint, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
 - **Built-in plugins** — enable Transcript Statistics in Settings to add word, segment and anonymous-speaker metrics to the meeting page. Disabled by default; no external requests or restart required.
 - **Optional external processing** — recording and local transcription work without a Vexa account or transcription API key. Configure a Deepgram key to use cloud transcription.
 
@@ -106,8 +106,7 @@ admission. Without a connected account, the bot joins as a guest.
 Open **Settings → Zoom account**, enter the bot account’s email and password, and click
 **Connect**. The application attempts sign-in and confirms access to the account
 profile before showing **Connected**. Connecting does not join or record a meeting.
-The password is used only for that attempt and is not saved. Authentication does
-not guarantee meeting admission: Zoom and the meeting host can still refuse entry.
+After a successful sign-in, the server can save the submitted password with the verified session for automatic recovery. If Zoom rejects the password or you edit the credentials in the interactive browser, the app discards the original password. Zoom and the host still control admission.
 
 If Zoom requests a verification code, CAPTCHA, SSO, or another manual step, choose
 **Continue in browser**. The interactive view shows the browser running on your
@@ -162,19 +161,19 @@ The **z.ai model** dropdown always shows the full suggested list, including GLM-
 
 AI keys and preferences use the same encrypted `data/settings/api-keys.json` storage and `data/secrets/master.key` as Deepgram. Existing Deepgram credentials remain compatible. Keys are never returned to the browser; back up both files together as described above.
 
-Saving a provider or opening a meeting does not invoke a model. Start paid generation explicitly from the meeting’s **Summary** tab.
+Saving a provider or opening a meeting does not invoke a model. Use the **Summary** tab for manual generation or enable the **Generate summary** step in a schedule.
 
 ## Meeting transcripts
 
 Click a meeting title or the free area of its card to open **Recording / Transcription / Summary**. The card's transcript status opens Transcription directly. Existing download and delete buttons keep their own actions; browser Back and meeting links work.
 
-After recording completes, open **Transcription**, select a finalized audio file, language (Russian by default), and optionally **Identify speakers** (off by default). **Get transcription** explicitly uploads the selected audio to [Deepgram's pre-recorded API](https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded), using Nova-3, smart formatting and utterances. Provider charges may apply. Viewing a meeting never uploads audio. One transcription can run at a time across the application; processing continues if the page is closed. A saved API key is required.
+After recording completes, open **Transcription**, select a finalized audio file, language (Russian by default), and optionally **Identify speakers** (off by default). With Deepgram selected, **Get transcription** uploads the selected audio to [Deepgram's pre-recorded API](https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded), using Nova-3, smart formatting and utterances. Provider charges may apply. Viewing a meeting never uploads audio. One transcription can run at a time across the application; processing continues if the page is closed. Deepgram requires a saved API key.
 
 The transcript contains timestamps and, when enabled, speaker numbers rather than participant identities. Click a timestamp to seek and play the meeting audio. Results and job status persist in `transcription.json` alongside recording files. Failed retries keep the previous successful result. After a server restart an unfinished job is marked interrupted and is never automatically resubmitted: Deepgram may already have processed and charged for the first request. Review that state before manually retrying. Meetings cannot be deleted while their transcription is processing. Inputs are limited to finalized nonempty audio files up to 2 GB, with a request timeout of 11 minutes.
 
 ## Meeting summaries
 
-After transcription completes, open the meeting’s **Summary** tab and click **Generate summary**. The server sends the full saved transcript, anonymous speaker turns when diarization is available, and this recording’s summary instructions to the selected OpenAI or z.ai model using its saved API key. Audio, video, and screenshots are not sent to the summary provider. Generation never starts automatically after recording, transcription, or navigation. A nonempty completed transcript is required.
+A completed, nonempty transcript is required. Click **Generate summary** on the **Summary** tab or include that step in **Schedule → Automation**. The server sends transcript text, available speaker turns, instructions and applicable plugin context to the selected model. A linked schedule can override the default model. Summary requests contain text. AI Screen Analysis sends images separately.
 
 The default instructions request key points, decisions, action items, and open questions in the meeting’s primary language, without inventing owners, deadlines, or facts. Linked recurring meetings use the latest prompt from Schedule each time generation starts. Unlinked recordings use their recording snapshot or the default instructions. The Summary tab shows **Current instructions (prompt)** and **Instructions (prompt) for next generation** before submission; the saved result separately retains **Instructions (prompt) used for this summary**. For a linked recurring meeting, **Edit instructions (prompt)** opens the shared schedule prompt directly from the meeting page. The editor warns that **Save shared prompt** affects future summary generations for all recordings of that meeting type, including existing recordings. Cancel or Escape discards the draft. Empty text selects the default instructions; the limit is 8,000 characters. If someone changes the saved prompt while the editor is open, saving returns a conflict and keeps the draft rather than overwriting the newer prompt. The saved model, reasoning preference, instructions, and transcript fingerprint identify the input used for each result. Editing provider settings or schedules does not modify a running job or a saved result.
 
@@ -190,9 +189,29 @@ Open **Settings → Plugins** and enable **Transcript Statistics**. A **Statisti
 
 Enable/disable changes take effect without restarting the container. State survives restarts in `data/settings/plugins.json`; a missing file means plugins are disabled. Disabling hides its UI and blocks functional endpoints, while preserving settings and data. Plugin browser code loads only when an active plugin tab opens. All plugin code ships in this repository; enabling never downloads code. Providers and model settings remain available regardless of plugin state.
 
-The SDK supports safe snapshots, scoped storage, best-effort completion events, bounded supplementary summary context and read-only meeting routes. Only the meeting-tab UI extension point is implemented. The reference plugin sends no data to models and adds no summary context. See [Plugin development](docs/plugin-development.md) for limits and examples.
+Built-in plugins also provide Screen OCR, AI Screen Analysis, Jira Cloud and Outgoing Webhooks. See [Plugin development](docs/plugin-development.md) for configuration, permissions and examples.
 
-## How it works
+## Data transfers and retention
+
+**Schedule → Automation** and **Settings → Storage** automatic cleanup are both off by default. When a linked recording completes, an enabled workflow runs its selected steps in order, even with the browser closed. It stops on the first failure and records progress in `automation.json`. Interrupted paid jobs require a manual retry. Check provider charges before retrying.
+
+| Action | Data sent | Recipient | Trigger | Stored locally |
+| --- | --- | --- | --- | --- |
+| Zoom sign-in and recording | Account credentials or session, join details and display name as applicable | Zoom | Connect, session check or recovery, manual or scheduled join | Encrypted account, session metadata and recording files |
+| Transcription | Finalized audio and options | Deepgram or configured Whisper / GigaAM-v3 server | Manual, also scheduled for Deepgram | `transcription.json` |
+| Screen OCR | Screenshots processed on host | Local OCR engine | Manual or workflow | OCR report and timeline |
+| AI Screen Analysis | Top 30% of screenshots, including visible text | Selected image model endpoint | Manual or workflow | Frame checkpoints and issue detections |
+| Jira reads | Issue or project keys, account email and token | Configured Jira Cloud site | Fetch issues, project actions, scheduled OCR lookup or legacy list recovery | Issue snapshots and project links |
+| Summary | Transcript, prompt, optional screen timelines and Jira details | OpenAI, z.ai or compatible endpoint | Manual or workflow | `summary.json` with provenance |
+| Project Overview | Question, meeting IDs and saved summaries | Selected text model | Submit question | Project answer history |
+| Jira Issue Updates | Saved summary and cached issue keys, titles, statuses and descriptions | Model endpoint displayed before generation | Manual **Prepare updates** | Drafts with supporting quotes |
+| Webhook | Mapped fields and API token. Defaults include meeting key, summary and model | Configured n8n URL | **Send to n8n** or workflow | Saved summary and delivery tracking |
+
+Opening **Jira** can refetch a missing issue list for an older workflow that completed the Jira step. **Prepare Jira updates** creates local drafts for review. Scheduled draft generation and posting comments or field changes to Jira are planned. An unconfirmed webhook may already have run. Check the recipient before confirming **Send again**.
+
+In **Settings → Storage**, preview and confirm manual cleanup or enable daily deletion by age and media type. Audio protection skips audio without a matching usable transcript when enabled. Cleanup retains meeting metadata, transcripts, summaries and plugin reports. Local deletion cannot remove copies held by recipients or backups. Recordings, transcripts and reports are stored as ordinary files. Restrict access to their directories and backups.
+
+## How it works## How it works
 
 ```mermaid
 flowchart LR
@@ -204,33 +223,42 @@ flowchart LR
     Zoom --> Visuals[Video or screenshots]
     Audio --> Disk[Host recording directory]
     Visuals --> Disk
+    Worker -->|Linked recording completed| Automation[Enabled schedule steps]
+    Automation --> Transcription
+    Automation --> Summary
     UI -->|Start transcription| Transcription[Transcription service]
     Disk -->|Selected finalized audio| Transcription
     Transcription -->|HTTPS audio upload| Deepgram[Deepgram Nova-3 API]
+    Transcription --> Local[Whisper or GigaAM-v3]
+    Local -->|Text and timed segments| Transcription
     Deepgram -->|Text and timed segments| Transcription
     Transcription -->|transcription.json| Disk
     UI -->|Generate summary| Summary[Summary service]
     Disk -->|Saved transcript and instructions| Summary
-    Summary -->|HTTPS text requests| LLM[OpenAI or z.ai]
+    Summary -->|Text requests| LLM[OpenAI, z.ai or compatible endpoint]
     LLM -->|Summary text| Summary
     Summary -->|summary.json| Disk
 ```
 
 Core uses injected STT/LLM contracts; providers handle wire protocols while Core owns jobs, grounding, chunking and saved results. The plugin manager uses typed SDK boundaries with explicit repository registration. See [Architecture](docs/architecture.md) for the component diagram, dependency rules, file formats and security considerations.
 
-The capture pipeline runs on your infrastructure. Speech recognition runs in Deepgram; the application saves the returned transcript locally and exposes it through the meeting page. Diarization distinguishes speakers by number; it does not identify Zoom participants. Summary generation runs through the selected OpenAI or z.ai API, with the returned text and provenance saved locally.
+The capture pipeline runs on your infrastructure. Speech recognition runs on the selected server and the application saves the returned transcript locally and exposes it through the meeting page. Diarization distinguishes speakers by number; it does not identify Zoom participants. Summary generation runs through the selected model endpoint, with the returned text and provenance saved locally.
 
 Built with **TypeScript**, **Playwright / Chromium**, **FFmpeg**, and **Docker Compose**. Browser joining and audio chunking reuse code from [Vexa](https://github.com/Vexa-ai/vexa); this project supplies its own session management, local storage, capture pipeline, and web interface. See [third-party notices](THIRD_PARTY_NOTICES.md) for provenance and modifications.
 
 ## Run on a server
 
-Copy the example configuration and edit it:
+For a new installation, copy `.env.example` to `.env` and edit it before starting Compose. Keep an existing configuration when upgrading.
 
-```sh
-cp .env.example .env
-```
+- **Local** — Compose publishes `127.0.0.1:8088` by default. `ACCESS_MODE=local` allows loopback only. An empty `APP_PASSWORD` leaves local access open.
+- **Private network** — set `BIND_ADDRESS` to the host IP (for example `192.168.1.20`), `ACCESS_MODE=server` and a strong, non-blank `APP_PASSWORD`. Restrict access to trusted upstreams and protect traffic with HTTPS or a tunnel.
+- **HTTPS reverse proxy** — use server mode and a password, keep loopback for a same-host proxy and set `PUBLIC_ORIGIN=https://meet.example.org` to the exact browser origin, including any nonstandard port. The proxy terminates TLS and forwards to `http://127.0.0.1:8088`. The origin controls write checks and cannot enable TLS.
 
-Set `ACCESS_MODE=server` and a strong `APP_PASSWORD`, then start with Docker Compose. Basic Auth uses the username `assistant`. The default bind address is `127.0.0.1`; use an SSH tunnel or an HTTPS reverse proxy for remote access. Basic Auth requires HTTPS when sent across a network.
+Only `local` and `server` are valid. A remote origin also requires server mode. Basic Auth uses `assistant`. Protect `.env` and the container environment where `APP_PASSWORD` is supplied. All clients with access share full control over recordings, settings and paid operations. The health endpoint is public.
+
+Compose passes the host publication IP separately from the container listener `HOST=0.0.0.0`. Outside Compose, leave `BIND_ADDRESS` unset so the app checks `HOST` (default `127.0.0.1` for direct Node). The process cannot inspect custom Docker mappings, network peers or forwarding rules. Keep the container network private and verify any overrides.
+
+For an SSH tunnel, keep loopback on the server and use server mode with a password.
 
 ```sh
 ssh -L 8088:127.0.0.1:8088 your-server
@@ -243,9 +271,8 @@ Open http://localhost:8088 on your computer. Recordings reside on the server; do
 - One meeting at a time; standard Zoom `/j/<id>` and `/wc/...` links.
 - The bot joins with its camera and microphone disabled. Guest-access restrictions, SSO, and CAPTCHA may prevent joining.
 - The bot leaves automatically after two uninterrupted minutes alone in a meeting when the participant count is available.
-- Transcription and summary generation are manual; external calendar integration is not available.
-- Jira, Confluence, GitLab, Knowledge Base/RAG, OCR, Meeting Memory, Slack/Mattermost, Ollama and live transcription are future extension ideas, not implemented features. There is no plugin marketplace or runtime code download.
-- No storage quota or automatic retention policy. Recovery chunks consume extra disk space.
+- Scheduled processing is optional. External calendar integration and live transcription are unavailable.
+- Media cleanup uses age and file type. There is no disk quota. Recovery chunks consume extra space.
 - Interrupted sessions are marked as interrupted after restart; existing files remain available on disk.
 - A real Zoom recording was validated on Apple Silicon on 2026-10-26. Linux VPS / amd64 validation remains pending. See [validation notes](docs/validation.md) for evidence and limitations.
 
