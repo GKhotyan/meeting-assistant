@@ -16,7 +16,7 @@ interface Snapshot {
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ocrSourceId = 'screen-ocr';
-const storageKey = (meetingId: string, source: string) => 'meeting-issues-' +
+export const issuesKey = (meetingId: string, source: string) => 'meeting-issues-' +
     digest(source === ocrSourceId ? meetingId : JSON.stringify([meetingId, source]));
 export function issueSources(context: PluginContext, meetingId: string) {
     if (context.jira?.issueSources) return context.jira.issueSources(meetingId);
@@ -64,7 +64,7 @@ function readSources(context: PluginContext, meetingId: string) {
     const connection = savedConnection(context);
     const sources = issueSources(context, meetingId).map(({ id, title, keys }) => {
         try {
-            const snapshot = connection && readSnapshot(context, storageKey(meetingId, id), connection, keys);
+            const snapshot = connection && readSnapshot(context, issuesKey(meetingId, id), connection, keys);
             return { id, title, result: snapshot && { issues: snapshot.issues, unavailable: snapshot.unavailable } };
         } catch {
             return { id, title, error: 'Could not read the saved Jira issues for this source.' };
@@ -73,7 +73,7 @@ function readSources(context: PluginContext, meetingId: string) {
     return { configured: Boolean(connection), sources };
 }
 
-export function createMeetingIssues(transport: typeof fetch) {
+export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: string, busy: boolean) => void) {
     const running = new Set<string>();
 
     return {
@@ -93,7 +93,7 @@ export function createMeetingIssues(transport: typeof fetch) {
         status(context: PluginContext, meetingId: string) {
             const connection = savedConnection(context);
             const keys = context.jira?.issueKeys(meetingId) ?? [];
-            const snapshot = connection && readSnapshot(context, storageKey(meetingId, ocrSourceId), connection, keys);
+            const snapshot = connection && readSnapshot(context, issuesKey(meetingId, ocrSourceId), connection, keys);
             return {
                 configured: Boolean(connection),
                 running: running.has(meetingId),
@@ -112,9 +112,10 @@ export function createMeetingIssues(transport: typeof fetch) {
             if (!connection || !keys.length)
                 return { configured: Boolean(connection), issues: [], unavailable: [] };
 
-            const key = storageKey(meetingId, source ?? ocrSourceId);
+            const key = issuesKey(meetingId, source ?? ocrSourceId);
             const previous = readSnapshot(context, key, connection, keys);
             running.add(meetingId);
+            onActivity?.(meetingId, true);
             try {
                 const client = jiraClient(transport, connection, signal);
                 const results: (Issue | undefined)[] = [];
@@ -143,7 +144,10 @@ export function createMeetingIssues(transport: typeof fetch) {
                     }
                 }
                 return { configured: true, issues, unavailable };
-            } finally { running.delete(meetingId); }
+            } finally {
+                running.delete(meetingId);
+                onActivity?.(meetingId, false);
+            }
         },
     };
 }

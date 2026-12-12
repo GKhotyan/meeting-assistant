@@ -1,11 +1,23 @@
 import { transcriptStatistics } from './transcript-statistics/backend';
+import { jiraTimelineReportKey } from './screen-ocr/scenarios/jira-issue-timeline/report';
+import { analysisKeys } from './ai-screen-analysis/scenarios/jira-issue-keys';
+import { issuesKey } from './jira/meeting-issues';
+import { draftKey } from './jira/issue-updates';
 import { createScreenOcr } from './screen-ocr/backend';
 import { createAiScreenAnalysis } from './ai-screen-analysis/backend';
-
 import { createJira } from './jira/backend';
-
 import { createOutgoingWebhooks } from './outgoing-webhooks/backend';
 
-export const createBuiltInPlugins = (jiraFetch?: typeof fetch, onScreenshotActivity?: (id: string, busy: boolean) => void) => [
-    transcriptStatistics, createScreenOcr(onScreenshotActivity), createAiScreenAnalysis(onScreenshotActivity), createJira(jiraFetch), createOutgoingWebhooks(),
+export const createBuiltInPlugins = (jiraFetch?: typeof fetch, onActivity?: (id: string, busy: boolean) => void) => [
+    transcriptStatistics, createScreenOcr(onActivity), createAiScreenAnalysis(onActivity), createJira(jiraFetch, onActivity), createOutgoingWebhooks(onActivity),
 ];
+
+// Static ownership index, independent of activation, credentials and readable source reports.
+// Webhook delivery records have a separate lifetime and must survive meeting deletion.
+export function meetingDataKeys(meetingId: string, jiraSources: readonly string[]) {
+    return [
+        { plugin: 'screen-ocr', keys: [jiraTimelineReportKey(meetingId)] },
+        { plugin: 'ai-screen-analysis', keys: analysisKeys(meetingId) },
+        { plugin: 'jira', keys: jiraSources.flatMap(source => [issuesKey(meetingId, source), draftKey(meetingId, source)]) },
+    ];
+}

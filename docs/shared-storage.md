@@ -37,6 +37,14 @@ The current assistant image runs as UID/GID `0:0` and writes private JSON files 
 
 Only one assistant instance should write to this state directory and execute its schedules. Analyzer processes completed recordings from the shared directory.
 
+## Deleting shared recordings
+
+Set `STORAGE_ANALYZER_ORIGIN` in Meeting Assistant to the HTTP or HTTPS origin of Meeting Analyzer as reached from the Assistant container. Leave it empty only when external activity checks are unnecessary. Assistant checks Analyzer automation, OCR and audio jobs by meeting ID and recording folder name. If any endpoint is unavailable, the HTTP operation returns 503 and automatic cleanup records an error.
+
+A busy meeting is excluded from storage previews and daily cleanup. **Delete recording** returns 409 for a busy meeting. If Analyzer starts processing a selected meeting between preview and confirmation, manual cleanup returns 409 before deleting any file in the batch. Create a fresh preview. Assistant checks local activity and the indexed folder identity again after querying Analyzer.
+
+Use an idle maintenance window and prevent new Analyzer jobs during deletion. These checks are a snapshot. Analyzer can start after it responds, and the two applications have no shared lock. **Delete recording** removes everything inside the meeting folder, including Analyzer files. Separate Analyzer storage and [independently retained records](architecture.md#data-and-security) remain.
+
 ## Without Compose
 
 Pass the two host paths as bind mounts when starting the assistant image:

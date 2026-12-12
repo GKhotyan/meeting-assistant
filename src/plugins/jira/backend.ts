@@ -10,9 +10,9 @@ const metadata = (config?: JiraCloudConnection) => ({
     configured: Boolean(config), baseUrl: config?.baseUrl ?? '', email: config?.email ?? '',
 });
 
-export function createJira(transport: typeof fetch = fetch): Plugin {
-    const issues = createMeetingIssues(transport);
-    const updates = createIssueUpdates(issues);
+export function createJira(transport: typeof fetch = fetch, onActivity?: (id: string, busy: boolean) => void): Plugin {
+    const issues = createMeetingIssues(transport, onActivity);
+    const updates = createIssueUpdates(issues, onActivity);
     return {
         manifest,
         beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),

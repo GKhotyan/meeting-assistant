@@ -228,6 +228,7 @@ async function run() {
     await fetchButton.click();
     try {
       await firstFetchStarted;
+      assert.equal((await page.request.delete(url + '/api/sessions/with-frames', { data: {} })).status(), 409);
       assert.equal(await fetchButton.isDisabled(), true);
       await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
       assert.equal((await request('POST', issues('with-frames'), {})).status(), 409);

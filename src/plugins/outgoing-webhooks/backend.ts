@@ -74,7 +74,7 @@ function retryConfirmation(input: unknown): string {
     throw new PluginRouteConflict(retryMessage);
 }
 
-function createDelivery() {
+function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
     const inFlight = new Set<string>();
     const unconfirmed = () => ({ sent: false, status: 'unconfirmed', message: unconfirmedMessage });
 
@@ -107,6 +107,7 @@ function createDelivery() {
 
         signal.throwIfAborted();
         inFlight.add(lock);
+        onActivity?.(meetingId, true);
         try {
             // Persist before the POST. A stopped process cannot determine whether n8n received it.
             recordDelivery(context.storage, storageKey, randomUUID());
@@ -132,6 +133,7 @@ function createDelivery() {
                 { sent: false, message: 'Webhook returned HTTP ' + response.status + '.' };
         } finally {
             inFlight.delete(lock);
+            onActivity?.(meetingId, false);
         }
     }
 
@@ -156,8 +158,8 @@ function createDelivery() {
     return { send, routes };
 }
 
-export function createOutgoingWebhooks(): Plugin {
-    const delivery = createDelivery();
+export function createOutgoingWebhooks(onActivity?: (id: string, busy: boolean) => void): Plugin {
+    const delivery = createDelivery(onActivity);
     return {
         manifest,
         automationSteps: [{

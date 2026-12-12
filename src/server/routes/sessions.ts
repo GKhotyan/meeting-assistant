@@ -41,15 +41,7 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     }
     const detail = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)$/);
     if (detail && req.method === "DELETE") {
-        if (automation.isRunning(detail[1]))
-            throw new AppError(409, "Wait for automation to finish before deleting this meeting.");
-        if (transcriptions.isRunning(detail[1]))
-            throw new AppError(409, "Wait for transcription to finish before deleting this meeting.");
-        if (summaries.isRunning(detail[1]))
-            throw new AppError(409, "Wait for summary generation to finish before deleting this meeting.");
-        if (context.isAnalyzingScreenshots(detail[1]))
-            throw new AppError(409, "Wait for screenshot analysis to finish before deleting this meeting.");
-        controller.deleteSession(detail[1]);
+        await context.deleteMeeting(detail[1]);
         json(200, { status: "deleted" });
         return true;
     }
