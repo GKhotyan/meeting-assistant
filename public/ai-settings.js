@@ -41,12 +41,43 @@
   function mask(provider) {
     field(provider,'key').type = 'password'; field(provider,'toggle').textContent = 'Show key'; field(provider,'toggle').setAttribute('aria-pressed','false');
   }
+  const requests = new Map();
+  async function updateEfforts(provider, selected = field(provider,'effort').value) {
+    const model = field(provider,'model').value.trim(), select = field(provider,'effort');
+    requests.get(provider)?.abort();
+    const request = new AbortController();
+    requests.set(provider, request);
+    select.replaceChildren();
+    controls();
+    if (!model) return;
+    try {
+      const query = new URLSearchParams({provider, model});
+      const response = await fetch('/api/schedules/summary-model-efforts?' + query, {signal:request.signal});
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      if (!response.ok) throw new Error(data.error);
+      select.replaceChildren(...data.efforts.map(value => new Option(
+        value === 'default' ? 'Model default' : value[0].toUpperCase() + value.slice(1), value)));
+      if (data.efforts.includes(selected)) select.value = selected;
+      else if (selected) feedback(provider,'The previous effort is unavailable for this model. Review the selection before saving.',true);
+    } catch (error) {
+      if (!request.signal.aborted) feedback(provider,error.message || 'Could not load reasoning options. Check the model ID.',true);
+    } finally { controls(); }
+  }
+  function loadEfforts() {
+    if (!loaded || location.hash !== '#settings/ai') return;
+    for (const provider of Object.keys(names)) {
+      if (!requests.has(provider)) void updateEfforts(provider, saved.providers[provider].effort);
+    }
+  }
+  window.addEventListener('hashchange',loadEfforts);
   function controls() {
     el('provider').disabled = busy || !loaded; el('apply-provider').disabled = busy || !loaded || !el('provider').value;
     el('reload').disabled = busy;
     field('zai','preset').disabled = busy || !loaded;
     for (const provider of Object.keys(names)) {
-      for (const name of ['key','toggle','model','effort','save']) field(provider,name).disabled = busy || !loaded;
+      for (const name of ['key','toggle','model']) field(provider,name).disabled = busy || !loaded;
+      field(provider,'effort').disabled = field(provider,'save').disabled = busy || !loaded || !field(provider,'effort').value;
       field(provider,'check').disabled = busy || !loaded || (!field(provider,'key').value.trim() && !saved?.providers[provider].configured);
       field(provider,'remove').disabled = busy || !loaded || !saved?.providers[provider].configured;
     }
@@ -63,16 +94,17 @@
       providerOptions(savedModels(saved), saved.provider);
       for (const provider of Object.keys(names)) {
         field(provider,'model').value = saved.providers[provider].model;
-        field(provider,'effort').value = saved.providers[provider].effort;
+        requests.get(provider)?.abort();
+        requests.delete(provider);
         field(provider,'key').value = ''; mask(provider); feedback(provider);
       }
-      syncPreset(); status(); el('reload').hidden = true;
+      loadEfforts(); syncPreset(); status(); el('reload').hidden = true;
     } catch(error) {
       loaded = false; el('active').textContent = 'AI settings unavailable.'; feedback(null,error.message,true); el('reload').hidden = false;
     } finally { busy = false; controls(); }
   }
   async function act(provider, action) {
-    if (busy || !loaded) return;
+    if (busy || !loaded || (action === 'save' && !field(provider,'effort').value)) return;
     const apiKey = field(provider,'key').value;
     busy = true; controls(); feedback(provider,action === 'check' ? 'Checking connection…' : 'Saving…');
     try {
@@ -92,9 +124,7 @@
   }
   for (const provider of Object.keys(names)) {
     field(provider,'models').replaceChildren(...suggestions[provider].map(value => { const option = document.createElement('option'); option.value = value; return option; }));
-    field(provider,'effort').replaceChildren(...(provider === 'zai' ? ['default','low','high','max'] : ['default','low','medium','high']).map(value => {
-      const option = document.createElement('option'); option.value = value; option.textContent = value === 'default' ? 'Model default' : value[0].toUpperCase() + value.slice(1); return option;
-    }));
+    field(provider,'model').addEventListener('input',() => void updateEfforts(provider));
     field(provider,'form').addEventListener('submit',event => { event.preventDefault(); void act(provider,'save'); });
     field(provider,'check').addEventListener('click',() => { void act(provider,'check'); });
     field(provider,'remove').addEventListener('click',() => { void act(provider,'remove'); });

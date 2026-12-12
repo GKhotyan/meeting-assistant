@@ -81,19 +81,25 @@
     get("storage-preview-title").textContent = scheduled ? "Review automatic cleanup" : "Review files to delete";
     get("storage-preview-total").textContent = preview.files
       ? count(preview.files, "file") + " in " + count(preview.meetings.length, "meeting") + " · " +
-        space(preview.bytes) + " · recordings ended before " + formatDate(preview.cutoff)
+        space(preview.bytes) + " · retention started before " + formatDate(preview.cutoff)
       : "No files match this rule today.";
     const skipped = [];
     if (preview.protectedAudio) skipped.push(count(preview.protectedAudio, "audio file") + " kept because no usable transcript is available");
     if (preview.busyMeetings) skipped.push(count(preview.busyMeetings, "meeting") + " in use");
     get("storage-preview-skips").textContent = skipped.join(" · ");
+    const review = get("storage-review");
+    review.hidden = !preview.manualReview?.length;
+    review.textContent = review.hidden ? "" : "Kept for manual review because the interruption time is unknown — " +
+      preview.manualReview.map(meeting => meeting.name + " (" + meeting.id + ")").join(", ");
     const list = get("storage-preview-list");
     list.replaceChildren(...preview.meetings.map(meeting => {
       const item = document.createElement("li");
       const types = Object.entries({ audio: "audio file", screen: "video", screenshot: "screenshot" })
         .filter(([type]) => meeting.counts[type])
         .map(([type, label]) => count(meeting.counts[type], label));
-      item.textContent = meeting.name + " · " + formatDate(meeting.endedAt) + " · " + types.join(", ") + " · " + space(meeting.bytes);
+      const date = meeting.interruptionDetectedAt
+        ? "Interruption detected " + formatDate(meeting.interruptionDetectedAt) : formatDate(meeting.endedAt);
+      item.textContent = meeting.name + " · " + date + " · " + types.join(", ") + " · " + space(meeting.bytes);
       return item;
     }));
     list.hidden = !preview.files;
@@ -115,6 +121,7 @@
     if (result.skippedFiles) parts.push(count(result.skippedFiles, "file") + " skipped");
     if (result.protectedAudio) parts.push(count(result.protectedAudio, "audio file") + " protected");
     if (result.busyMeetings) parts.push(count(result.busyMeetings, "meeting") + " in use");
+    if (result.manualReviewCount) parts.push(count(result.manualReviewCount, "meeting") + " kept for manual review. Open Preview cleanup for details");
     if (result.errors) parts.push(count(result.errors, "error"));
     return parts.join(" · ") + ".";
   }

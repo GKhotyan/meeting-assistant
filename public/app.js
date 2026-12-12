@@ -324,6 +324,11 @@ function render(sessions) {
 async function refresh() {
   try {
     const [data, rules] = await Promise.all([api("/api/sessions"), api("/api/schedules")]);
+    const warning = $("recording-conflicts");
+    warning.hidden = !data.conflicts?.length;
+    warning.textContent = warning.hidden ? "" : "Duplicate meeting IDs. Access and deletion are blocked for " +
+      data.conflicts.map(({id, folders}) => id + " (" + folders + " folders)").join(", ") +
+      ". Review the recording folders manually and restart the server after resolving the conflicts.";
     render(data.sessions);
     schedules = rules.schedules;
     renderSchedules();

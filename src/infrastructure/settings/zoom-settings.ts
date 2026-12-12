@@ -63,7 +63,11 @@ export class ZoomSettings {
         const a = this.account();
         return a && typeof a.password === 'string' && a.password ? a as RecoveryAccount : undefined;
     }
-    isCurrent(account: RecoveryAccount) { return JSON.stringify(this.account()) === JSON.stringify(account); }
+    accountGuard() {
+        const snapshot = this.account();
+        return () => !!snapshot && this.isCurrent(snapshot);
+    }
+    isCurrent(account: SavedAccount) { return JSON.stringify(this.account()) === JSON.stringify(account); }
     saveRecovered(account: RecoveryAccount, state: ZoomState) {
         if (!this.isCurrent(account))
             return false;

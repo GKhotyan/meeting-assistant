@@ -32,6 +32,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
       recordingSettingsRequests.push(request.method());
       return route.fulfill({json:legacySettings});
     }
+    if (path === '/api/schedules/summary-model-efforts') {
+      const model = new URL(request.url()).searchParams.get('model');
+      return route.fulfill({ json: { efforts: model === 'glm-4.7' ? ['default', 'high'] : ['default'] } });
+    }
     if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[]}});
     if (path === '/api/projects') return route.fulfill({json:{projects:[{id:'product',name:'Product'}]}});
     if (path === '/api/schedules') return route.fulfill({json:{schedules:savedSchedules}});

@@ -9,8 +9,12 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
         return { ...recorded, scheduleId: recorded.scheduleId ?? summaryScheduleId, ...assignment(session) };
     }
     if (path === "/api/sessions") {
-        if (req.method === "GET")
-            json(200, { sessions: controller.list().map(session => ({ ...present(session), transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) })) });
+        if (req.method === "GET") {
+            const conflicts = controller.recordingConflicts();
+            const sessions = controller.list().map(session => ({ ...present(session),
+                transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) }));
+            json(200, { sessions, ...(conflicts.length ? { conflicts } : {}) });
+        }
         else if (req.method === "POST") {
             const session = await controller.startSession(await body());
             json(201, present(session));

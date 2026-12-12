@@ -49,7 +49,8 @@ interface Group {
     directory: string;
     id: string;
     name: string;
-    endedAt: string;
+    endedAt?: string;
+    interruptionDetectedAt?: string;
     candidates: Candidate[];
 }
 export interface CleanupResult {
@@ -59,6 +60,7 @@ export interface CleanupResult {
     errors: number;
     protectedAudio?: number;
     busyMeetings?: number;
+    manualReviewCount?: number;
 }
 
 export type ExternalActivity = () => Promise<ReadonlySet<string>>;
@@ -103,13 +105,13 @@ export class MediaCleanup {
         if (this.previews.size >= 8) this.previews.delete(this.previews.keys().next().value!);
         const token = randomUUID();
         this.previews.set(token, { ...plan, expiresAt: now + previewLifetime, rule });
-        const meetings = plan.groups.map(({ id, name, endedAt, candidates }) => {
+        const meetings = plan.groups.map(({ id, name, endedAt, interruptionDetectedAt, candidates }) => {
             const counts = { audio: 0, screen: 0, screenshot: 0 };
             for (const candidate of candidates) counts[candidate.type]++;
-            return { id, name, endedAt, counts, files: candidates.length, bytes: candidates.reduce((sum, file) => sum + file.bytes, 0) };
+            return { id, name, endedAt, interruptionDetectedAt, counts, files: candidates.length, bytes: candidates.reduce((sum, file) => sum + file.bytes, 0) };
         });
         return {
-            token, cutoff: new Date(plan.cutoff).toISOString(), meetings,
+            token, cutoff: new Date(plan.cutoff).toISOString(), meetings, manualReview: plan.manualReview,
             files: meetings.reduce((sum, meeting) => sum + meeting.files, 0),
             bytes: meetings.reduce((sum, meeting) => sum + meeting.bytes, 0),
             protectedAudio: plan.protectedAudio, busyMeetings: plan.busyMeetings,
@@ -134,20 +136,28 @@ export class MediaCleanup {
         if (!current()) return;
         const plan = this.scan(rule, now, external);
         return { ...this.remove(rule, plan.cutoff, plan.groups, external),
+            manualReviewCount: plan.manualReview.length,
             protectedAudio: plan.protectedAudio, busyMeetings: plan.busyMeetings };
     }
 
     private scan(rule: CleanupRule, now: number, external: ReadonlySet<string>) {
         const cutoff = now - rule.days * cleanupDay;
         const groups: Group[] = [];
+        const manualReview: { id: string; name: string }[] = [];
         let busyMeetings = 0, protectedAudio = 0;
         for (const session of this.meetings.list()) {
-            if (!oldEnough(session, cutoff)) continue;
+            const since = retentionStart(session);
+            const unknown = session.status === 'interrupted' && !Number.isFinite(since);
+            if (!unknown && !(since < cutoff)) continue;
             const directory = this.directory(session.id);
             if (!directory) continue;
             const selected = session.files.filter(file => file.status === 'ready' && rule.types.includes(file.kind));
             const unlisted = rule.types.includes('screenshot') ? unlistedScreenshots(directory, session.files) : [];
             if (!selected.length && !unlisted.length) continue;
+            if (unknown) {
+                manualReview.push({ id: session.id, name: session.meetingName });
+                continue;
+            }
             if (this.locallyBusy(session.id) || this.externallyBusy(session.id, directory, external)) {
                 busyMeetings++;
                 continue;
@@ -160,9 +170,10 @@ export class MediaCleanup {
                 else candidates.push(candidate);
             }
             candidates.push(...unlisted);
-            if (candidates.length) groups.push({ directory, id: session.id, name: session.meetingName, endedAt: session.endedAt!, candidates });
+            if (candidates.length) groups.push({ directory, id: session.id, name: session.meetingName, endedAt: session.endedAt,
+                interruptionDetectedAt: session.interruptionDetectedAt, candidates });
         }
-        return { cutoff, groups, busyMeetings, protectedAudio };
+        return { cutoff, groups, busyMeetings, protectedAudio, manualReview };
     }
 
     private directory(id: string) {
@@ -175,7 +186,7 @@ export class MediaCleanup {
         for (const { id, candidates } of groups) {
             const session = this.meetings.getSession(id);
             const directory = session && this.directory(id);
-            if (!session || !directory || !oldEnough(session, cutoff) || this.locallyBusy(id) || this.externallyBusy(id, directory, external)) {
+            if (!session || !directory || !(retentionStart(session) < cutoff) || this.locallyBusy(id) || this.externallyBusy(id, directory, external)) {
                 result.skippedFiles += candidates.length;
                 continue;
             }
@@ -218,8 +229,20 @@ export class MediaCleanup {
     }
 }
 
-function oldEnough(session: Session, cutoff: number) {
-    return terminal(session.status) && !!session.endedAt && Date.parse(session.endedAt) < cutoff;
+// Unknown times fail closed both at preview and immediately before deletion.
+function retentionStart(session: Session): number {
+    if (!terminal(session.status)) return NaN;
+    const end = typeof session.endedAt === 'string' ? Date.parse(session.endedAt) : NaN;
+    if (session.status !== 'interrupted') return end;
+    // Date.parse also accepts ambiguous values such as "0" as dates in the past.
+    if (session.endedAt !== undefined && (!Number.isFinite(end) ||
+        ![new Date(end).toISOString(), new Date(end).toISOString().replace('.000Z', 'Z')].includes(session.endedAt)))
+        return NaN;
+    const detected = session.interruptionDetectedAt;
+    if (detected === undefined) return end;
+    const time = typeof detected === 'string' ? Date.parse(detected) : NaN;
+    if (!Number.isFinite(time) || new Date(time).toISOString() !== detected) return NaN;
+    return session.endedAt === undefined ? time : Math.max(time, end);
 }
 
 function inspect(directory: string, file: Omit<FileEntry, 'id'> & { id?: string }): Candidate | undefined {

@@ -12,6 +12,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const summarySettings=()=>({...state,providers:{...state.providers,...Object.fromEntries(compatible.map(({id,name,model})=>[id,{name,model,effort:'default',configured:true}]))}});
  await page.route('http://workspace.test/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
+  if(path==='/api/schedules/summary-model-efforts'){
+   const model=new URL(req.url()).searchParams.get('model');
+   return route.fulfill({json:{efforts:model==='gpt-5'?['default','low','medium','high']:model==='glm-4.7'?['default','high']:['default']}});
+  }
   if(path==='/api/plugins')return route.fulfill({json:{plugins:[]}});
   if(path==='/api/settings/llm-statistic')return route.fulfill({json:{models:usageModels,trackingInterrupted:false}});
   if(path.startsWith('/api/settings/ai/compatible-models')){
@@ -59,10 +63,16 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.waitForFunction(()=>!document.querySelector('#ai-zai-preset').disabled);
   assert.deepEqual(await presets.locator('option').evaluateAll(options=>options.map(option=>option.value)),['','glm-5.4','glm-5.3','glm-5.3-flash','glm-5.3-flashx','glm-5.2','glm-5.1','glm-5','glm-4.7','glm-4.7-flash','glm-4.7-flashx','glm-4.6v-flash','glm-4.6v-flashx']);
   assert.equal(await presets.inputValue(),'glm-4.7');
+  const efforts = id => page.locator('#ai-'+id+'-effort option').evaluateAll(options=>options.map(o=>o.value));
+  await page.waitForFunction(()=>!document.querySelector('#ai-openai-effort').disabled && !document.querySelector('#ai-zai-effort').disabled);
+  assert.deepEqual(await efforts('openai'), ['default']);
+  assert.deepEqual(await efforts('zai'), ['default','high']);
   await presets.selectOption('glm-5.2');assert.equal(await page.getByLabel('z.ai model ID',{exact:true}).inputValue(),'glm-5.2');
   await page.getByLabel('z.ai model ID',{exact:true}).fill('my-custom-model');assert.equal(await presets.inputValue(),'');
   await presets.selectOption('glm-5.3-flash');
   await key.fill('draft-secret');await model.fill('gpt-5');await zkey.fill('zai-secret');
+  await page.waitForFunction(()=>!document.querySelector('#ai-openai-effort').disabled);
+  assert.deepEqual(await efforts('openai'), ['default','low','medium','high']);
   await openai.getByRole('button',{name:'Show key',exact:true}).click();assert.equal(await key.getAttribute('type'),'text');
   await openai.getByRole('button',{name:'Hide key',exact:true}).click();assert.equal(await key.getAttribute('type'),'password');
   failAction=true;await openai.getByRole('button',{name:'Save OpenAI settings',exact:true}).click();await page.locator('#ai-openai-feedback').filter({hasText:'Could not save settings'}).waitFor();assert.equal(await key.inputValue(),'draft-secret');failAction=false;

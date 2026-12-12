@@ -240,9 +240,9 @@ export class Scheduler {
                 rule.lastRun.sessionId = session.id;
             }
             catch (e) {
-                const busy = e instanceof AppError && e.status === 409;
+                const busy = e instanceof AppError && e.conflictCode === "meeting_active";
                 rule.lastRun.status = busy ? "skipped" : "failed";
-                rule.lastRun.reason = busy ? "Skipped because another meeting is still active." : "Could not start the meeting. Check the recording history.";
+                rule.lastRun.reason = busy ? "Skipped because another meeting is still active." : "Could not start the meeting. Check Zoom sign-in, saved credentials and recording history.";
             }
             if (this.rules.includes(rule))
                 this.save();

@@ -145,7 +145,7 @@ export class Controller {
     private readonly recordingsRoot: string;
     private sessions = new Map<string, Session>();
     private recordingDirectories = new Map<string, ReturnType<typeof directoryIdentity>>();
-    private duplicateIds = new Set<string>();
+    private duplicateIds = new Map<string, number>();
     private unsaved = new Set<string>();
     private active?: { id: string; stop: () => void; exited: Promise<void> };
     private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
@@ -155,6 +155,8 @@ export class Controller {
         if (existsSync(join(root, "settings.json")))
             this.config = JSON.parse(readFileSync(join(root, "settings.json"), "utf8"));
         this.config.recordingMode = recordingMode(this.config.recordingMode);
+        const pending: { directory: string; session: Session }[] = [];
+        const counts = new Map<string, number>();
         for (const entry of readdirSync(this.recordingsRoot, { withFileTypes: true })) {
             if (!entry.isDirectory() && !entry.isSymbolicLink())
                 continue;
@@ -178,18 +180,34 @@ export class Controller {
                     closeSync(fd);
                 }
                 problem = "invalid fields in session.json";
-                if (!s || typeof s.id !== "string" || !/^[a-zA-Z0-9-]+$/.test(s.id) ||
-                    typeof s.createdAt !== "string" || !Array.isArray(s.files) ||
+                if (!s || typeof s.id !== "string" || !/^[a-zA-Z0-9-]+$/.test(s.id))
+                    throw new Error();
+                // Even a damaged manifest can claim an otherwise valid meeting ID.
+                const count = (counts.get(s.id) ?? 0) + 1;
+                counts.set(s.id, count);
+                if (count > 1) this.duplicateIds.set(s.id, count);
+                if (typeof s.createdAt !== "string" || !Array.isArray(s.files) ||
                     !s.files.every(f => f && typeof f.name === "string" && typeof f.id === "string") ||
                     !(terminal(s.status) || ["queued", "joining", "waiting", "retrying", "recording", "stopping"].includes(s.status)))
                     throw new Error();
+                pending.push({ directory, session: s });
+            } catch {
+                const reference = entry.name.match(/(?:^|_)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1]
+                    ?? "folder-sha256=" + createHash("sha256").update(entry.name).digest("hex").slice(0, 16);
+                console.warn(`Skipped recording ${reference}: ${problem}`);
+            }
+        }
+        // Recovery and cleanup can write files. Wait until all IDs are known.
+        for (const { directory, session: s } of pending) {
+            if (this.duplicateIds.has(s.id)) continue;
+            try {
                 s.meetingName ||= "Meeting";
                 if (!terminal(s.status)) {
                     delete s.nextRetryAt;
                     finishConnectingAttempts(s, "cancelled");
                     s.status = "interrupted";
+                    s.interruptionDetectedAt = new Date().toISOString();
                     s.error = "The worker exited before recording finished";
-                    problem = "cannot persist session.json recovery";
                     writeJsonAtomic(join(this.checkedDirectory(directory), "session.json"), s);
                 }
                 try {
@@ -197,13 +215,10 @@ export class Controller {
                 } catch {
                     console.warn('Could not reconcile media cleanup for meeting ' + s.id);
                 }
-                if (this.sessions.has(s.id)) this.duplicateIds.add(s.id);
                 this.recordingDirectories.set(s.id, directoryIdentity(directory));
                 this.sessions.set(s.id, s);
             } catch {
-                const reference = entry.name.match(/(?:^|_)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1]
-                    ?? "folder-sha256=" + createHash("sha256").update(entry.name).digest("hex").slice(0, 16);
-                console.warn(`Skipped recording ${reference}: ${problem}`);
+                console.warn(`Skipped recording ${s.id}: cannot persist session.json recovery`);
             }
         }
     }
@@ -235,7 +250,15 @@ export class Controller {
             copy.error = [copy.error, storageWarning].filter(Boolean).join(" ");
         return copy;
     }
+    recordingConflicts() {
+        return Array.from(this.duplicateIds, ([id, folders]) => ({ id, folders }));
+    }
+    private assertUnambiguous(id: string) {
+        if (this.duplicateIds.has(id))
+            throw new AppError(409, "Multiple recording folders have this meeting ID. Resolve the duplicate before continuing.");
+    }
     getSessionDirectory(id: string) {
+        this.assertUnambiguous(id);
         if (!/^[a-zA-Z0-9-]+$/.test(id))
             throw new AppError(404, "Session not found");
         return this.checkedDirectory(this.recordingDirectories.get(id)?.path ?? join(this.recordingsRoot, id));
@@ -278,6 +301,7 @@ export class Controller {
         return session;
     }
     getRecordedSession(id: string) {
+        this.assertUnambiguous(id);
         const s = this.sessions.get(id);
         return s ? this.snapshot(s) : undefined;
     }
@@ -287,9 +311,8 @@ export class Controller {
     }
     // Match the indexed directory even if another directory now has the same name.
     deletionDirectory(id: string) {
+        this.assertUnambiguous(id);
         if (!this.sessions.has(id)) throw new AppError(404, "Session not found");
-        if (this.duplicateIds.has(id))
-            throw new AppError(409, "Multiple recording folders have this meeting ID. Resolve the duplicate before deleting.");
         const indexed = this.recordingDirectories.get(id);
         try {
             const current = directoryIdentity(this.getSessionDirectory(id));
@@ -365,7 +388,7 @@ export class Controller {
     async startSession(raw: StartInput, scheduleId?: string) {
         const input = validateInput({ ...raw, recordingMode: raw?.recordingMode ?? this.config.recordingMode });
         if (this.active)
-            throw new AppError(409, "A meeting is already running. Stop it first.");
+            throw new AppError(409, "A meeting is already running. Stop it first.", "meeting_active");
         const zoomSettings = this.accounts();
         const zoomState = zoomSettings.connectionSession();
         const canRecover = !!zoomSettings.recoveryAccount();
