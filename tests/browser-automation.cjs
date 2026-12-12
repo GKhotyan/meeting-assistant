@@ -314,11 +314,9 @@ async function run() {
       await requested;
       assert.equal(await automationStatus.isVisible(), false, 'the previous meeting status must be hidden while the new meeting loads');
     } finally { releaseMeeting(); }
-    await page.waitForFunction(async url => {
-      const response = await fetch(url);
-      return response.ok && (await response.json()).automation?.status === 'completed';
-    }, visionMeetingUrl, { polling: 100 });
-    await automationStatus.filter({ hasText: 'Completed' }).waitFor();
+    const finishedStatus = automationStatus.filter({ hasText: /^Automation · (Completed|Failed|Interrupted)(?: · |$)/ });
+    await finishedStatus.waitFor();
+    assert.equal(await finishedStatus.textContent(), 'Automation · Completed');
     const weights = new Map(await tabWeights());
     assert.equal(weights.get('AI Screen Analysis'), 750);
     assert.equal(weights.get('OCR'), 400);
