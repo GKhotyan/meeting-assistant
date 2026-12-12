@@ -7,11 +7,11 @@ import { Controller } from "../core/meetings/controller";
 import { createApp } from "./app";
 import { ZoomConnection } from "../providers/meeting/zoom/connection";
 import { Scheduler } from "../core/scheduling/schedules";
+import { accessConfig } from './access';
+
+const { host, password, publicOrigin } = accessConfig(process.env);
 const root = process.env.DATA_DIR || join(process.cwd(), "data");
 mkdirSync(root, { recursive: true });
-const host = process.env.HOST || "127.0.0.1";
-if (process.env.ACCESS_MODE === "server" && !process.env.APP_PASSWORD)
-  throw Error("Server mode requires APP_PASSWORD");
 const projects = new Projects(root);
 const controller = new Controller(root, (dir) => {
   const log = openSync(join(dir, "worker.log"), "a", 0o600);
@@ -34,8 +34,8 @@ const services=composeServices(controller,{
   storageAnalyzerOrigin: process.env.STORAGE_ANALYZER_ORIGIN,
 });
 const server = createApp(controller, {
-  password: process.env.APP_PASSWORD,
-  publicOrigin: process.env.PUBLIC_ORIGIN,
+  password,
+  publicOrigin,
   publicDir: join(process.cwd(), "public"),
   scheduler,
   zoom,

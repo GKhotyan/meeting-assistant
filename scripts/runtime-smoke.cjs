@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn, fork } = require('node:child_process');
+const { spawn, spawnSync, fork } = require('node:child_process');
 const { mkdtempSync, existsSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -9,7 +9,22 @@ const { createServer } = require('node:net');
   const reservation = createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
   const root = mkdtempSync(join(tmpdir(), 'ma-main-smoke-'));
-  const child = spawn(process.execPath, ['dist/src/server/main.js'], { env: { ...process.env, DATA_DIR: root, HOST: '127.0.0.1', PORT: String(port), ACCESS_MODE: 'local', APP_PASSWORD: '', PUBLIC_ORIGIN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const [mode, bind, password, expected] of [
+    ['sever', '127.0.0.1', '', 'ACCESS_MODE'],
+    ['local', '192.168.1.10', '', 'BIND_ADDRESS'],
+    ['server', '127.0.0.1', '   ', 'APP_PASSWORD'],
+  ]) {
+    const data = join(root, 'invalid');
+    const result = spawnSync(process.execPath, ['dist/src/server/main.js'], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DATA_DIR: data, PUBLIC_ORIGIN: '',
+        ACCESS_MODE: mode, BIND_ADDRESS: bind, APP_PASSWORD: password },
+      encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(result.status, 1, expected + ' should prevent startup: ' + result.stdout);
+    assert.ok(result.stderr.includes(expected), result.stderr);
+    assert.equal(existsSync(data), false);
+  }
+  const child = spawn(process.execPath, ['dist/src/server/main.js'], { env: { ...process.env, DATA_DIR: root, BIND_ADDRESS: '127.0.0.1', HOST: '127.0.0.1', PORT: String(port), ACCESS_MODE: 'local', APP_PASSWORD: '', PUBLIC_ORIGIN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; child.stdout.on('data', data => log += data); child.stderr.on('data', data => log += data);
   const url = 'http://127.0.0.1:' + port;
   try {

@@ -1,3 +1,4 @@
+import { parsePublicOrigin } from './access';
 import { storageRoutes } from './routes/storage';
 import { projectsRoutes } from './routes/projects';
 import {transcriptionRoutes} from './routes/transcription';
@@ -25,9 +26,7 @@ export function createApp(
   const services = options.services ?? composeServices(controller, {...options,schedules:()=>options.scheduler?.list()??[]});
   const {ai,deepgram,localSTT,transcriptions,summaries,overviews,plugins,zoom} = services;
 
-  const publicUrl = options.publicOrigin ? new URL(options.publicOrigin) : undefined;
-  if (publicUrl && (!["http:", "https:"].includes(publicUrl.protocol) || publicUrl.username || publicUrl.password || publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash))
-    throw new Error("PUBLIC_ORIGIN must be an HTTP(S) origin, without a path, credentials, query or fragment");
+  const publicUrl = parsePublicOrigin(options.publicOrigin);
   const server=createServer(async (req, res) => {
     try {
       res.setHeader("X-Content-Type-Options", "nosniff");

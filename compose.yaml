@@ -9,7 +9,8 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8088}:8088"
     environment:
-      ACCESS_MODE: "${ACCESS_MODE:-local}"
+      BIND_ADDRESS: "${BIND_ADDRESS:-127.0.0.1}"
+      ACCESS_MODE: "${ACCESS_MODE-local}"
       APP_PASSWORD: "${APP_PASSWORD:-}"
       WHISPER_SERVER_URL: "${WHISPER_SERVER_URL:-}"
       GIGAAM_SERVER_URL: "${GIGAAM_SERVER_URL:-}"
