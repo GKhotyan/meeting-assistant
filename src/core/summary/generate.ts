@@ -4,7 +4,8 @@ import { AppError } from '../meetings/types';
 import type { AIProvider } from '../../providers/llm/types';
 import { inputByteBudget, splitText } from './model';
 import type { LLMProvider } from '../../providers/llm/types';
-export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
+import { MAX_TRANSCRIPT_BYTES } from './source';
+export { MAX_TRANSCRIPT_BYTES } from './source';
 export const MAX_SUMMARY_REQUESTS = 64;
 export interface SummaryInput {
     contextWarnings?: string[];

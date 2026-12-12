@@ -1,43 +1,15 @@
 import type { EventSink } from '../../plugin-sdk/events';
-import { constants, createReadStream, closeSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { constants, createReadStream, closeSync, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { MeetingReader } from '../meetings/types';
 import type { STTProviders } from '../../providers/stt/types';
 import { AppError } from '../meetings/types';
 import { openReadyFile } from '../recording/access';
-export interface Transcript {
-    audioFileId: string;
-    audioFile: string;
-    language: string;
-    diarize: boolean;
-    provider?: string;
-    model: string;
-    modelSource?: 'configuration' | 'response';
-    createdAt: string;
-    text: string;
-    segments: {
-        start: number;
-        end: number;
-        text: string;
-        speaker?: number;
-    }[];
-}
-interface Options {
-    provider?: string;
-    model?: string;
-    audioFileId: string;
-    language: string;
-    diarize: boolean;
-}
-export interface TranscriptionState {
-    status: 'idle' | 'processing' | 'completed' | 'failed' | 'interrupted';
-    options?: Options;
-    mayIncurCharges?: boolean;
-    startedAt?: string;
-    error?: string;
-    transcript?: Transcript;
-}
+import { validTranscript, type Options, type Transcript, type TranscriptionState } from './state';
+import { assessTranscript, transcriptFingerprint } from '../summary/source';
+export type { Transcript, TranscriptionState } from './state';
+
 export class Transcriptions {
     private active = new Map<string, TranscriptionState>();
     constructor(private controller: MeetingReader, private providers: STTProviders, private defaultProvider: string, private events?: EventSink) { }
@@ -55,8 +27,12 @@ export class Transcriptions {
     isBusy() { return this.active.size > 0; }
     hasSavedTranscript(id: string, file: { id: string; name: string }) {
         try {
-            const transcript = this.read(id).transcript;
-            return !!transcript?.text?.trim() && (transcript.audioFileId ? transcript.audioFileId === file.id : transcript.audioFile === file.name);
+            const state = this.read(id);
+            if (state.status === 'processing' || this.controller.getSession(id)?.status !== 'completed')
+                return false;
+            const { transcript } = assessTranscript(state);
+            return transcript?.audioFile === file.name &&
+                (transcript.audioFileId === undefined || transcript.audioFileId === file.id);
         }
         catch { return false; }
     }
@@ -68,7 +44,8 @@ export class Transcriptions {
         let fd: number | undefined;
         let state: TranscriptionState;
         try {
-            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            if (!fstatSync(fd).isFile()) throw Error();
             state = JSON.parse(readFileSync(fd, 'utf8'));
             if (!state || !['idle', 'processing', 'completed', 'failed', 'interrupted'].includes(state.status))
                 throw Error();
@@ -95,9 +72,24 @@ export class Transcriptions {
         }
         return state;
     }
+    /** Derived fields are only for display and explicit selection, never persisted. */
+    details(state: TranscriptionState) {
+        if (!state.transcript && state.status !== 'completed') return state;
+        const input = assessTranscript(state);
+        if (!input.transcript)
+            return { ...state, transcript: input.displayTranscript, summaryUnavailable: input.error };
+        if (state.status === 'failed' || state.status === 'interrupted')
+            return { ...state, previousTranscriptHash: transcriptFingerprint(input.transcript) };
+        return state;
+    }
     summary(id: string) {
         try {
-            return { status: this.get(id).status };
+            const state = this.get(id);
+            if (state.status === 'completed' && (!state.transcript || !validTranscript(state.transcript)))
+                return { status: state.status, invalidTranscript: true };
+            if ((state.status === 'failed' || state.status === 'interrupted') && assessTranscript(state).transcript)
+                return { status: state.status, hasPreviousTranscript: true };
+            return { status: state.status };
         }
         catch {
             return { status: 'failed' as const };
@@ -132,7 +124,9 @@ export class Transcriptions {
             closeSync(audio.fd);
             throw new AppError(400, 'Audio must be nonempty and at most 2 GB.');
         }
-        const state: TranscriptionState = { status: 'processing', options, mayIncurCharges: provider.mayIncurCharges ?? false, startedAt: new Date().toISOString(), ...(previous.transcript ? { transcript: previous.transcript } : {}) };
+        const state: TranscriptionState = { status: 'processing', options, mayIncurCharges: provider.mayIncurCharges ?? false, startedAt: new Date().toISOString() };
+        if (previous.status !== 'idle' && previous.transcript)
+            state.transcript = previous.transcript;
         try {
             this.save(id, state);
         }
@@ -150,6 +144,8 @@ export class Transcriptions {
         try {
             const result = await provider.transcribe({ audio: stream, size: audio.size, language: options.language, diarize: options.diarize });
             const transcript: Transcript = { ...options, audioFile: audio.file.name, ...result, modelSource: (result as typeof result & {modelSource?: 'configuration' | 'response'}).modelSource };
+            if (!validTranscript(transcript))
+                throw new AppError(400, 'The provider returned an invalid transcript. Check the transcription service before trying again.');
             // Preserve the previous result if writing the replacement fails.
             const completed: TranscriptionState = { ...state, status: 'completed', transcript };
             this.save(id, completed);

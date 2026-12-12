@@ -1,6 +1,6 @@
 // Run in the application image with repository mounted at /work and output at /output.
 const assert = require("node:assert/strict");
-const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync } = require("node:fs");
 const { EventEmitter } = require("node:events");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const { Controller } = require("../dist/src/core/meetings/controller");
@@ -63,13 +63,27 @@ const { createApp } = require("../dist/src/server/app");
     workers[1].emit("message", { type: "attempts", attempts: [{ ...attempts[0], startedAt: second.createdAt }], nextRetryAt: new Date(Date.now() + 10000).toISOString() });
     await page.evaluate(() => refresh());
     await page.locator("#stop").click();
-    await page.waitForFunction(() => document.getElementById("stop").disabled);
-    assert.equal(controller.getSession(second.id).status, "completed");
+    await page.locator("#sessions article").filter({ hasText: "Stop pending retry" }).getByText("Interrupted", { exact: true }).waitFor();
+    assert.equal(await page.locator("#stop").isDisabled(), true);
+    assert.equal(controller.getSession(second.id).status, "interrupted");
+    assert.match(controller.getSession(second.id).error, /before recording/i);
+    await page.evaluate(() => refresh());
+    const cancelled = page.locator("#sessions article").filter({ hasText: "Stop pending retry" });
+    await cancelled.getByRole("button", { name: "Details" }).click();
+    await cancelled.getByText(/before recording/i).waitFor();
     assert.equal(controller.getSession(second.id).nextRetryAt, undefined);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => refresh());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: "/tmp/attempts-mobile.png", fullPage: true });
+    const third = await controller.startSession({ meetingUrl: "https://zoom.us/j/12345678901", meetingName: "Disk failure", botName: "Bot" });
+    const path = controller.getSessionDirectory(third.id) + "/session.json";
+    renameSync(path, path + ".backup");
+    mkdirSync(path);
+    await page.evaluate(() => refresh());
+    await page.locator("#stop").click();
+    await page.locator("#notice").filter({ hasText: /Stop requested.*could not save/i }).waitFor();
+    assert.equal(controller.getSession(third.id).status, "interrupted");
     assert.deepEqual(errors, []);
     console.log("PASS attempts: retry countdown, failure history, recovery, focus/open persistence, redaction, stop, old sessions, mobile");
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

@@ -147,7 +147,7 @@
       <div class="actions summary-controls"><button id="summary-submit" type="button" disabled>Generate summary</button><a id="summary-settings" href="#settings" hidden>Configure AI in Settings</a></div>
       <p id="summary-feedback" role="status" aria-live="polite"></p>
       <p id="summary-previous" class="muted" hidden>Previous successful summary</p>
-      <p id="summary-stale" class="summary-notice" hidden>The transcript has changed or is being replaced. This summary uses an earlier transcript. Generate again after transcription completes to update it.</p>
+      <p id="summary-stale" class="summary-notice" hidden></p>
       <p id="summary-context-notice" class="muted" role="status" hidden></p>
       <p id="summary-meta" class="muted" hidden></p>
       <div id="summary-actions" class="actions" hidden><button id="summary-copy" type="button" class="secondary">Copy summary</button><a id="summary-download" class="download" href="#">Download Markdown</a></div>
@@ -300,7 +300,7 @@
               <label><input type="checkbox" name="types" value="screen" checked /> Video</label>
               <label><input type="checkbox" name="types" value="screenshot" checked /> Screenshots</label>
             </fieldset>
-            <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until a transcript is saved</label>
+            <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until its transcript can be used for summaries</label>
             <div class="actions"><button type="submit">Preview cleanup</button></div>
           </fieldset>
           <p class="muted" role="status" id="storage-manual-feedback"></p>
@@ -316,7 +316,7 @@
                 <label><input type="checkbox" name="types" value="screen" checked /> Video</label>
                 <label><input type="checkbox" name="types" value="screenshot" checked /> Screenshots</label>
               </fieldset>
-              <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until a transcript is saved</label>
+              <label class="storage-check"><input type="checkbox" name="protectAudio" checked /> Keep audio until its transcript can be used for summaries</label>
             </fieldset>
             <div class="actions"><button type="submit">Save settings</button></div>
           </fieldset>

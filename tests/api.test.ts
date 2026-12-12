@@ -489,6 +489,7 @@ test("named folder recordings download and delete through UUID API routes after 
     const session = await response.json();
     const dir = join(a.root, "recordings", "PIM_Daily_" + session.id);
     writeFileSync(join(dir, "audio.webm"), "audio");
+    a.workers[0].emit("message", { type: "status", status: "recording" });
     a.workers[0].emit("message", { type: "done", files: [{ id: "audio", name: "audio.webm", status: "ready", kind: "audio", bytes: 5 }] });
     a.workers[0].emit("exit", 0, null);
     restored = await app(undefined, a.root);
@@ -513,6 +514,7 @@ test('transcription API runs in background, protects uploads/deletion and suppor
     const session=await a.c.startSession({meetingUrl:'https://zoom.us/j/12345678901',meetingName:'Daily',botName:'Notes'});
     const id=session.id, dir=a.c.getSessionDirectory(id), base=a.base+'/api/sessions/'+id;
     writeFileSync(join(dir,'audio.webm'),'0123456789');
+    a.workers[0].emit('message',{type:'status',status:'recording'});
     a.workers[0].emit('message',{type:'done',files:[{id:'audio',name:'audio.webm',kind:'audio',status:'ready',bytes:10,startedAtMs:0}]});
     a.workers[0].emit('exit',0,null);
     const headers={'Content-Type':'application/json'};
@@ -636,6 +638,102 @@ test('summary API runs explicit paid jobs, protects inputs, downloads Markdown a
   assert.equal((await send(path,'PUT')).status,405);
   assert.equal((await send('/meeting-summary.js')).status,200);
  } finally {release();await a.close();}
+});
+
+test('a failed transcription replacement survives restart and protected cleanup as an explicit summary source', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'retained-transcript-'));
+  const dir = join(root, 'recordings', 'fixture');
+  mkdirSync(dir, { recursive: true });
+  const audio = join(dir, 'audio.webm');
+  writeFileSync(audio, 'fixture');
+  writeFileSync(join(dir, 'session.json'), JSON.stringify({
+    id: 'fixture', status: 'completed', meetingName: 'Daily', botName: 'Notes',
+    createdAt: '2021-01-01T10:00:00Z', endedAt: '2021-01-01T10:05:00Z',
+    files: [{ id: 'audio', kind: 'audio', name: 'audio.webm', status: 'ready', bytes: 7, startedAtMs: 0 }],
+  }));
+  let attempts = 0;
+  let release!: () => void;
+  const replacement = new Promise<void>(resolve => { release = resolve; });
+  const prompts: string[] = [];
+  const start = () => app(undefined, root, undefined, async () => {
+    if (++attempts > 1) {
+      await replacement;
+      return new Response(null, { status: 503 });
+    }
+    return Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Release on Friday.' }] }] } });
+  }, async (_, options) => {
+    prompts.push(JSON.parse(String(options?.body)).messages[1].content);
+    return Response.json({ choices: [{ message: { content: 'Summary ' + prompts.length }, finish_reason: 'stop' }] });
+  });
+  let server = await start();
+  t.after(async () => { await server.close(); rmSync(root, { recursive: true, force: true }); });
+  const request = async (path: string, method = 'GET', body?: object, expected = 200) => {
+    const response = await fetch(server.base + '/api/' + path, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    assert.equal(response.status, expected, path + ' ' + (value.error ?? ''));
+    return value;
+  };
+  const finish = async (path: string, status: string) => {
+    for (let i = 0; i < 100; i++) {
+      const state = await request(path);
+      if (state.status !== 'processing') {
+        assert.equal(state.status, status);
+        return state;
+      }
+      await delay(10);
+    }
+    assert.fail('Timed out waiting for ' + path);
+  };
+  const stt = 'sessions/fixture/transcription', summary = 'sessions/fixture/summary';
+  await request('settings/deepgram', 'PUT', { apiKey: 'fixture-key' });
+  await request('settings/ai', 'PUT', { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' });
+  await request(stt, 'POST', {}, 202);
+  const first = await finish(stt, 'completed');
+  await request(summary, 'POST', {}, 202);
+  const original = await finish(summary, 'completed');
+  const rule = { days: 1, types: ['audio'], protectAudio: true };
+  await request(stt, 'POST', { language: 'en' }, 202);
+  try {
+    assert.equal((await request(stt)).status, 'processing');
+    assert.equal((await request(summary)).stale, false);
+    await request(summary, 'POST', { regenerate: true, previousTranscriptHash: original.result.transcriptHash }, 409);
+    assert.equal((await request('settings/storage/preview', 'POST', rule)).busyMeetings, 1);
+  } finally { release(); }
+  const failed = await finish(stt, 'failed');
+  assert.deepEqual(failed.transcript, first.transcript);
+  const saved = readFileSync(join(dir, 'transcription.json'));
+  await server.close();
+  server = await start();
+  const preview = await request('settings/storage/preview', 'POST', rule);
+  assert.equal(preview.files, 1);
+  const cleanup = await request('settings/storage/cleanup', 'POST', { token: preview.token });
+  assert.equal(cleanup.deletedFiles, 1);
+  assert.equal(existsSync(audio), false);
+  const restored = await request(stt);
+  assert.equal(restored.status, 'failed');
+  assert.equal(restored.error, failed.error);
+  assert.deepEqual(restored.transcript, first.transcript);
+  assert.equal((await request(summary)).stale, false);
+  const listed = (await request('sessions')).sessions[0];
+  assert.equal(listed.summary.stale, false);
+  assert.deepEqual(listed.transcription, { status: 'failed', hasPreviousTranscript: true });
+  assert.equal(restored.previousTranscriptHash, original.result.transcriptHash);
+  await request(summary, 'POST', { regenerate: true }, 409);
+  await request(summary, 'POST', { previousTranscriptHash: restored.previousTranscriptHash }, 409);
+  await request(summary, 'POST', { regenerate: true, previousTranscriptHash: true }, 400);
+  await request(summary, 'POST', { regenerate: true, previousTranscriptHash: '0'.repeat(64) }, 409);
+  assert.equal(prompts.length, 1);
+  await request(summary, 'POST', { regenerate: true, previousTranscriptHash: restored.previousTranscriptHash }, 202);
+  const regenerated = await finish(summary, 'completed');
+  assert.equal(regenerated.stale, false);
+  assert.equal(regenerated.result.transcriptHash, original.result.transcriptHash);
+  assert.equal(regenerated.result.text, 'Summary 2');
+  assert.match(prompts[0], /Release on Friday/);
+  assert.deepEqual(prompts, [prompts[0], prompts[0]]);
+  assert.equal(attempts, 2);
+  assert.deepEqual(readFileSync(join(dir, 'transcription.json')), saved);
 });
 
 test('a saved OpenAI-compatible profile can generate a meeting summary after restart', async () => {
@@ -1347,4 +1445,34 @@ test("disconnecting an Overview HTTP client aborts the provider and releases the
     assert.deepEqual((await history()).entries.map((entry: {question: string}) => entry.question), ["Second question"]);
     assert.equal(calls, 2);
   } finally { client.abort(); release(); }
+});
+
+test('stop acknowledges IPC and warns safely when session.json cannot be replaced', async t => {
+  const a = await app();
+  t.after(async () => { await a.close(); rmSync(a.root, { recursive: true, force: true }); });
+  const { id } = await a.c.startSession({ botName: 'Notes', meetingUrl: 'https://zoom.us/j/12345678901' });
+  const path = join(a.c.getSessionDirectory(id), 'session.json');
+  renameSync(path, path + '.backup');
+  mkdirSync(path);
+  const commands: string[] = [];
+  a.workers[0].send = (message: { type: string }) => commands.push(message.type);
+  const stop = () => fetch(a.base + '/api/sessions/' + id + '/stop', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  for (let i = 0; i < 2; i++) {
+    const response = await stop();
+    assert.equal(response.status, 202);
+    const result = await response.json();
+    assert.equal(result.status, 'stopping');
+    assert.match(result.warning, /save/i);
+    assert.ok(!result.warning.includes(a.root));
+    assert.deepEqual(commands, ['stop']);
+  }
+  rmSync(path, { recursive: true });
+  a.workers[0].emit('message', { type: 'done', files: [] });
+  a.workers[0].emit('exit');
+  const session = await (await fetch(a.base + '/api/sessions/' + id)).json();
+  assert.equal(session.status, 'interrupted');
+  assert.match(session.error, /before recording/i);
+  assert.doesNotMatch(session.error, /save/i);
 });

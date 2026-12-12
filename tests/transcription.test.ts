@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Controller } from './support/controller';
 import { DeepgramSettings } from '../src/infrastructure/settings/deepgram';
 import { Transcriptions } from './support/providers';
+import { Transcriptions as CoreTranscriptions } from '../src/core/transcription/service';
 
 const response = () => Response.json({results:{channels:[{alternatives:[{transcript:'Привет, команда.'}]}],utterances:[{start:1.2,end:3.4,transcript:'Привет, команда.',speaker:0}]}});
 function fixture(transport: typeof fetch = async () => response()) {
@@ -95,6 +96,25 @@ test('failed retries preserve successful transcript and redact service bodies/er
   assert.equal(state.status,'failed'); assert.match(state.error!,/key/i);
   assert.equal(state.transcript?.text,'Привет, команда.');
   assert.equal(JSON.stringify(state).includes('fixture-secret'),false);
+});
+
+test('a provider returning invalid segments cannot replace a saved transcript', async () => {
+  const f = fixture();
+  f.service.start('test-id', {});
+  const original = await finished(f.service);
+  const replacement = new CoreTranscriptions(f.controller, {
+    get: () => ({
+      id: 'fixture', name: 'Test', capabilities: ['batch'], availability: () => ({ configured: true }),
+      transcribe: async () => ({
+        provider: 'fixture', model: 'test', language: 'en', createdAt: '2026-01-02',
+        text: 'Invalid', segments: [{ start: 5, end: 2, text: 'Invalid' }],
+      }),
+    }),
+  }, 'fixture');
+  replacement.start('test-id', {});
+  const failed = await finished(replacement);
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.transcript, original.transcript);
 });
 
 test('rejects malformed timing and results, handles network failure and empty speech safely',async()=>{

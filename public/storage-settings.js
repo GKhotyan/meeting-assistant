@@ -84,7 +84,7 @@
         space(preview.bytes) + " · recordings ended before " + formatDate(preview.cutoff)
       : "No files match this rule today.";
     const skipped = [];
-    if (preview.protectedAudio) skipped.push(count(preview.protectedAudio, "audio file") + " kept until a transcript is saved");
+    if (preview.protectedAudio) skipped.push(count(preview.protectedAudio, "audio file") + " kept because no usable transcript is available");
     if (preview.busyMeetings) skipped.push(count(preview.busyMeetings, "meeting") + " in use");
     get("storage-preview-skips").textContent = skipped.join(" · ");
     const list = get("storage-preview-list");

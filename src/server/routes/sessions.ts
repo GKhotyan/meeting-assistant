@@ -35,11 +35,8 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     const stop = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/stop$/);
     if (stop && req.method === "POST") {
         await body();
-        const id = stop[1];
-        if (!controller.getSession(id))
-            throw new AppError(404, "Session not found");
-        void controller.stopSession(id).catch(() => { });
-        json(202, { status: "stopping" });
+        const { warning } = controller.requestStop(stop[1]);
+        json(202, { status: "stopping", warning });
         return true;
     }
     const detail = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)$/);

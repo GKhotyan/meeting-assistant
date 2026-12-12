@@ -158,6 +158,8 @@ function render(sessions) {
     transcriptStatus.className = "transcription-link " + transcription;
     transcriptStatus.href = "#meeting/" + encodeURIComponent(s.id) + "/transcription";
     transcriptStatus.textContent = { idle: "No transcript", processing: "Transcribing…", completed: "Transcript ready", failed: "Transcription failed", interrupted: "Transcription interrupted" }[transcription] || "No transcript";
+    if (s.transcription?.invalidTranscript) transcriptStatus.textContent = "Transcript unavailable";
+    if (s.transcription?.hasPreviousTranscript) transcriptStatus.textContent += " · Previous transcript available";
     results.append(transcriptStatus);
     const summaryStatus = document.createElement("a");
     const summaryState = s.summary?.status || "idle";
@@ -716,8 +718,8 @@ $("stop").addEventListener("click", async () => {
   busy = true;
   $("stop").disabled = true;
   try {
-    await api("/api/sessions/" + activeId + "/stop", "POST", {});
-    notice("Saving files and disconnecting the bot…");
+    const { warning } = await api("/api/sessions/" + activeId + "/stop", "POST", {});
+    notice(warning ? "Stop requested. " + warning : "Saving files and disconnecting the bot…", !!warning);
   } catch (e) {
     notice(e.message, true);
   } finally {

@@ -139,9 +139,13 @@ window.MeetingView = (() => {
     settings.textContent = providerCopy.settingsLabel;
     const status = element('transcription-status');
     status.className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' : state?.error || (!available ? 'Transcription is available after recording completes with a finalized audio file.' : !configured ? providerCopy.missing : state?.status === 'completed' ? 'Transcript ready.' : 'No transcription yet.');
+    status.textContent = !loaded ? 'Loading transcription…' : state?.status === 'processing' ? 'Transcribing audio…' :
+      state?.error || state?.summaryUnavailable || (available && !configured ? providerCopy.missing :
+        state?.transcript ? 'Transcript ready.' : !available ? 'Transcription requires a completed recording with a finalized audio file.' : 'No transcription yet.');
     const transcript = state?.transcript;
-    const nextKey = JSON.stringify(transcript || null);
+    const sourceFile = transcript && files.find(file => file.kind === 'audio' &&
+      (transcript.audioFileId ? file.id === transcript.audioFileId : file.name === transcript.audioFile));
+    const nextKey = JSON.stringify([state?.status, transcript, sourceFile?.id]);
     if (nextKey !== resultKey) {
       resultKey = nextKey;
       const result = element('transcript-result'); result.replaceChildren();
@@ -156,9 +160,10 @@ window.MeetingView = (() => {
           for (const segment of transcript.segments) {
             const row = document.createElement('div'); row.className = 'transcript-segment';
             const timestamp = document.createElement('button'); timestamp.type = 'button'; timestamp.className = 'timestamp'; timestamp.textContent = time(segment.start);
+            timestamp.disabled = !sourceFile;
             timestamp.setAttribute('aria-label','Play from ' + time(segment.start));
             timestamp.addEventListener('click', () => {
-              player(transcript.audioFileId);
+              player(sourceFile.id);
               const audio = element('meeting-audio');
               const current = generation, meetingId = id, source = audio.getAttribute('src');
               const seek = () => {
@@ -190,8 +195,8 @@ window.MeetingView = (() => {
         }
       }
     }
-    MeetingSummary.update(session, state);
-    if (!element('meeting-audio').getAttribute('src')) player(element('transcription-file').value);
+    MeetingSummary.update(session, submitting ? { status:'processing' } : state);
+    if (!available || !element('meeting-audio').getAttribute('src')) player(element('transcription-file').value);
   }
   function refresh() {
     if (!id) return Promise.resolve();

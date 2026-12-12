@@ -14,7 +14,7 @@ export interface MeetingAccountStore {
     markExpired(): void;
 }
 const guest: MeetingAccountStore = { connectionSession: () => undefined, session: () => undefined, recoveryAccount: () => undefined, saveRecovered: () => false, markExpired: () => { } };
-import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, unlinkSync, } from "node:fs";
+import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -93,6 +93,45 @@ function finishConnectingAttempts(s: Session, outcome: "failed" | "cancelled", e
             attempt.error = redact(error);
     }
 }
+const storageWarning = "Could not save the latest meeting status. Check available disk space and recording folder permissions.";
+
+function applyProgress(s: Session, m: any): boolean {
+    if (m?.type === "name_warning" && typeof m.detail === "string") {
+        s.nameWarning = redact(m.detail);
+        return true;
+    }
+    if (m?.type === "attempts") {
+        const attempts = attemptSnapshot(m.attempts);
+        if (!attempts)
+            return false;
+        s.attempts = attempts;
+        delete s.nextRetryAt;
+        if (s.status !== "stopping") {
+            delete s.error;
+            if (typeof m.nextRetryAt === "string" && Number.isFinite(Date.parse(m.nextRetryAt))) {
+                s.nextRetryAt = m.nextRetryAt;
+                s.status = "retrying";
+            }
+            else if (["connecting", "connected"].includes(attempts.at(-1)!.outcome)) {
+                s.status = "joining";
+            }
+        }
+    }
+    else if (m?.type === "status" &&
+        ["joining", "waiting", "recording", "stopping"].includes(m.status)) {
+        if (s.status !== "stopping")
+            s.status = m.status as Status;
+        if (typeof m.detail === "string")
+            s.error = redact(m.detail);
+        if (m.status === "recording") {
+            delete s.error;
+            delete s.nextRetryAt;
+        }
+    }
+    else return false;
+    return true;
+}
+
 export class Controller {
     private publish(type: PluginEventType, id: string) { try {
         void this.events.dispatch({ type, meetingId: id, occurredAt: new Date().toISOString() }).catch(() => { });
@@ -101,12 +140,8 @@ export class Controller {
     private readonly recordingsRoot: string;
     private sessions = new Map<string, Session>();
     private recordingDirectories = new Map<string, string>();
-    private active?: {
-        id: string;
-        worker: Worker;
-        done: boolean;
-        stopping?: Promise<void>;
-    };
+    private unsaved = new Set<string>();
+    private active?: { id: string; stop: () => void; exited: Promise<void> };
     private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
     constructor(readonly root: string, private spawnWorker: (dir: string) => Worker, private accounts: () => MeetingAccountStore = () => guest, readonly events = new DomainEvents(), readonly projects = new Projects(root)) {
         mkdirSync(join(root, "recordings"), { recursive: true });
@@ -174,6 +209,24 @@ export class Controller {
     }
     private save(s: Session) {
         writeJsonAtomic(join(this.getSessionDirectory(s.id), "session.json"), s);
+        this.unsaved.delete(s.id);
+    }
+    private saveWorkerState(s: Session) {
+        try {
+            this.save(s);
+            return true;
+        } catch {
+            if (!this.unsaved.has(s.id))
+                console.warn("Could not save meeting status for " + s.id);
+            this.unsaved.add(s.id);
+            return false;
+        }
+    }
+    private snapshot(s: Session) {
+        const copy = structuredClone(s);
+        if (this.unsaved.has(s.id))
+            copy.error = [copy.error, storageWarning].filter(Boolean).join(" ");
+        return copy;
     }
     getSessionDirectory(id: string) {
         if (!/^[a-zA-Z0-9-]+$/.test(id))
@@ -198,7 +251,7 @@ export class Controller {
     list() {
         return [...this.sessions.values()]
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-            .map((s) => structuredClone(s));
+            .map((s) => this.snapshot(s));
     }
     projectHistory(projectId: string, rules: ReadonlyMap<string, {projectId?: string | null}>) {
         const result = [];
@@ -219,7 +272,7 @@ export class Controller {
     }
     getRecordedSession(id: string) {
         const s = this.sessions.get(id);
-        return s ? structuredClone(s) : undefined;
+        return s ? this.snapshot(s) : undefined;
     }
     deleteSession(id: string) {
         const session = this.sessions.get(id);
@@ -229,6 +282,7 @@ export class Controller {
             throw new AppError(409, "Stop the meeting and wait for recording to finish before deleting it.");
         rmSync(this.getSessionDirectory(id), { recursive: true, force: true });
         this.sessions.delete(id);
+        this.unsaved.delete(id);
         this.recordingDirectories.delete(id);
     }
     prepareMediaCleanup(id: string, fileIds: string[]) {
@@ -292,6 +346,7 @@ export class Controller {
             throw new AppError(409, "A meeting is already running. Stop it first.");
         const zoomSettings = this.accounts();
         const zoomState = zoomSettings.connectionSession();
+        const canRecover = !!zoomSettings.recoveryAccount();
         const s: Session = {
             id: randomUUID(),
             meetingName: input.meetingName!,
@@ -308,26 +363,81 @@ export class Controller {
         };
         const dir = join(this.recordingsRoot, folderPrefix(s.meetingName) + "_" + s.id);
         mkdirSync(dir);
+        try {
+            writeJsonAtomic(join(this.checkedDirectory(dir), "session.json"), s);
+        } catch (error) {
+            // Only remove our newly created directory if it is still empty.
+            try { rmdirSync(dir); } catch { /* Leave unexpected contents untouched. */ }
+            throw error;
+        }
         this.recordingDirectories.set(s.id, dir);
         this.sessions.set(s.id, s);
-        this.save(s);
         this.publish('meeting.created', s.id);
+        // A terminal meeting result and a terminated process are separate facts.
+        const finish = (status: "completed" | "failed" | "interrupted", error?: string, attempt: "failed" | "cancelled" = "failed") => {
+            if (terminal(s.status)) return;
+            delete s.nextRetryAt;
+            s.status = status;
+            s.error = error;
+            s.endedAt = new Date().toISOString();
+            finishConnectingAttempts(s, attempt, error);
+            if (this.saveWorkerState(s) && status === "completed")
+                this.publish("meeting.completed", s.id);
+        };
         let worker: Worker;
         try {
             worker = this.spawnWorker(dir);
+        } catch (error) {
+            finish("failed", "Could not start the bot worker");
+            throw error;
         }
-        catch (e) {
-            s.status = "failed";
-            s.error = "Could not start the bot worker";
-            this.save(s);
-            throw e;
-        }
-        const active = { id: s.id, worker, done: false } as NonNullable<Controller["active"]>;
+
+        let resolveExit!: () => void;
+        const exited = new Promise<void>(resolve => { resolveExit = resolve; });
+        let watchdog: NodeJS.Timeout | undefined;
+        const signal = (name: NodeJS.Signals) => {
+            try { worker.kill(name); }
+            catch { console.warn("Could not signal meeting worker " + s.id); }
+        };
+        const armWatchdog = () => {
+            if (watchdog) return;
+            watchdog = setTimeout(() => signal("SIGKILL"), 55000);
+            watchdog.unref();
+        };
+        const stop = () => {
+            if (watchdog || terminal(s.status)) return;
+            armWatchdog();
+            s.status = "stopping";
+            delete s.nextRetryAt;
+            try { worker.send({ type: "stop" }); }
+            catch { signal("SIGTERM"); }
+            // A synchronous worker may already have confirmed completion.
+            if (!terminal(s.status)) this.saveWorkerState(s);
+        };
+        const active = { id: s.id, stop, exited };
         this.active = active;
-        let started = false;
+        const release = () => {
+            if (this.active !== active) return;
+            clearTimeout(watchdog);
+            finish("interrupted", "The worker exited before confirming completion");
+            this.active = undefined;
+            resolveExit();
+        };
+        const workerError = () => {
+            if (terminal(s.status)) return;
+            // An IPC error can come from a live process. Failed forks also emit
+            // close, even when there is no exit event.
+            armWatchdog();
+            finish("failed", "Bot worker error");
+            signal("SIGTERM");
+        };
+        worker.once("exit", release);
+        worker.once("close", release);
+        worker.on("error", workerError);
+        let recordingStarted = false;
+        let startedPublished = false;
         worker.on("message", (m: any) => {
-            if (active.done)
-                return;
+            if (terminal(s.status)) return;
             if (m?.type === 'zoom_recovery_result') {
                 let saved = false;
                 // Credential writes belong to this process, so revision checks and writes
@@ -344,7 +454,8 @@ export class Controller {
                     }
                 }
                 catch { }
-                worker.send({ type: 'zoom_recovery_saved', saved });
+                try { worker.send({ type: 'zoom_recovery_saved', saved }); }
+                catch { workerError(); }
                 return;
             }
             if (m?.type === "zoom_auth_expired") {
@@ -356,107 +467,42 @@ export class Controller {
                 catch { }
                 return;
             }
-            if (m?.type === "name_warning" && typeof m.detail === "string") {
-                s.nameWarning = redact(m.detail);
-                this.save(s);
+            if (m?.type === "done") {
+                armWatchdog();
+                s.files = Array.isArray(m.files) ? m.files : [];
+                if (m.error)
+                    finish("failed", typeof m.error === "string" ? redact(m.error) : "Bot worker error");
+                else if (!recordingStarted)
+                    finish("interrupted", "The meeting stopped before recording started.", "cancelled");
+                else
+                    finish("completed");
                 return;
             }
-            if (m?.type === "attempts") {
-                const attempts = attemptSnapshot(m.attempts);
-                if (!attempts)
-                    return;
-                s.attempts = attempts;
-                delete s.nextRetryAt;
-                if (s.status !== "stopping") {
-                    delete s.error;
-                    if (typeof m.nextRetryAt === "string" && Number.isFinite(Date.parse(m.nextRetryAt))) {
-                        s.nextRetryAt = m.nextRetryAt;
-                        s.status = "retrying";
-                    }
-                    else if (["connecting", "connected"].includes(attempts.at(-1)!.outcome)) {
-                        s.status = "joining";
-                    }
-                }
+            if (!applyProgress(s, m)) return;
+            if (s.status === "recording") recordingStarted = true;
+            if (this.saveWorkerState(s) && s.status === "recording" && !startedPublished) {
+                startedPublished = true;
+                this.publish("meeting.started", s.id);
             }
-            else if (m?.type === "status" &&
-                ["joining", "waiting", "recording", "stopping"].includes(m.status)) {
-                if (s.status !== "stopping")
-                    s.status = m.status as Status;
-                if (typeof m.detail === "string")
-                    s.error = redact(m.detail);
-                if (m.status === "recording") {
-                    delete s.error;
-                    delete s.nextRetryAt;
-                }
-            }
-            else if (m?.type === "done") {
-                active.done = true;
-                s.files = Array.isArray(m.files) ? m.files : [];
-                s.error = typeof m.error === "string" ? redact(m.error) : undefined;
-                delete s.nextRetryAt;
-                s.status = m.error ? "failed" : "completed";
-                s.endedAt = new Date().toISOString();
-            }
-            this.save(s);
-            if (!started && s.status === 'recording') {
-                started = true;
-                this.publish('meeting.started', s.id);
-            }
-            if (m?.type === 'done' && s.status === 'completed')
-                this.publish('meeting.completed', s.id);
         });
-        worker.on("exit", () => {
-            if (!active.done) {
-                delete s.nextRetryAt;
-                s.status = "interrupted";
-                s.error = "The worker exited before confirming completion";
-                finishConnectingAttempts(s, "failed", s.error);
-                s.endedAt = new Date().toISOString();
-                this.save(s);
-            }
-            if (this.active === active)
-                this.active = undefined;
-        });
-        worker.on("error", () => {
-            s.status = "failed";
-            s.error = "Bot worker error";
-            finishConnectingAttempts(s, "failed", s.error);
-            delete s.nextRetryAt;
-            s.endedAt = new Date().toISOString();
-            active.done = true;
-            this.save(s);
-            worker.kill("SIGTERM");
-        });
-        worker.send({ type: "start", input, sessionId: s.id, sessionDir: dir, zoomState, ...(zoomSettings.recoveryAccount() ? { zoomRoot: this.root } : {}) });
-        return structuredClone(s);
+        try {
+            worker.send({ type: "start", input, sessionId: s.id, sessionDir: dir, zoomState, ...(canRecover ? { zoomRoot: this.root } : {}) });
+        } catch (error) {
+            workerError();
+            throw error;
+        }
+        return this.snapshot(s);
+    }
+    requestStop(id: string) {
+        if (!this.sessions.has(id))
+            throw new AppError(404, "Session not found");
+        const active = this.active;
+        if (active?.id !== id) return {};
+        active.stop();
+        return { exited: active.exited, warning: this.unsaved.has(id) ? storageWarning : undefined };
     }
     async stopSession(id: string) {
-        const s = this.sessions.get(id);
-        if (!s)
-            throw new AppError(404, "Session not found");
-        const a = this.active;
-        if (!a || a.id !== id)
-            return;
-        if (a.stopping)
-            return a.stopping;
-        s.status = "stopping";
-        delete s.nextRetryAt;
-        this.save(s);
-        a.stopping = new Promise<void>((resolve) => {
-            const timeout = setTimeout(() => a.worker.kill("SIGKILL"), 55000);
-            timeout.unref();
-            a.worker.once("exit", () => {
-                clearTimeout(timeout);
-                resolve();
-            });
-            try {
-                a.worker.send({ type: "stop" });
-            }
-            catch {
-                a.worker.kill("SIGTERM");
-            }
-        });
-        return a.stopping;
+        await this.requestStop(id).exited;
     }
     async shutdown() {
         if (this.active)

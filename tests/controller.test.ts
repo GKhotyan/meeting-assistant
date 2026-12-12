@@ -171,6 +171,7 @@ test("audio-only mode persists and reaches the recording worker", async () => {
   const session = await c.startSession(input);
   assert.equal(session.recordingMode, "audio");
   assert.equal(sent.input.recordingMode, "audio");
+  workers[0].emit("message", { type: "status", status: "recording" });
   workers[0].emit("message", { type: "done", files: [{
     id: "audio", name: "audio.webm", kind: "audio", status: "ready",
     startedAtMs: 0, endedAtMs: 1000, bytes: 100,
@@ -278,7 +279,9 @@ test("stop during retry delay cannot be overwritten by late connection events", 
   assert.equal(c.getSession(s.id)?.nextRetryAt, undefined);
   workers[0].emit("message", { type: "done", files: [] });
   await stopping;
-  assert.equal(c.getSession(s.id)?.status, "completed");
+  assert.equal(c.getSession(s.id)?.status, "interrupted");
+  assert.match(c.getSession(s.id)?.error ?? "", /before recording/i);
+  assert.equal(c.getSession(s.id)?.attempts?.[0].outcome, "failed");
   assert.equal(c.getSession(s.id)?.nextRetryAt, undefined);
 });
 test("invalid or excessive attempt snapshots cannot corrupt stored history", async () => {

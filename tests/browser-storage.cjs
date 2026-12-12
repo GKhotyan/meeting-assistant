@@ -38,7 +38,7 @@ const { createApp } = require('../src/server/app');
     const dialog = page.getByRole('dialog');
     await page.getByRole('button', { name: 'Preview cleanup' }).click();
     await dialog.getByText('Storage test meeting', { exact: false }).waitFor();
-    await dialog.getByText('1 audio file kept until a transcript is saved').waitFor();
+    await dialog.getByText('1 audio file kept because no usable transcript is available').waitFor();
     await page.screenshot({ path: '/tmp/ma-storage-preview.png', fullPage: true });
     assert(existsSync(join(directory, 'screen.mp4')));
     await dialog.getByRole('button', { name: 'Cancel' }).click();
