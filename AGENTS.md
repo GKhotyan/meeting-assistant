@@ -35,4 +35,9 @@ Read [Architecture](docs/architecture.md), [Provider development](docs/provider-
 
 ## Presentation
 
-For UI, README, visual or public-material changes, follow [Meeting Assistant presentation standards](.agents/skills/meeting-assistant-presentation/SKILL.md). Application UI and primary README.md are English. Preserve user-provided content in its original language. The explicitly requested README.ru.md is a documentation exception. Keep professional presentation suitable for demonstrations and publications, and distinguish implemented capabilities from roadmap.
+Apply these standards to the UI, README, visuals and public materials for demonstrations, talks and publications.
+
+- Use clear, concise English and consistent terminology in the UI and primary `README.md`. The existing `README.ru.md` is the documentation exception. Preserve meeting names, transcripts and other user content in the original language, and keep audio language selection available. Conversation with the project owner may remain in Russian.
+- Keep typography, spacing, layout and interactive states consistent across screen sizes.
+- Help first-time readers understand the project's purpose, implemented capabilities, setup, architecture and material limitations. Keep examples, screenshots, commands, links and diagrams consistent with the application.
+- Distinguish implemented features from planned work. Describe external processing and local storage accurately. Explain user benefits and engineering tradeoffs in concrete terms, and support reliability and security claims with evidence.
