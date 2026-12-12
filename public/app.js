@@ -270,12 +270,16 @@ function render(sessions) {
     remove.disabled = deleting.has(s.id) || s.transcription?.status === "processing" || !["completed", "failed", "interrupted"].includes(s.status);
     remove.addEventListener("click", async () => {
       if (deleting.has(s.id)) return;
-      if (!window.confirm("Permanently delete this meeting and all its audio, video, screenshots, and other files? This cannot be undone.")) return;
+      if (!window.confirm(
+        "Permanently delete this meeting’s entire recording folder, including its transcript, summary and any files added by Meeting Analyzer?\n\n" +
+        "This also deletes local OCR and AI screen results, Jira issue copies and update drafts. " +
+        "Project answer history, webhook delivery records and external copies will remain. This cannot be undone."
+      )) return;
       deleting.add(s.id);
       remove.disabled = true;
       try {
         await api("/api/sessions/" + encodeURIComponent(s.id), "DELETE", {});
-        notice("Meeting and all its files permanently deleted.");
+        notice("Deleted the recording folder, screen reports, Jira issue copies and drafts. Project history, webhook delivery records and external copies remain.");
       } catch (e) {
         notice(e.message, true);
       } finally {

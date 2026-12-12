@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { addAbortSignal } from 'node:stream';
 import { PluginRouteConflict, type ContextFragment, type PluginContext, type ReadyScreenshot } from '../../../plugin-sdk';
-import { createScenario, type RunCheckpoint } from '../scenario';
+import { createScenario, scenarioStorageKey, type RunCheckpoint } from '../scenario';
 import { buildJiraTimeline, captureTiming, hasOriginalCaptureSequence, legacyJiraTimeline, type CaptureTiming, type JiraDetection, type JiraTimeline } from './jira-timeline';
 
 const instructions = [
@@ -72,11 +72,18 @@ function parseIssueKey(text: string): string | null {
     return addressBarKey ?? issueHeaderKey;
 }
 
+const frameKey = (key: string, digest: string) => key + '-frames-' + digest.slice(0, 2);
+
+export function analysisKeys(meetingId: string) {
+    const key = scenarioStorageKey(jiraIssueKeysScenario, meetingId);
+    return [key, ...Array.from({ length: 256 }, (_, i) => frameKey(key, i.toString(16).padStart(2, '0')))];
+}
+
 function screenshotCheckpoints({ id, key, storage }: RunCheckpoint) {
     const tag = id + ':' + analysisFingerprint;
     const shards = new Map<string, Record<string, unknown>>();
     // Reuse a bounded set of files per meeting. The tag is unique to an unfinished run and analysis format.
-    const shardKey = (digest: string) => key + '-frames-' + digest.slice(0, 2);
+    const shardKey = (digest: string) => frameKey(key, digest);
     function load(file: string) {
         const cached = shards.get(file);
         if (cached) return cached;

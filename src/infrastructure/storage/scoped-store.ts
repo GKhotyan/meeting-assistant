@@ -10,14 +10,8 @@ export class ScopedStore {
             if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(part) || part === '.' || part === '..')
                 throw Error('Unsafe storage key');
             path = join(path, part);
-            try {
-                if (lstatSync(path).isSymbolicLink())
-                    throw Error('Unsafe storage path');
-            }
-            catch (e) {
-                if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
-                    throw e;
-            }
+            if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+                throw Error('Unsafe storage path');
         }
         return path;
     }
@@ -39,6 +33,23 @@ export class ScopedStore {
         finally {
             if (fd !== undefined)
                 closeSync(fd);
+        }
+    }
+    /** Validate the entire selection before unlinking. Missing files are already clean. */
+    removeFiles(files: string[][]) {
+        const paths: string[] = [];
+        for (const parts of files) {
+            const path = this.path(parts);
+            const stat = lstatSync(path, { throwIfNoEntry: false });
+            if (!stat) continue;
+            if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe storage file');
+            paths.push(path);
+        }
+        for (const path of paths) {
+            try { unlinkSync(path); }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            }
         }
     }
     write(parts: string[], value: unknown) {

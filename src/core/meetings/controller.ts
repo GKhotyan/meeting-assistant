@@ -132,6 +132,11 @@ function applyProgress(s: Session, m: any): boolean {
     return true;
 }
 
+function directoryIdentity(path: string) {
+    const stat = lstatSync(path, { bigint: true });
+    return { path, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':') };
+}
+
 export class Controller {
     private publish(type: PluginEventType, id: string) { try {
         void this.events.dispatch({ type, meetingId: id, occurredAt: new Date().toISOString() }).catch(() => { });
@@ -139,7 +144,8 @@ export class Controller {
     catch { } }
     private readonly recordingsRoot: string;
     private sessions = new Map<string, Session>();
-    private recordingDirectories = new Map<string, string>();
+    private recordingDirectories = new Map<string, ReturnType<typeof directoryIdentity>>();
+    private duplicateIds = new Set<string>();
     private unsaved = new Set<string>();
     private active?: { id: string; stop: () => void; exited: Promise<void> };
     private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
@@ -191,7 +197,8 @@ export class Controller {
                 } catch {
                     console.warn('Could not reconcile media cleanup for meeting ' + s.id);
                 }
-                this.recordingDirectories.set(s.id, directory);
+                if (this.sessions.has(s.id)) this.duplicateIds.add(s.id);
+                this.recordingDirectories.set(s.id, directoryIdentity(directory));
                 this.sessions.set(s.id, s);
             } catch {
                 const reference = entry.name.match(/(?:^|_)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1]
@@ -231,7 +238,7 @@ export class Controller {
     getSessionDirectory(id: string) {
         if (!/^[a-zA-Z0-9-]+$/.test(id))
             throw new AppError(404, "Session not found");
-        return this.checkedDirectory(this.recordingDirectories.get(id) ?? join(this.recordingsRoot, id));
+        return this.checkedDirectory(this.recordingDirectories.get(id)?.path ?? join(this.recordingsRoot, id));
     }
     settings() {
         return { ...this.config };
@@ -274,13 +281,28 @@ export class Controller {
         const s = this.sessions.get(id);
         return s ? this.snapshot(s) : undefined;
     }
-    deleteSession(id: string) {
+    recordingInUse(id: string) {
         const session = this.sessions.get(id);
-        if (!session || !/^[a-zA-Z0-9-]+$/.test(id))
-            throw new AppError(404, "Session not found");
-        if (this.active?.id === id || !terminal(session.status))
+        return this.active?.id === id || !!session && !terminal(session.status);
+    }
+    // Match the indexed directory even if another directory now has the same name.
+    deletionDirectory(id: string) {
+        if (!this.sessions.has(id)) throw new AppError(404, "Session not found");
+        if (this.duplicateIds.has(id))
+            throw new AppError(409, "Multiple recording folders have this meeting ID. Resolve the duplicate before deleting.");
+        const indexed = this.recordingDirectories.get(id);
+        try {
+            const current = directoryIdentity(this.getSessionDirectory(id));
+            if (!indexed) this.recordingDirectories.set(id, current);
+            if (!indexed || indexed.identity === current.identity) return current.path;
+        } catch { /* Missing, unsafe or replaced folder. */ }
+        throw new AppError(409, "The recording folder changed or is inaccessible. Check the recording before deleting.");
+    }
+    deleteSession(id: string) {
+        const directory = this.deletionDirectory(id);
+        if (this.recordingInUse(id))
             throw new AppError(409, "Stop the meeting and wait for recording to finish before deleting it.");
-        rmSync(this.getSessionDirectory(id), { recursive: true, force: true });
+        rmSync(directory, { recursive: true, force: true });
         this.sessions.delete(id);
         this.unsaved.delete(id);
         this.recordingDirectories.delete(id);
@@ -370,7 +392,7 @@ export class Controller {
             try { rmdirSync(dir); } catch { /* Leave unexpected contents untouched. */ }
             throw error;
         }
-        this.recordingDirectories.set(s.id, dir);
+        this.recordingDirectories.set(s.id, directoryIdentity(dir));
         this.sessions.set(s.id, s);
         this.publish('meeting.created', s.id);
         // A terminal meeting result and a terminated process are separate facts.

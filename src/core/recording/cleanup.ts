@@ -32,6 +32,9 @@ export function cleanupRule(input: unknown): CleanupRule {
 
 interface CleanupMeetings extends MeetingReader {
     list(): Session[];
+    recordingInUse(id: string): boolean;
+    deletionDirectory(id: string): string;
+    deleteSession(id: string): void;
     prepareMediaCleanup(id: string, fileIds: string[]): void;
     finishMediaCleanup(id: string): void;
 }
@@ -43,6 +46,7 @@ interface Candidate {
     bytes: number;
 }
 interface Group {
+    directory: string;
     id: string;
     name: string;
     endedAt: string;
@@ -64,6 +68,32 @@ export class MediaCleanup {
 
     constructor(private meetings: CleanupMeetings, private hasTranscript: (id: string, file: FileEntry) => boolean,
         private isBusy: (id: string) => boolean, private externalActivity: ExternalActivity = async () => new Set()) {}
+
+    private locallyBusy(id: string) {
+        return this.meetings.recordingInUse(id) || this.isBusy(id);
+    }
+
+    private externallyBusy(id: string, directory: string, external: ReadonlySet<string>) {
+        return external.has(id) || external.has(basename(directory));
+    }
+
+    async deleteMeeting(id: string, removeMeetingData: (id: string) => void) {
+        const directory = this.meetings.deletionDirectory(id);
+        const assertIdle = () => {
+            if (this.locallyBusy(id))
+                throw new AppError(409, 'Wait for recording and meeting processing to finish before deleting this meeting.');
+        };
+        assertIdle();
+        const external = await this.externalActivity();
+        // Keep the final checks and both filesystem operations synchronous.
+        if (this.externallyBusy(id, directory, external))
+            throw new AppError(409, 'Meeting Analyzer is processing this meeting. Try again when it finishes.');
+        assertIdle();
+        if (directory !== this.meetings.deletionDirectory(id))
+            throw new AppError(409, 'The recording folder changed. Check the recording before deleting.');
+        removeMeetingData(id);
+        this.meetings.deleteSession(id);
+    }
 
     async preview(input: unknown, now = Date.now()) {
         const rule = cleanupRule(input);
@@ -91,6 +121,9 @@ export class MediaCleanup {
         if (typeof token !== 'string' || !plan || plan.expiresAt <= now)
             throw new AppError(409, 'Create a new cleanup preview and try again.');
         const external = await this.externalActivity();
+        // Reject the whole confirmed batch before unlinking anything if Analyzer started since preview.
+        if (plan.groups.some(group => this.externallyBusy(group.id, group.directory, external)))
+            throw new AppError(409, 'Meeting Analyzer is processing a selected meeting. Create a new cleanup preview.');
         if (!this.previews.delete(token))
             throw new AppError(409, 'Create a new cleanup preview and try again.');
         return this.remove(plan.rule, plan.cutoff, plan.groups, external);
@@ -115,7 +148,7 @@ export class MediaCleanup {
             const selected = session.files.filter(file => file.status === 'ready' && rule.types.includes(file.kind));
             const unlisted = rule.types.includes('screenshot') ? unlistedScreenshots(directory, session.files) : [];
             if (!selected.length && !unlisted.length) continue;
-            if (this.isBusy(session.id) || (external.has(session.id) || external.has(basename(directory)))) {
+            if (this.locallyBusy(session.id) || this.externallyBusy(session.id, directory, external)) {
                 busyMeetings++;
                 continue;
             }
@@ -127,13 +160,13 @@ export class MediaCleanup {
                 else candidates.push(candidate);
             }
             candidates.push(...unlisted);
-            if (candidates.length) groups.push({ id: session.id, name: session.meetingName, endedAt: session.endedAt!, candidates });
+            if (candidates.length) groups.push({ directory, id: session.id, name: session.meetingName, endedAt: session.endedAt!, candidates });
         }
         return { cutoff, groups, busyMeetings, protectedAudio };
     }
 
     private directory(id: string) {
-        try { return this.meetings.getSessionDirectory(id); }
+        try { return this.meetings.deletionDirectory(id); }
         catch { return undefined; }
     }
 
@@ -142,7 +175,7 @@ export class MediaCleanup {
         for (const { id, candidates } of groups) {
             const session = this.meetings.getSession(id);
             const directory = session && this.directory(id);
-            if (!session || !directory || !oldEnough(session, cutoff) || this.isBusy(id) || (external.has(session.id) || external.has(basename(directory)))) {
+            if (!session || !directory || !oldEnough(session, cutoff) || this.locallyBusy(id) || this.externallyBusy(id, directory, external)) {
                 result.skippedFiles += candidates.length;
                 continue;
             }

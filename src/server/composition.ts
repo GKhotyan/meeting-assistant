@@ -21,7 +21,8 @@ import { OpenAIProvider } from '../providers/llm/openai';
 import { OpenAICompatibleProvider } from '../providers/llm/openai-compatible';
 import { ZaiProvider } from '../providers/llm/zai';
 import { PluginManager } from '../plugin-manager/manager';
-import { createBuiltInPlugins } from '../plugins';
+import { AppError } from '../core/meetings/types';
+import { createBuiltInPlugins, meetingDataKeys } from '../plugins';
 import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
 import { createAiScreenIssueKeysV1 } from '../plugins/ai-screen-analysis';
 import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
@@ -98,14 +99,13 @@ export function composeServices(controller: Controller, options: {
         connection: webhookConnection(controller.root),
         savedSummary: (id: string) => summaries.savedArtifact(id),
     };
-    const screenshotJobs = new Map<string, number>();
-    const onScreenshotActivity = (id: string, busy: boolean) => {
-        const count = (screenshotJobs.get(id) ?? 0) + (busy ? 1 : -1);
-        if (count > 0) screenshotJobs.set(id, count);
-        else screenshotJobs.delete(id);
+    const pluginJobs = new Map<string, number>();
+    const onPluginActivity = (id: string, busy: boolean) => {
+        const count = (pluginJobs.get(id) ?? 0) + (busy ? 1 : -1);
+        if (count > 0) pluginJobs.set(id, count);
+        else pluginJobs.delete(id);
     };
-    const isAnalyzingScreenshots = (id: string) => screenshotJobs.has(id);
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onScreenshotActivity),
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity),
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
@@ -116,8 +116,17 @@ export function composeServices(controller: Controller, options: {
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);
     const cleanup = new MediaCleanup(controller,
         (id, file) => transcriptions.hasSavedTranscript(id, file),
-        id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || isAnalyzingScreenshots(id),
+        id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || pluginJobs.has(id),
         analyzerActivity(options.storageAnalyzerOrigin));
+    const removeMeetingData = (id: string) => {
+        const index = meetingDataKeys(id, jiraIssueSources.map(source => source.id));
+        try {
+            storage.removeFiles(index.flatMap(({ plugin, keys }) => keys.map(key => ['plugins', plugin, key + '.json'])));
+        } catch {
+            throw new AppError(503, 'Plugin data cleanup is incomplete. Check storage and retry deletion. The recording folder was kept.');
+        }
+    };
+    const deleteMeeting = (id: string) => cleanup.deleteMeeting(id, removeMeetingData);
     const storageSettings = new StorageSettings(storage, cleanup);
-    return { cleanup, storageSettings, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, isAnalyzingScreenshots, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
+    return { cleanup, storageSettings, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

@@ -29,7 +29,7 @@ export interface RouteContext {
     plugins: ReturnType<typeof composeServices>['plugins'];
     automation: ReturnType<typeof composeServices>['automation'];
     cleanup: ReturnType<typeof composeServices>['cleanup'];
-    isAnalyzingScreenshots: ReturnType<typeof composeServices>['isAnalyzingScreenshots'];
+    deleteMeeting: ReturnType<typeof composeServices>['deleteMeeting'];
     storageSettings: ReturnType<typeof composeServices>['storageSettings'];
     summaries: ReturnType<typeof composeServices>['summaries'];
 }

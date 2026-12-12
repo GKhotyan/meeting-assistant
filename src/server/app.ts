@@ -101,7 +101,7 @@ export function createApp(
       await services.ready;
       if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins,automation:services.automation})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,llm:services.llm,compatibleModels:services.compatibleModels,llmUsage:services.llmUsage,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings,isAnalyzingScreenshots:services.isAnalyzingScreenshots};
+      const context={path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,llm:services.llm,compatibleModels:services.compatibleModels,llmUsage:services.llmUsage,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings,deleteMeeting:services.deleteMeeting};
       if (await storageRoutes(context)) return;
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
