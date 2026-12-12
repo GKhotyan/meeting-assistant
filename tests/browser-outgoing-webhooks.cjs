@@ -187,13 +187,22 @@ async function run() {
     await sendButton.click();
     await page.getByText('Webhook returned HTTP 503.').waitFor();
     assert.deepEqual(calls[3], { ...expectedRequest, body: { notes: text, summary_model: 'glm-5.4', title: meetingName, timestamp: date } });
-    assert.equal(await sendButton.isDisabled(), false);
+    await retryButton.waitFor();
+    assert.equal(await sendButton.isVisible(), false);
+    await page.getByText(/may have started the n8n workflow/).waitFor();
+    assert.equal((await send('with-summary')).status(), 409);
+    assert.equal(calls.length, 4);
     assert.equal(await page.getByText('private upstream response').count(), 0);
+    mode = 204;
+    assert.equal((await (await sendAgain((await deliveryStatus()).confirmation)).json()).sent, true);
     mode = 302;
     const redirect = await (await send('with-summary')).json();
     assert.equal(redirect.sent, false);
-    assert.equal(calls.length, 5);
-    assert.equal(calls[4].path, '/webhook/fixture');
+    assert.equal(redirect.status, 'unconfirmed');
+    assert.equal(calls.length, 6);
+    assert.equal(calls[5].path, '/webhook/fixture');
+    mode = 204;
+    assert.equal((await (await sendAgain((await deliveryStatus()).confirmation)).json()).sent, true);
 
     await request('PUT', 'connection', { url: target, token, mapping: defaultMapping });
     mode = 204;
@@ -216,6 +225,9 @@ async function run() {
     assert.equal((await (await firstSend).json()).sent, true);
     saveSummary('with-summary', savedResult);
 
+    // The confirmed retries above ran through the API. Read the resulting ready state.
+    await page.reload();
+    await sendButton.waitFor();
     const beforeTimeout = calls.length;
     hold = new Promise(resolve => { release = resolve; });
     const timeoutStarted = new Promise(resolve => { notify = resolve; });

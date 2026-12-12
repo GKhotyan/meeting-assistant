@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { chromium } = require('playwright');
 const { Controller } = require('../dist/src/core/meetings/controller');
+const { CompatibleModelSettings } = require('../dist/src/infrastructure/settings/compatible-models');
 const { createApp } = require('../dist/src/server/app');
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () =>
@@ -38,6 +39,14 @@ async function run() {
       }));
       writeFileSync(join(dir, screenshot.name), Buffer.from([255, 216, 255, 217]));
     }
+    const profile = new CompatibleModelSettings(root).save(undefined, {
+      name: 'Preview', baseUrl: 'https://preview.invalid/v1', model: 'review-model',
+    });
+    const summaryPath = join(root, 'recordings', 'with-frames', 'summary.json');
+    const result = { provider: profile.id, model: 'old', text: 'Checkout remains <open>.', prompt: '',
+      createdAt: '2026-11-30T01:00:00Z', transcriptHash: 'fixture' };
+    writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result }));
+    const previewCalls = [];
     const analysisDirectory = join(root, 'plugins', 'ai-screen-analysis');
     mkdirSync(analysisDirectory, { recursive: true });
     function saveAiReport(id) {
@@ -92,6 +101,11 @@ async function run() {
     const pim = controller.projects.create('PIM');
     const hrm = controller.projects.create('HRM');
     app = createApp(controller, { publicDir: join(__dirname, '../public'), password: 'app-fixture',
+      aiFetch: async (target, init) => {
+        previewCalls.push([String(target), JSON.parse(init.body).model]);
+        const content = JSON.stringify({ issues: [{ issueKey: 'ABC-1', text: 'Keep checkout open.', evidence: result.text }] });
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+      },
       jiraFetch: (url, init) => {
         const target = new URL(url);
         assert.equal(target.origin, 'https://team.atlassian.net');
@@ -307,6 +321,34 @@ async function run() {
     await open('with-frames');
     await fetchButton.waitFor();
     await page.getByText('Checkout', { exact: true }).waitFor();
+
+    const previewTab = page.getByRole('tab', { name: 'Prepare Jira updates', exact: true });
+    await previewTab.click();
+    const prepare = page.getByRole('button', { name: 'Prepare updates', exact: true });
+    await page.getByText(/https:\/\/preview.invalid\/v1\/chat\/completions/).waitFor();
+    const dialogs = [];
+    page.once('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
+    await prepare.click();
+    assert.match(dialogs[0], /preview.invalid/);
+    assert.match(dialogs[0], /review-model/);
+    assert.deepEqual(previewCalls, []);
+    page.once('dialog', dialog => dialog.accept());
+    await prepare.click();
+    await page.getByText('Keep checkout open.', { exact: true }).waitFor();
+    assert.deepEqual(previewCalls, [['https://preview.invalid/v1/chat/completions', 'review-model']]);
+
+    const update = page.locator('.jira-issues li').filter({ hasText: 'Keep checkout open.' });
+    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
+    assert.equal(await update.locator('open').count(), 0);
+    await page.getByText(/Check that each quote supports/).waitFor();
+    await page.getByText(/saved summary is out of date/i).waitFor();
+    writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result: { ...result, text: 'Changed summary' } }));
+    await page.reload();
+    await page.getByText(/preview is out of date/i).waitFor();
+    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
+    assert.equal(await prepare.isEnabled(), true);
+    assert.equal(previewCalls.length, 1);
+    assert.equal(calls.length, disabledCalls);
 
     const projectUrl = project => url + '/#project/' + project.id;
     await page.goto(projectUrl(pim));

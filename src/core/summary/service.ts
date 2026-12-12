@@ -1,7 +1,7 @@
 import type { EventSink, SummaryExtensions, ContextFragment, SummaryContext } from '../../plugin-sdk';
 import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { MeetingReader } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import type { AIProvider, LLMProvider } from '../../providers/llm/types';
@@ -35,7 +35,16 @@ function isSavedTextResult(result: unknown): boolean {
         typeof result.transcriptHash === 'string';
 }
 
+export function summaryConnectionRevision(provider: LLMProvider, model: string, effort: string) {
+    const target = provider.destination;
+    if (!target) return;
+    return createHash('sha256').update(JSON.stringify([
+        provider.id, target.endpoint, target.revision, model, effort,
+    ])).digest('hex');
+}
+
 interface Provenance {
+    connectionRevision?: string;
     provider: AIProvider;
     providerName?: string;
     model: string;
@@ -222,7 +231,9 @@ export class Summaries {
         const saved = this.get(id);
         if (saved.result && !('regenerate' in raw && raw.regenerate))
             throw new AppError(409, 'Confirm Generate again to replace the saved summary. Provider charges may apply.');
+        const connectionRevision = summaryConnectionRevision(selectedProvider, model, effort);
         const job: Provenance = { provider, model, effort,
+            ...(connectionRevision && { connectionRevision }),
             ...(preferences.name && { providerName: preferences.name }),
             ...instructions,
             transcriptHash, transcriptCreatedAt: transcript.createdAt, audioFile: transcript.audioFile };

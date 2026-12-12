@@ -78,8 +78,8 @@ export function createPluginContext(
     },
     summaries: {
       get(meetingId) {
-        const result = summaries.get(meetingId).result;
-        return result ? Object.freeze({ text: result.text, createdAt: result.createdAt }) : undefined;
+        const { result, stale } = summaries.get(meetingId);
+        return result ? Object.freeze({ text: result.text, createdAt: result.createdAt, ...(stale && { stale }) }) : undefined;
       },
     },
     settings: { get: () => Object.freeze(settings()) },

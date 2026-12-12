@@ -82,9 +82,11 @@ On a project page, open **Jira**, enter a Jira project key and choose **Save pro
 
 ### Jira update previews
 
-After saving a summary and using **Fetch issues** on the meeting's **Jira** tab, open the separate **Prepare Jira updates** tab and click **Prepare updates**. The plugin sends the saved summary and the chosen source's cached issue titles, statuses and descriptions to the AI model that generated the summary. Issues with unavailable or truncated descriptions are skipped. The preview lists issue keys and proposed text, and it is saved locally for the same summary and issue snapshots. Opening the tab reads the preview. Only the button starts generation.
+After saving a summary and using **Fetch issues** on the meeting's **Jira** tab, open **Prepare Jira updates**. Review the model and endpoint before selecting **Prepare updates**. This sends the saved summary and the chosen source's cached issue titles, statuses and descriptions to the displayed model. Issues with unavailable or truncated descriptions are skipped. Opening the tab only reads local data.
 
-The host provides text analysis to Jira through the Plugin SDK. The Jira plugin owns the comparison prompt, result validation and scoped draft storage. It accepts only issue keys from the fetched snapshot and requires each proposal to be supported by a quotation from the summary.
+The host compares the summary's saved connection revision with the current destination. If the revision is missing or differs, the operator must confirm the displayed endpoint and model. The server checks the confirmation again before generation. A compatible profile uses its current model after confirmation. Rotating only the API key preserves the revision.
+
+The Jira plugin stores local previews and accepts only keys from the fetched snapshot. Each new proposal includes a verbatim quote from the summary containing at least one letter or number. Review the quote in context to decide whether it supports the proposal. The check cannot establish meaning. Older previews may lack quotes. The tab flags outdated summaries and previews whose saved summary or Jira snapshot has changed. Changes on Jira itself become visible only after another fetch.
 
 In **Schedule → Automation**, **Prepare Jira updates** remains a disabled option after **Fetch Jira issues**. A future workflow will run **Fetch Jira issues**, **Generate summary**, and **Prepare Jira updates** in that order. Publishing to a comment or a specific field remains a separate future operation.
 
@@ -94,7 +96,7 @@ In **Settings → Plugins**, enable **Outgoing Webhooks** and save an n8n webhoo
 
 The **Meeting Analyzer → n8n** profile sends `meeting_key`, `summary` and `model` by default. The meeting key uses the saved meeting title and its creation date in UTC+3. The model comes from the saved summary and is `null` when the result has no model ID. Use the mapping table to select fields or rename JSON keys. The preview uses sample data. Select **Reset to profile** and save to restore the default mapping.
 
-The meeting's **Webhook** tab is visible when Outgoing Webhooks is enabled and becomes available once the meeting has a saved summary. Select **Send to n8n** after saving a webhook connection. The server allows one in-flight POST per meeting and saved summary version. If a timeout, connection loss, or app interruption leaves delivery unconfirmed, the app remembers that state for the meeting, summary version, and webhook URL across restarts. **Send again** requires explicit confirmation because the previous POST may have started the n8n workflow. The warning clears when the app records a successful response. Redirects and automatic retries are disabled.
+The meeting's **Webhook** tab is visible when Outgoing Webhooks is enabled and becomes available once the meeting has a saved summary. Select **Send to n8n** after saving a webhook connection. The server allows one in-flight POST per meeting and saved summary version. If a timeout, connection loss, app interruption or ambiguous response (including HTTP 408, redirects and 5xx) leaves delivery unconfirmed, the app remembers that state for the meeting, summary version, and webhook URL across restarts. **Send again** requires explicit confirmation because the previous POST may have started the n8n workflow. The warning clears only when the app records a successful response. A rejected retry cannot resolve an earlier uncertain attempt. Redirects and automatic retries are disabled.
 
 ## Verification
 

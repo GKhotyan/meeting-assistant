@@ -13,12 +13,14 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   prepare.type = 'button';
   const actions = node('div', '', 'jira-fetch-actions');
   actions.append(picker, prepare);
-  const help = node('p', 'Uses the AI model that generated the saved summary. Provider charges may apply.', 'muted');
+  const help = node('p', '', 'muted');
   const feedback = node('p', '', 'muted');
   feedback.setAttribute('role', 'status');
   const skipped = node('p', '', 'muted');
+  const warning = node('p', '', 'error');
+  const review = node('p', 'Check that each quote supports the proposed update. The app checks only that the quote appears in the summary. Nothing is posted to Jira.', 'muted');
   const results = node('ul', '', 'jira-issues');
-  element.append(actions, help, feedback, skipped, results);
+  element.append(actions, help, warning, feedback, skipped, review, results);
 
   let state, timer, error = '', starting = false, displayed;
   const selected = () => state?.sources.find(source => source.id === picker.value);
@@ -26,13 +28,24 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     const source = selected();
     picker.hidden = !state || state.sources.length < 2;
     picker.disabled = starting;
-    prepare.disabled = starting || !!state?.busy || !source?.ready;
+    const target = state?.destination;
+    prepare.disabled = starting || !!state?.busy || !source?.ready || !target || source.status === 'completed';
+    help.textContent = target ?
+      'Send the saved summary and cached Jira details to ' + target.model + ' at ' + target.endpoint + '. Provider charges may apply.' :
+      state?.hasSummary ? 'Configure the saved summary provider in AI settings.' : '';
+    help.hidden = !help.textContent;
     feedback.className = error || source?.status === 'failed' ? 'error' : 'muted';
     const draft = source?.draft;
+    warning.textContent = [
+      state?.summaryStale && 'The saved summary is out of date. Review the transcript and summary instructions.',
+      source?.stale && 'This preview is out of date. The saved summary or Jira issues changed or are unavailable.',
+    ].filter(Boolean).join(' ');
+    warning.hidden = !warning.textContent;
+    review.hidden = !draft?.issues.length;
     const message = error || (starting || source?.status === 'running' ? 'Preparing Jira updates…' :
       !state ? 'Loading saved Jira issues…' :
       !state.hasSummary ? 'Generate a summary for this meeting first.' :
-      source?.error || (draft ? draft.issues.length ? '' : 'No new updates found for these issues.' :
+      source?.error || (draft && !source.stale ? draft.issues.length ? '' : 'No new updates found for these issues.' :
         state.busy ? 'Another Jira update preview is being prepared.' :
         !source?.ready ? 'Use Fetch issues on the Jira tab to load issues with complete descriptions.' : ''));
     if (feedback.textContent !== message) feedback.textContent = message;
@@ -42,9 +55,15 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     const key = draft ? JSON.stringify(draft) : '';
     if (key !== displayed) {
       displayed = key;
-      results.replaceChildren(...(draft?.issues ?? []).map(({ issueKey, text }) => {
+      results.replaceChildren(...(draft?.issues ?? []).map(({ issueKey, text, evidence }) => {
         const row = node('li');
         row.append(node('strong', issueKey), node('p', text, 'jira-update-text'));
+        if (evidence) {
+          row.append(node('span', 'Quote from the saved summary', 'muted'),
+            node('blockquote', evidence, 'jira-update-text'));
+        } else {
+          row.append(node('span', 'No quote was saved with this older preview.', 'muted'));
+        }
         return row;
       }));
     }
@@ -80,11 +99,14 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   picker.addEventListener('change', () => { error = ''; render(); }, { signal });
   prepare.addEventListener('click', async () => {
     if (prepare.disabled || signal.aborted) return;
+    const { endpoint, model, confirmation } = state.destination;
+    if (confirmation && !window.confirm('The original AI connection is unknown or has changed. Send the saved summary and cached Jira details to ' +
+      model + ' at ' + endpoint + '? Provider charges may apply.')) return;
     starting = true;
     error = '';
     render();
     try {
-      const next = await api(path, 'POST', { source: picker.value }, signal);
+      const next = await api(path, 'POST', { source: picker.value, confirmation }, signal);
       if (!signal.aborted) apply(next);
     } catch (failure) {
       if (!signal.aborted) error = failure.message;
