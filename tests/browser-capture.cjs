@@ -1,4 +1,4 @@
-// Run inside the built image: node /tmp/browser-capture.cjs
+// Run inside the built image with Xvfb and PulseAudio started.
 const { chromium } = require("/app/node_modules/playwright");
 const { createAudioRecorder } = require("/app/dist/src/worker/audio");
 const { mkdtempSync } = require("node:fs");
