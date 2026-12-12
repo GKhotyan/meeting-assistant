@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { appendFileSync, mkdtempSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
@@ -65,9 +66,21 @@ async function run() {
           summary: 'Delivery check', status: { name: 'In Progress' }, description: 'Private fixture description',
         } });
       },
-      aiFetch: async (_, options) => {
+      aiFetch: async (url, options) => {
+        const request = JSON.parse(options.body);
+        if (request.messages.some(item => Array.isArray(item.content))) {
+          mark('vision');
+          assert.equal(request.model, 'glm-5.3-flash');
+          assert.deepEqual(request.response_format, { type: 'json_object' });
+          return Response.json({ choices: [{ message: {
+            content: '{"addressBarKey":"ABC-44","issueHeaderKey":null}',
+          }, finish_reason: 'stop' }] });
+        }
         mark('summary');
-        llmInputs.push(...JSON.parse(options.body).messages.map(item => item.content));
+        assert.equal(new URL(url).hostname, 'api.z.ai');
+        assert.equal(request.model, 'glm-5.3-flashx');
+        assert.equal(request.reasoning_effort, 'low');
+        llmInputs.push(...request.messages.map(item => item.content));
         return Response.json({ choices: [{ message: { content: 'Delivery summarized.' }, finish_reason: 'stop' }] });
       },
     });
@@ -144,17 +157,24 @@ async function run() {
 
     await put('/api/settings/deepgram', { apiKey: 'deepgram-fixture' });
     await put('/api/settings/ai', { provider: 'openai', model: 'gpt-4.1', apiKey: 'ai-fixture' });
+    await put('/api/settings/ai', { provider: 'zai', model: 'glm-4.7', apiKey: 'fixture-zai', activate: false });
+    await put('/api/schedules/' + scheduler.list()[0].id, { summaryModel: { provider: 'zai', model: 'glm-5.3-flashx', effort: 'low' } });
     await put('/api/plugins/jira/connection', { baseUrl: 'https://fixture.atlassian.net', email: 'fixture@example.com', apiToken: 'jira-fixture' });
     await put('/api/plugins/outgoing-webhooks/connection', { url: target + '/webhook/fixture', token: 'n8n-fixture',
-      mapping: [{ field: 'summary', key: 'summary' }] });
+      mapping: [{ field: 'summary', key: 'summary' }, { field: 'model', key: 'model' }] });
+    await toggle('ai-screen-analysis', true);
 
-    const finish = (id, worker) => {
+    const tabs = page.getByRole('tablist', { name: 'Meeting information' });
+    const tabWeights = () => tabs.getByRole('tab').evaluateAll(elements => elements
+      .map(element => [element.textContent, Number(getComputedStyle(element).fontWeight)]));
+    const finish = (id, worker, screenshot = Buffer.from('fake')) => {
       const dir = controller.getSessionDirectory(id);
       writeFileSync(join(dir, 'audio.webm'), 'audio');
-      writeFileSync(join(dir, 'shot.jpg'), 'fake');
+      writeFileSync(join(dir, 'shot.jpg'), screenshot);
+      writeFileSync(join(dir, 'shot.jpg.json'), JSON.stringify({ capturedAtMs: now.getTime() + 2000, audioOffsetMs: 2000 }));
       worker.emit('message', { type: 'done', files: [
         { id: 'audio', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: 5 },
-        { id: 'shot', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: 4 },
+        { id: 'shot', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: screenshot.length },
       ] });
       worker.emit('exit', 0);
     };
@@ -169,18 +189,26 @@ async function run() {
       const fetchIssues = page.getByRole('button', { name: 'Fetch issues' });
       await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
       assert.equal(await fetchIssues.isDisabled(), true);
+      assert.equal((await tabWeights()).find(([title]) => title === 'Summary')[1], 750, 'Pending workflow steps are highlighted');
     } finally { releaseJira(); }
     await page.getByText('Delivery check', { exact: true }).waitFor();
     await page.locator('#meeting-automation').filter({ hasText: 'Completed' }).waitFor();
-    assert.deepEqual(jiraFields, ['summary,status']);
+    assert.deepEqual(await tabWeights(), [
+      ['Recording', 600], ['Transcription', 750], ['OCR', 750], ['AI Screen Analysis', 600],
+      ['Jira', 750], ['Summary', 750], ['Webhook', 750],
+    ]);
+    await tabs.getByRole('tab', { name: 'Summary', exact: true }).press('ArrowRight');
+    await page.waitForURL('**/plugin-outgoing-webhooks-delivery');
+    assert.deepEqual(jiraFields, ['summary,status,description']);
     await page.reload();
+    await tabs.getByRole('tab', { name: 'Jira', exact: true }).click();
     await page.getByText('Delivery check', { exact: true }).waitFor();
-    assert.deepEqual(jiraFields, ['summary,status'], 'opening saved workflow results does not fetch again');
+    assert.deepEqual(jiraFields, ['summary,status,description'], 'opening saved workflow results does not fetch again');
     assert.equal(readFileSync(log, 'utf8'), 'deepgram\nocr\njira\nsummary\nn8n\n');
     const context = llmInputs.join('\n');
-    for (const data of ['ABC-42', 'Delivery check', 'In Progress', 'firstSeenUnixMs', '1792998002000', 'audioStartOffsetMs', '2000', 'endEstimated']) assert.ok(context.includes(data), data);
-    assert.ok(!context.includes('Private fixture description'));
-    assert.deepEqual(delivered, [{ summary: 'Delivery summarized.' }]);
+    for (const data of ['ABC-42', 'Delivery check', 'In Progress', 'Private fixture description', 'firstSeenUnixMs', '1792998002000', 'audioStartOffsetMs', '2000', 'endEstimated']) assert.ok(context.includes(data), data);
+    assert.equal(context.split('Private fixture description').length - 1, 1, 'cached Jira details are included once');
+    assert.deepEqual(delivered, [{ summary: 'Delivery summarized.', model: 'glm-5.3-flashx' }]);
 
     await toggle('jira', false);
     now = new Date('2026-11-02T07:00:00Z');
@@ -193,6 +221,7 @@ async function run() {
     const failed = (await (await page.request.get(base + '/api/sessions/' + next)).json()).automation;
     assert.equal(failed.currentStep, 'jira:issues');
     assert.deepEqual(failed.completed, ['core:deepgram', 'screen-ocr:analyze']);
+    assert.equal((await tabWeights()).find(([title]) => title === 'Summary')[1], 750);
     assert.equal(readFileSync(log, 'utf8'), 'deepgram\nocr\njira\nsummary\nn8n\ndeepgram\nocr\n');
     scheduler.update(scheduler.list()[0].id, { automation: { ...workflow, enabled: false } });
     await page.getByRole('tab', { name: 'Schedule', exact: true }).click();
@@ -203,7 +232,58 @@ async function run() {
     rmSync(join(root, 'plugins', 'jira', snapshot));
     await page.goto(base + '/#meeting/' + id + '/plugin-jira-issues');
     await page.getByText('Delivery check', { exact: true }).waitFor();
-    assert.deepEqual(jiraFields, ['summary,status', 'summary,status,description']);
+    assert.deepEqual(jiraFields, ['summary,status,description', 'summary,status,description']);
+
+    assert.ok((await catalog()).includes('ai-screen-analysis:analyze'));
+    await put('/api/settings/ai', { provider: 'zai', model: 'glm-5.3-flash', apiKey: 'vision-fixture', activate: false });
+    const modelPath = '/api/plugins/ai-screen-analysis/model';
+    const vision = (await (await page.request.get(base + modelPath)).json()).models.find(model => model.id === 'zai' && model.model === 'glm-5.3-flash');
+    await put(modelPath, { provider: vision.id, selection: vision.selection });
+    await page.goto(base + '/#schedule');
+    await card.getByText('Automation: Off', { exact: true }).waitFor();
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    if (!(await picker.isVisible())) await block.locator('summary').click();
+    for (const step of ['Screen OCR', 'Fetch Jira issues', 'Send summary to n8n'])
+      await block.getByRole('button', { name: 'Remove ' + step, exact: true }).click();
+    await add('ai-screen-analysis:analyze');
+    assert.equal(await scenario.inputValue(), 'jira-issue-keys');
+    await block.getByRole('button', { name: 'Move AI Screen Analysis up' }).click();
+    await block.getByRole('switch').check();
+    await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await card.getByText('Automation: Deepgram transcription → AI Screen Analysis (Extract Jira issue keys) → Generate summary', { exact: true }).waitFor();
+    assert.ok(!readFileSync(log, 'utf8').includes('vision'), 'saving the schedule never starts vision analysis');
+    now = new Date('2026-11-09T07:00:00Z');
+    await scheduler.tick();
+    const visionMeeting = scheduler.list()[0].lastRun.sessionId;
+    const screenshot = execFileSync(process.env.FFMPEG || 'ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=32x32', '-frames:v', '1',
+      '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+    ]);
+    finish(visionMeeting, workers[2], screenshot);
+    const visionMeetingUrl = base + '/api/sessions/' + visionMeeting;
+    let releaseMeeting;
+    const holdMeeting = new Promise(resolve => { releaseMeeting = resolve; });
+    await page.route(visionMeetingUrl, async route => {
+      await holdMeeting;
+      await route.continue();
+    }, { times: 1 });
+    const requested = page.waitForRequest(visionMeetingUrl);
+    const automationStatus = page.locator('#meeting-automation');
+    try {
+      await page.goto(base + '/#meeting/' + visionMeeting + '/recording');
+      await requested;
+      assert.equal(await automationStatus.isVisible(), false, 'the previous meeting status must be hidden while the new meeting loads');
+    } finally { releaseMeeting(); }
+    await automationStatus.filter({ hasText: 'Completed' }).waitFor();
+    const weights = new Map(await tabWeights());
+    assert.equal(weights.get('AI Screen Analysis'), 750);
+    assert.equal(weights.get('OCR'), 600);
+    assert.ok(readFileSync(log, 'utf8').endsWith('deepgram\nvision\nsummary\n'));
+    assert.match(llmInputs.at(-1), /ABC-44.*audioStartOffsetMs/);
+    const analysis = await (await page.request.get(base + '/api/plugins/ai-screen-analysis/jira-issue-keys?meetingId=' + visionMeeting)).json();
+    assert.equal(analysis.result.model, 'glm-5.3-flash');
+    await toggle('ai-screen-analysis', false);
+    assert.ok(!(await catalog()).includes('ai-screen-analysis:analyze'));
     assert.deepEqual(errors, []);
     console.log('AUTOMATION_BROWSER_PASS');
   } finally {

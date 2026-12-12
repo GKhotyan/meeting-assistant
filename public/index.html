@@ -12,6 +12,8 @@
 <script defer src="/schedule-automation.js"></script>
 <script defer src="/project-overview.js"></script>
 <script defer src="/projects.js"></script>
+<script defer src="/compatible-model-settings.js"></script>
+<script defer src="/llm-statistic.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/ai-settings.js"></script>
 <script defer src="/local-stt-settings.js"></script>
@@ -34,6 +36,7 @@
     <a href="#settings/zoom">Zoom account</a>
     <a href="#settings/transcription">Transcription models</a>
     <a href="#settings/ai">AI models</a>
+    <a href="#settings/llm-statistic">LLM Statistic</a>
     <a href="#settings/storage">Storage</a>
   </nav>
   <div class="sidebar-bottom"><span class="local-dot"></span> Your files, your storage<p>Self-hosted. Always yours.</p></div>
@@ -101,7 +104,11 @@
     <p id="meeting-automation" class="muted" role="status" hidden></p>
     <div id="meeting-project-area" hidden>
       <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
-      <p id="meeting-project-inherited" hidden>Project: <span id="meeting-project-value"></span> · Set by schedule · <a id="meeting-edit-schedule">Edit schedule</a></p>
+      <p id="meeting-project-inherited" hidden>
+        <span class="meeting-project-caption">Project: <span id="meeting-project-value"></span></span>
+        <span class="muted">Set by schedule</span>
+        <a id="meeting-edit-schedule" class="secondary">Edit schedule</a>
+      </p>
       <span id="meeting-project-feedback" role="status"></span>
     </div>
     <p id="meeting-error" class="error" role="status"></p>
@@ -177,16 +184,28 @@
             <label>Recording mode<select id="schedule-mode"><option value="video">Full video</option><option value="screenshots">Screenshots every 15 seconds</option><option value="audio">Audio only</option></select></label>
             <p class="muted">Missed launches are skipped after one minute; they are never queued for later.</p>
             <details id="schedule-summary" class="summary-instructions">
-              <summary>Summary instructions (prompt) <span id="schedule-summary-state" class="instruction-state">Default instructions</span></summary>
+              <summary>Summary <span id="schedule-summary-state" class="instruction-state">Default instructions</span></summary>
               <div class="summary-instructions-body">
-                <p id="schedule-ai-provider" class="muted">Uses the provider and model saved in AI settings.</p>
+                <label for="schedule-summary-provider">Summary provider for this meeting</label>
+                <select id="schedule-summary-provider" aria-describedby="schedule-ai-provider"><option value="">Use AI settings default</option></select>
+                <div id="schedule-summary-model-field" hidden>
+                  <label for="schedule-summary-model-preset">Summary model preset</label>
+                  <select id="schedule-summary-model-preset"><option value="">Custom model ID</option></select>
+                  <label for="schedule-summary-model">Summary model ID</label>
+                  <input id="schedule-summary-model" maxlength="128" autocomplete="off" spellcheck="false" />
+                </div>
+                <div id="schedule-summary-effort-field" hidden>
+                  <label for="schedule-summary-effort">Reasoning effort</label>
+                  <select id="schedule-summary-effort"><option value="default">Model default</option></select>
+                </div>
+                <p id="schedule-ai-provider" class="muted" role="status">Uses the provider and model saved in AI settings.</p>
                 <a class="summary-settings-link" href="#settings/ai">Manage AI settings</a>
-                <label for="schedule-prompt" class="sr-only">Summary prompt</label>
+                <label for="schedule-prompt">Summary prompt</label>
                 <p id="schedule-prompt-help" class="muted">Describe what the summary should focus on, its structure, and output language. Leave empty to use the default instructions.</p>
                 <textarea id="schedule-prompt" rows="10" maxlength="8000" aria-describedby="schedule-prompt-help schedule-prompt-count" placeholder="For example: Summarize decisions, action items, owners, and open questions."></textarea>
                 <p id="schedule-prompt-count" class="prompt-count">0 / 8,000 characters</p>
                 <div class="actions"><button id="schedule-prompt-example" type="button" class="secondary">Insert example</button><button id="schedule-prompt-expand" type="button" class="secondary">Expand editor</button></div>
-                <p class="muted">These instructions apply the next time you generate or regenerate a summary for a linked recording, including existing recordings. Saving does not send meeting content to an AI provider or change saved summaries.</p>
+                <p class="muted">The model and instructions apply the next time a summary is generated for a linked recording, including existing recordings.</p>
                 <p id="schedule-prompt-feedback" role="status" aria-live="polite"></p>
               </div>
             </details>
@@ -318,9 +337,32 @@
         </div>
       </dialog>
     </section>
+    <section class="settings-card" data-settings-section="llm-statistic" aria-labelledby="llm-statistic-title" hidden>
+      <div class="section-title">
+        <div>
+          <h2 id="llm-statistic-title">LLM Statistic</h2>
+          <p class="muted">All-time token usage reported by providers for requests made through this installation since tracking began.</p>
+        </div>
+        <button class="secondary" id="llm-statistic-refresh" type="button">Refresh</button>
+      </div>
+      <p class="muted" id="llm-statistic-status" role="status"></p>
+      <div id="llm-statistic-results" hidden>
+        <div class="overview llm-usage-overview">
+          <div><div><span class="metric" id="llm-input-tokens"></span><span class="metric-label">Input tokens</span></div></div>
+          <div><div><span class="metric" id="llm-output-tokens"></span><span class="metric-label">Output tokens</span></div></div>
+          <div><div><span class="metric" id="llm-total-tokens"></span><span class="metric-label">Total tokens</span></div></div>
+        </div>
+        <div class="llm-usage-table" role="region" aria-label="Token usage by provider and model" tabindex="0">
+          <table aria-label="Token usage by provider and model">
+            <thead><tr><th scope="col">Provider and model</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Total</th></tr></thead>
+            <tbody id="llm-statistic-models"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
     <section id="ai-settings" class="integration-settings ai-settings settings-card" data-settings-section="ai" aria-labelledby="ai-title" hidden>
       <h2 id="ai-title">AI models</h2>
-      <p class="muted">Configure both providers independently, then choose which one generates meeting summaries.</p>
+      <p class="muted">Manage model connections and choose the default for meeting summaries. You can set a different model for a recurring meeting in Schedule.</p>
       <form id="ai-provider-form" class="ai-selection">
         <label for="ai-provider">Summary provider</label>
         <div class="actions"><select id="ai-provider" disabled><option value="openai">OpenAI</option><option value="zai">z.ai</option></select><button id="ai-apply-provider" type="submit" disabled>Apply provider</button></div>
@@ -364,6 +406,52 @@
         </form>
       </div>
       <p class="muted">Model availability depends on your provider account. Checking a connection lists models without sending meeting content or saving changes. It does not verify generation permissions or balance.</p>
+      <section class="compatible-model-settings" aria-labelledby="compatible-model-title">
+        <div class="compatible-model-header">
+          <div>
+            <h3 id="compatible-model-title">OpenAI-compatible models</h3>
+            <p class="muted">Save connections to your own model servers.</p>
+          </div>
+          <button id="compatible-model-add" type="button" disabled>Add model</button>
+        </div>
+        <form id="compatible-model-form" class="ai-provider-card" aria-labelledby="compatible-model-form-title" hidden>
+          <h3 id="compatible-model-form-title">Add model</h3>
+          <fieldset id="compatible-model-fields">
+            <label for="compatible-model-name">Display name</label>
+            <input id="compatible-model-name" type="text" maxlength="80" required />
+            <label for="compatible-model-url">Base URL</label>
+            <input id="compatible-model-url" type="url" maxlength="2048" placeholder="http://ollama:11434/v1" aria-describedby="compatible-model-url-help" required autocomplete="off" spellcheck="false" />
+            <p id="compatible-model-url-help" class="muted">Use the API base URL reachable from this server.</p>
+            <label for="compatible-model-id">Model ID</label>
+            <input id="compatible-model-id" type="text" maxlength="128" placeholder="gemma4:12b" required autocomplete="off" spellcheck="false" />
+            <label for="compatible-model-key">API key (optional)</label>
+            <input id="compatible-model-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="compatible-model-key-help" />
+            <p id="compatible-model-key-help" class="muted">API keys are encrypted on this server.</p>
+            <label id="compatible-model-clear-label" class="compatible-model-clear" hidden><input id="compatible-model-clear" type="checkbox" /> Remove saved API key</label>
+            <div class="actions">
+              <button type="submit">Save model</button>
+              <button id="compatible-model-check" class="secondary" type="button">Check connection</button>
+              <button id="compatible-model-cancel" class="secondary" type="button">Cancel</button>
+            </div>
+          </fieldset>
+        </form>
+        <p id="compatible-model-status" class="muted" role="status">Loading models…</p>
+        <button id="compatible-model-retry" class="secondary" type="button" hidden>Retry loading</button>
+        <ul id="compatible-model-list" class="compatible-model-list" role="list"></ul>
+        <template id="compatible-model-row">
+          <li class="compatible-model-row">
+            <div>
+              <h4></h4>
+              <p class="compatible-model-info muted"></p>
+              <p class="compatible-model-key-state muted"></p>
+            </div>
+            <div class="actions">
+              <button class="secondary" type="button" data-action="edit">Edit</button>
+              <button class="secondary" type="button" data-action="remove">Remove</button>
+            </div>
+          </li>
+        </template>
+      </section>
     </section>
   </section>
   <footer><span id="connection">Connecting…</span><span>Meeting Assistant <span aria-hidden="true">·</span> Your conversations, on your terms.</span></footer>

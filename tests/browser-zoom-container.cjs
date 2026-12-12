@@ -11,7 +11,13 @@ const {createApp}=require('../dist/src/server/app.js');
  const probeContext=await browser.newContext();
  await probeContext.route('https://zoom.us/profile',route=>route.fulfill({contentType:'text/html',body:`<body>Profile Edit shell<script>setTimeout(()=>{document.body.innerHTML='<div id="common-header-profile-avatar"></div><div id="UserProfile_profile-info">Personal Meeting ID</div><h4 id="sign-in-email-label">Sign-In Email</h4>';},400);</script></body>`}));
  const {verifyContext}=require('../dist/src/providers/meeting/zoom/authentication.js');
- try {assert.equal(await verifyContext(probeContext),true,'Wait for actual signed-in controls instead of the initial profile shell');} finally{await probeContext.close();}
+ try {
+  assert.equal(await verifyContext(probeContext,async()=>assert.fail('Signed-in profile should not need a capture')),true,'Wait for actual signed-in controls instead of the initial profile shell');
+  await probeContext.route('https://zoom.us/profile',route=>route.fulfill({contentType:'text/html',body:'<input type="password">'}));
+  let captured=false;
+  assert.equal(await verifyContext(probeContext,async page=>{captured=await page.locator('input[type=password]').isVisible();}),false);
+  assert.equal(captured,true,'Capture the failed profile probe before its page closes');
+ } finally{await probeContext.close();}
  const loginContext=await browser.newContext();
  await loginContext.route('https://zoom.us/signin',route=>route.fulfill({contentType:'text/html',body:`<input type="email" id="email"><input type="password"><button onclick="document.body.dataset.submitted='true'">Sign In</button>`}));
  const loginPage=await loginContext.newPage();const {submitZoomCredentials}=require('../dist/src/providers/meeting/zoom/login-browser.js');
@@ -20,6 +26,25 @@ const {createApp}=require('../dist/src/server/app.js');
  await loginContext.route('https://zoom.us/signin',route=>route.fulfill({contentType:'text/html',body:`<input type="email" id="email"><button>Next</button><script>document.querySelector('button').onclick=()=>{document.body.innerHTML='<input type="password"><button>Sign In</button>';document.querySelector('button').onclick=()=>document.body.dataset.submitted=String(document.querySelector('input').value.length>0);};</script>`}));
  await submitZoomCredentials(loginPage,'bot@example.com','fixture-password');
  assert.equal(await loginPage.locator('body').getAttribute('data-submitted'),'true');
+ for (const useOneTrust of [true,false]) {
+  await loginContext.route('https://zoom.us/signin',route=>route.fulfill({contentType:'text/html',body:`
+   <input type="email" id="email"><button id="next">Next</button>
+   <div id="consent" hidden style="position:fixed;inset:0;background:white;z-index:10">
+    ${useOneTrust ? '<button id="onetrust-reject-all-handler">Decline Cookies</button><button id="onetrust-accept-btn-handler">Accept Cookies</button>' : '<button>Accept All Cookies</button>'}
+   </div>
+   <script>
+    const consent = document.querySelector('#consent');
+    document.querySelector('#email').addEventListener('input', () => { consent.hidden = false; }, { once: true });
+    consent.addEventListener('click', event => { document.body.dataset.consent = event.target.textContent; consent.hidden = true; });
+    document.querySelector('#next').onclick = () => {
+     document.querySelector('#next').outerHTML = '<input type="password"><button id="sign-in">Sign In</button>';
+     document.querySelector('#sign-in').onclick = () => { document.body.dataset.submitted = 'true'; };
+    };
+   </script>`}));
+  await submitZoomCredentials(loginPage,'bot@example.com','fixture-password');
+  assert.equal(await loginPage.locator('body').getAttribute('data-submitted'),'true');
+  assert.equal(await loginPage.locator('body').getAttribute('data-consent'),useOneTrust?'Decline Cookies':'Accept All Cookies');
+ }
  await loginContext.close();
  const namesContext=await browser.newContext();const namesPage=await namesContext.newPage();
  const {applyMeetingName,setPreJoinName}=require('../dist/src/providers/meeting/zoom/meeting-name.js');

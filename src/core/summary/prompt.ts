@@ -1,6 +1,6 @@
 import { AppError } from '../meetings/types';
 export const SUMMARY_PROMPT_LIMIT = 8000;
-export const DEFAULT_SUMMARY_PROMPT = `Summarize the meeting using only the provided transcript. Write in the primary language of the meeting.
+export const DEFAULT_SUMMARY_PROMPT = `Summarize what was said in the meeting. Write in the primary language of the meeting.
 
 Use these sections:
 - Key points: the main topics and relevant context.

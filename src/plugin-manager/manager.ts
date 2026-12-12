@@ -4,6 +4,15 @@ import { PluginRegistry } from './registry';
 import { PluginStateStore, type PluginState } from './state-store';
 import { bounded } from './hook-runner';
 import { AppError } from '../core/meetings/types';
+
+function fragmentMetadata(item: Omit<ContextFragment, 'pluginId'>) {
+    return {
+        ...(typeof item.kind === 'string' && /^[a-z][a-z0-9-]{0,79}$/.test(item.kind) && { kind: item.kind }),
+        ...(item.finalOnly === true && { finalOnly: true as const }),
+        ...(item.includeTranscriptTiming === true && { includeTranscriptTiming: true as const }),
+    };
+}
+
 export class PluginManager {
     private registry: PluginRegistry;
     private store: PluginStateStore;
@@ -147,7 +156,10 @@ export class PluginManager {
                     if (!item || typeof item.source !== 'string' || typeof item.content !== 'string' || !item.content.trim())
                         continue;
                     const links = Array.isArray(item.links) ? item.links.filter(link => typeof link === 'string' && link.length <= 2048 && /^https?:\/\//.test(link)).slice(0, 8) : undefined;
-                    const fragment = { pluginId: id, source: item.source, content: item.content, ...(links?.length ? { links } : {}) };
+                    const fragment: ContextFragment = {
+                        pluginId: id, source: item.source, content: item.content,
+                        ...(links?.length ? { links } : {}), ...fragmentMetadata(item),
+                    };
                     const size = Buffer.byteLength(JSON.stringify(fragment));
                     if (size > 8192 || bytes + size > 16384) {
                         warnings.add('Some plugin context was omitted because it exceeded extension limits.');
@@ -190,7 +202,10 @@ export class PluginManager {
             let bytes = 0;
             return result.slice(0, 64).flatMap(item => {
                 if (typeof item.source !== 'string' || typeof item.content !== 'string' || !item.content.trim()) return [];
-                const fragment = { pluginId, source: item.source, content: item.content };
+                const fragment: ContextFragment = {
+                    pluginId, source: item.source, content: item.content,
+                    ...fragmentMetadata(item),
+                };
                 const size = Buffer.byteLength(JSON.stringify(fragment));
                 if (size > 8192 || bytes + size > 16384) return [];
                 bytes += size;

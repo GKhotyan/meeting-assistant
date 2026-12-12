@@ -3,6 +3,11 @@ import { DEFAULT_SUMMARY_PROMPT, SUMMARY_PROMPT_LIMIT } from '../../core/summary
 import type { RouteContext } from './context';
 export async function settingsRoutes(context: RouteContext): Promise<boolean> {
     const { path, req, res, publicUrl, body, json, zoom } = context;
+    if (path === '/api/settings/llm-statistic') {
+        if (req.method !== 'GET') throw new AppError(405, 'Method not allowed');
+        json(200, context.llmUsage.snapshot());
+        return true;
+    }
     if (path === "/api/summary-instructions" && req.method === "GET") {
         json(200, { defaultPrompt: DEFAULT_SUMMARY_PROMPT, maxLength: SUMMARY_PROMPT_LIMIT });
         return true;

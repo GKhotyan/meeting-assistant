@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
-import { audioOffsets, isJiraTimelineReport, jiraTimelineReportKey } from './report';
+import { isJiraTimelineReport, jiraTimelineReportKey, jiraTimelineSummaryContext } from './report';
 import { PluginRouteConflict } from '../../../../plugin-sdk';
 import type { PluginContext, ReadyScreenshot } from '../../../../plugin-sdk';
 
@@ -122,6 +122,10 @@ export function createJiraTimeline(onActivity?: (id: string, busy: boolean) => v
         return { status: status(context, id, true), done };
     }
     return {
+        summaryContext(context: PluginContext, id: string) {
+            const report = context.storage.read(jiraTimelineReportKey(id));
+            return isJiraTimelineReport(report) ? jiraTimelineSummaryContext(report) : [];
+        },
         async status(context: PluginContext, id: string, signal: AbortSignal) {
             return status(context, id, await probe(signal));
         },
@@ -135,15 +139,7 @@ export function createJiraTimeline(onActivity?: (id: string, busy: boolean) => v
             if (!job.done) throw new PluginRouteConflict('A Screen OCR job is already running.');
             const report = await job.done;
             if (!report) throw new PluginRouteConflict('Screen OCR could not finish.');
-            const source = 'Screen OCR · Jira issue timeline';
-            if (!report.intervals.length) return [];
-            const intervals = report.intervals.slice(0, 20).map(({ issueKey, startMs, endMs, endEstimated, audio }) => ({
-                issueKey, firstSeenUnixMs: startMs, endCaptureUnixMs: endMs, endEstimated, ...audioOffsets(audio),
-            }));
-            return [{ source, content: JSON.stringify({
-                firstCaptureUnixMs: report.firstCaptureMs, timingNote: report.timingNote,
-                omittedIntervals: report.intervals.length - intervals.length, intervals,
-            }) }];
+            return jiraTimelineSummaryContext(report);
         },
         async stop() {
             activation++;

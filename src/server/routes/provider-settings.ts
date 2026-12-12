@@ -1,10 +1,32 @@
 import { AppError } from '../../core/meetings/types';
 import { aiProvider, checkAI } from '../../infrastructure/settings/ai';
+import { compatibleModelId } from '../../infrastructure/settings/compatible-models';
 import { checkDeepgram, cleanKey } from '../../infrastructure/settings/deepgram';
 import { localSTTAddress } from '../../infrastructure/settings/local-stt';
+import { checkCompatibleModel } from '../../providers/llm/check';
 import type { RouteContext } from './context';
+const compatibleModelPath = new RegExp(`^/api/settings/ai/compatible-models(?:/(${compatibleModelId}))?(/check)?$`);
+
 export async function providerSettingsRoutes(context: RouteContext): Promise<boolean> {
-    const { path, req, body, json, controller, options, ai, deepgram, localSTT } = context;
+    const { path, req, res, body, json, controller, options, ai, compatibleModels, deepgram, localSTT } = context;
+    const compatible = compatibleModelPath.exec(path);
+    if (compatible) {
+        const [, id, check] = compatible;
+        if (check) {
+            if (req.method !== 'POST') throw new AppError(405, 'Method not allowed');
+            json(200, await checkCompatibleModel(compatibleModels.connection(id, await body()), options.aiFetch));
+        } else if (!id && req.method === 'GET') json(200, compatibleModels.list());
+        else if (!id && req.method === 'POST') json(201, compatibleModels.save(undefined, await body()));
+        else if (id && req.method === 'PUT') json(200, compatibleModels.save(id, await body()));
+        else if (id && req.method === 'DELETE') {
+            await body();
+            if (ai.metadata().provider === id)
+                throw new AppError(409, 'Select another summary provider before removing this model.');
+            compatibleModels.remove(id);
+            res.writeHead(204).end();
+        } else throw new AppError(405, 'Method not allowed');
+        return true;
+    }
     const route = /^\/api\/settings\/(whisper|gigaam)(\/check)?$/.exec(path);
     if (route) {
         const { provider, settings } = route[1] === 'whisper' ? localSTT.whisper : localSTT.gigaam;
@@ -40,7 +62,7 @@ export async function providerSettingsRoutes(context: RouteContext): Promise<boo
     if (path === "/api/settings/ai/provider") {
         if (req.method !== "PUT")
             throw new AppError(405, "Method not allowed");
-        json(200, ai.select(aiProvider((await body())?.provider)));
+        json(200, ai.select((await body())?.provider));
         return true;
     }
     if (path === "/api/settings/ai") {

@@ -32,6 +32,8 @@ test('module boundaries and all static import cycles (including type imports) ar
                 }
                 if (name.startsWith('server/') && dep.startsWith('plugins/screen-ocr/'))
                     assert.equal(dep, 'plugins/screen-ocr/index.ts', `${name} must use the public Screen OCR entry point`);
+                if (name.startsWith('server/') && dep.startsWith('plugins/ai-screen-analysis/'))
+                    assert.equal(dep, 'plugins/ai-screen-analysis/index.ts', `${name} must use the public AI Screen Analysis entry point`);
                 if (name.startsWith('providers/'))
                     assert.ok(!/^(server|worker|plugins|plugin-manager)\//.test(dep) && !/^core\/(?!meetings\/types)/.test(dep), `${name} imports orchestration: ${dep}`);
                 const sttProvider = /^providers\/stt\/([^/]+)\//.exec(name);

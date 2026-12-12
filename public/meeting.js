@@ -6,6 +6,7 @@ window.MeetingView = (() => {
   const element = id => document.getElementById(id);
   const endpoint = () => '/api/sessions/' + encodeURIComponent(id);
   const fileUrl = (sessionId, fileId) => '/api/sessions/' + encodeURIComponent(sessionId) + '/files/' + encodeURIComponent(fileId);
+  const coreAutomationTabs = { 'core:deepgram': 'transcription', 'core:summary': 'summary' };
   const transcriptionCopy = {
     deepgram: {
       note: 'The selected audio is sent to Deepgram using your saved key. Provider charges may apply.',
@@ -50,19 +51,31 @@ window.MeetingView = (() => {
     window.PluginUI?.unmount();
     if (id) { element('meeting-audio').pause(); element('meeting-audio').removeAttribute('src'); element('meeting-audio').load(); }
     MeetingSummary.close();
+    ScheduleAutomation.renderRun(null);
     id = null; generation++; requestNumber++; pendingRefresh = null;
   }
   function selectTab(next) {
     const pluginTabs = PluginUI.syncTabs(session);
     const pluginTab = pluginTabs.find(tab => tab.key === next);
-    const names = ['recording', 'transcription', 'summary', ...pluginTabs.map(tab => tab.key)];
-    const available = names.includes(next);
+    const tabs = [{ key: 'recording' }, { key: 'transcription' }, ...pluginTabs];
+    const webhook = tabs.findIndex(tab => tab.pluginId === 'outgoing-webhooks');
+    tabs.splice(webhook === -1 ? tabs.length : webhook, 0, { key: 'summary' });
+    const automated = new Set((session?.automationStepIds ?? []).map(step => coreAutomationTabs[step] ?? step.split(':')[0]));
+    const available = tabs.some(tab => tab.key === next);
+    const tabList = document.querySelector('.meeting-tabs');
     void PluginUI.show(id, pluginTab);
-    for (const name of names) {
-      const selected = name === (available ? next : 'recording');
-      element('meeting-tab-' + name).setAttribute('aria-selected', String(selected));
-      element('meeting-tab-' + name).tabIndex = selected ? 0 : -1;
-      element('meeting-panel-' + name).hidden = !selected;
+    for (const [index, tab] of tabs.entries()) {
+      const { key } = tab;
+      const button = element('meeting-tab-' + key);
+      if (tabList.children[index] !== button) tabList.insertBefore(button, tabList.children[index] ?? null);
+      const inAutomation = automated.has(tab.pluginId ?? key);
+      button.classList.toggle('automation-tab', inAutomation);
+      if (inAutomation) button.setAttribute('aria-description', 'Included in automation');
+      else button.removeAttribute('aria-description');
+      const selected = key === (available ? next : 'recording');
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      element('meeting-panel-' + key).hidden = !selected;
     }
     const waiting = next.startsWith('plugin-') && (!PluginUI.isReady() || !session);
     if (!available && !waiting) location.replace('#meeting/' + id + '/recording' + Projects.meetingSuffix());
@@ -204,7 +217,7 @@ window.MeetingView = (() => {
         element('transcription-language').value = state.options.language;
         element('transcription-diarize').checked = state.options.diarize;
       }
-      element('meeting-error').textContent = session.nameWarning || '';
+      element('meeting-error').textContent = '';
       render();
       if (first && state.options?.audioFileId && [...element('transcription-file').options].some(option => option.value === state.options.audioFileId)) {
         element('transcription-file').value = state.options.audioFileId; player(state.options.audioFileId);

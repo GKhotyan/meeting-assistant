@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { createServer } = require('node:http');
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -22,10 +23,13 @@ async function run() {
   try {
     mkdirSync(join(root, 'settings'));
     writeFileSync(join(root, 'settings/plugins.json'), JSON.stringify({
-      version: 1, plugins: { 'screen-ocr': { enabled: true, settings: {} } },
+      version: 1, plugins: {
+        'screen-ocr': { enabled: true, settings: {} },
+        'ai-screen-analysis': { enabled: true, settings: {} },
+      },
     }));
     const screenshot = { id: 'screenshot-000000', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: 4 };
-    for (const id of ['with-frames', 'empty-report', 'no-report']) {
+    for (const id of ['with-frames', 'empty-report', 'no-report', 'ai-only']) {
       const dir = join(root, 'recordings', id);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'session.json'), JSON.stringify({
@@ -34,6 +38,18 @@ async function run() {
       }));
       writeFileSync(join(dir, screenshot.name), Buffer.from([255, 216, 255, 217]));
     }
+    const analysisDirectory = join(root, 'plugins', 'ai-screen-analysis');
+    mkdirSync(analysisDirectory, { recursive: true });
+    function saveAiReport(id) {
+      const digest = createHash('sha256').update(id).digest('hex');
+      writeFileSync(join(analysisDirectory, 'jira-issue-keys-' + digest + '.json'), JSON.stringify({
+        status: 'completed', result: {
+          provider: 'openai', name: 'OpenAI', model: 'gpt-4.1', screenshots: 1, requests: 1,
+          detections: [{ issueKey: 'FIX-123', frames: [{ number: 1 }] }],
+        },
+      }));
+    }
+    saveAiReport('ai-only');
     writeFileSync(engine, `#!/usr/bin/env node
       if (process.argv.at(-1) === '--check') process.exit(0);
       const mode = require('node:fs').readFileSync(${JSON.stringify(modeFile)}, 'utf8');
@@ -67,6 +83,8 @@ async function run() {
             content: [{ type: 'text', text: 'Before <script>x</script>' }] }] },
         } });
       }
+      if (req.url.startsWith('/rest/api/3/issue/FIX-123?'))
+        return send(200, { key: 'FIX-123', fields: { summary: 'Search', status: { name: 'Open' } } });
       return send(404, { message: 'private upstream error' });
     });
     const mockUrl = await listen(mock);
@@ -85,7 +103,12 @@ async function run() {
     const page = await browser.newPage({ httpCredentials: { username: 'assistant', password: 'app-fixture' } });
     page.setDefaultTimeout(10000);
     const errors = [];
+    const analysisRuns = [];
     page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && /\/(ai-screen-analysis|screen-ocr)\/.*-run$/.test(path)) analysisRuns.push(path);
+    });
     const request = (method, path, data, headers) => page.request.fetch(url + '/api/plugins/' + path,
       { method, data, headers });
     const issues = id => 'jira/issues?meetingId=' + id;
@@ -179,6 +202,7 @@ async function run() {
     assert.doesNotMatch(readFileSync(join(root, 'settings/api-keys.json'), 'utf8'), /fixture-token/);
 
     assert.deepEqual((await analyze('with-frames', 'fail', 'failed')).issueKeys, ['ABC-1', 'ABC-2', 'ABC-1']);
+    saveAiReport('with-frames');
     assert.equal((await request('PUT', 'screen-ocr/enabled', { enabled: false })).status(), 200);
     delete process.env.SCREEN_OCR_PYTHON;
     assert.equal((await request('GET', 'screen-ocr/jira-issue-timeline?meetingId=with-frames')).status(), 409);
@@ -187,6 +211,10 @@ async function run() {
     await jiraTab.waitFor();
     const fetchButton = page.getByRole('button', { name: 'Fetch issues' });
     await fetchButton.waitFor();
+    const source = page.getByRole('combobox', { name: 'Issue source' });
+    await source.waitFor();
+    assert.deepEqual(await source.locator('option').allTextContents(), ['Screen OCR', 'AI Screen Analysis']);
+    assert.equal(await source.inputValue(), 'screen-ocr');
     assert.equal(calls.length, 2);
     assert.equal((await request('POST', issues('with-frames'), { keys: ['OTHER-9'] })).status(), 400);
     assert.equal((await request('POST', issues('no-report'), {})).status(), 200);
@@ -195,13 +223,21 @@ async function run() {
     let releaseFirstFetch;
     holdIssue = new Promise(resolve => { releaseFirstFetch = resolve; });
     const firstFetchStarted = new Promise(resolve => { issueStarted = resolve; });
+    const firstFetchFinished = page.waitForResponse(response => response.request().method() === 'POST' &&
+      response.url().includes('/jira/issue-sources?meetingId=with-frames'));
     await fetchButton.click();
     try {
       await firstFetchStarted;
       assert.equal(await fetchButton.isDisabled(), true);
       await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
       assert.equal((await request('POST', issues('with-frames'), {})).status(), 409);
+      await source.selectOption('ai-screen-analysis');
+      await page.getByText('No Jira issues loaded yet.').waitFor();
     } finally { releaseFirstFetch(); }
+    assert.equal((await firstFetchFinished).status(), 200);
+    assert.equal(await source.inputValue(), 'ai-screen-analysis');
+    assert.equal(await page.getByRole('link', { name: 'ABC-1' }).count(), 0);
+    await source.selectOption('screen-ocr');
     await page.getByText('Checkout', { exact: true }).waitFor();
     await page.getByText('In Progress', { exact: true }).waitFor();
     await page.getByText('Description', { exact: true }).click();
@@ -214,6 +250,36 @@ async function run() {
     await page.reload();
     await page.getByText('Checkout', { exact: true }).waitFor();
     assert.equal(calls.length, 4, 'reopening uses the saved Jira results');
+    await source.selectOption('ai-screen-analysis');
+    await page.getByText('No Jira issues loaded yet.').waitFor();
+    assert.equal(await page.getByText('Checkout', { exact: true }).count(), 0);
+    const aiFetchStart = calls.length;
+    await fetchButton.click();
+    await page.getByRole('link', { name: 'FIX-123' }).waitFor();
+    assert.deepEqual(calls.slice(aiFetchStart), ['/rest/api/3/issue/FIX-123?fields=summary,status,description']);
+    await source.selectOption('screen-ocr');
+    await page.getByRole('link', { name: 'ABC-1' }).waitFor();
+    await page.getByText('Unavailable issues: ABC-2').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'FIX-123' }).count(), 0);
+    await source.selectOption('ai-screen-analysis');
+    await page.getByRole('link', { name: 'FIX-123' }).waitFor();
+    const refreshedSources = page.waitForResponse(response => response.request().method() === 'GET' &&
+      response.url().includes('/jira/issue-sources?meetingId=with-frames'));
+    await refreshedSources;
+    assert.equal(await source.inputValue(), 'ai-screen-analysis');
+    assert.equal(calls.length, aiFetchStart + 1, 'switching sources never fetches Jira issues');
+
+    await open('ai-only');
+    await jiraTab.waitFor();
+    await source.waitFor();
+    assert.deepEqual(await source.locator('option').allTextContents(), ['AI Screen Analysis']);
+    assert.equal(await source.inputValue(), 'ai-screen-analysis');
+    await fetchButton.click();
+    await page.getByRole('link', { name: 'FIX-123' }).waitFor();
+    assert.deepEqual(analysisRuns, [], 'Jira fetches never rerun screenshot analysis');
+
+    await open('with-frames');
+    await page.getByRole('link', { name: 'ABC-1' }).waitFor();
     let releaseIssue;
     holdIssue = new Promise(resolve => { releaseIssue = resolve; });
     const started = new Promise(resolve => { issueStarted = resolve; });

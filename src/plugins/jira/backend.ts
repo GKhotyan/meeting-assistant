@@ -1,8 +1,9 @@
 import { PluginRouteConflict, type JiraCloudConnection, type Plugin } from '../../plugin-sdk';
 import { jiraClient, parseConnection, savedConnection } from './client';
 import { manifest } from './manifest';
-import { createMeetingIssues } from './meeting-issues';
+import { createMeetingIssues, issueSources, publicResult } from './meeting-issues';
 import { projectRoutes } from './project';
+import { summaryFragments } from './summary-context';
 
 const metadata = (config?: JiraCloudConnection) => ({
     configured: Boolean(config), baseUrl: config?.baseUrl ?? '', email: config?.email ?? '',
@@ -12,22 +13,20 @@ export function createJira(transport: typeof fetch = fetch): Plugin {
     const issues = createMeetingIssues(transport);
     return {
         manifest,
+        beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),
         automationSteps: [{
             id: 'issues', title: 'Fetch Jira issues', timeoutMs: 16000,
             async run(context, meetingId, _, signal) {
                 if (!context.jira?.hasIssueTimeline(meetingId))
                     throw new PluginRouteConflict('Run the Jira issue timeline scenario in Screen OCR before fetching Jira issues.');
-                const result = await issues.fetch(context, meetingId, signal, false);
+                const result = await issues.fetch(context, meetingId, signal, { automated: true });
                 if (!result.configured) throw new PluginRouteConflict('Save a Jira connection first.');
                 if (result.unavailable.length)
                     throw new PluginRouteConflict('Some Jira issues could not be loaded. Check the Jira connection and project permissions.');
-                return result.issues.map(({ key, summary, status }) => ({
-                    source: 'Jira Cloud',
-                    content: JSON.stringify({ key, title: summary, status }),
-                }));
+                return summaryFragments(issues.cached(context, meetingId, result.issues));
             },
         }],
-        meetingTabAvailable: (context, meetingId) => Boolean(context.jira?.issueKeys(meetingId).length),
+        meetingTabAvailable: (context, meetingId) => Boolean(issueSources(context, meetingId).length),
         routes: [
             ...projectRoutes(transport),
             {
@@ -54,10 +53,20 @@ export function createJira(transport: typeof fetch = fetch): Plugin {
                 },
             },
             { path: 'issues', handle: issues.status },
+            { path: 'issue-sources', handle: issues.sources },
+            {
+                path: 'issue-sources', method: 'POST', acceptsInput: true, timeoutMs: 16000,
+                async handle(context, meetingId, signal, input) {
+                    const options = input as { source?: unknown } | undefined;
+                    if (!options || typeof options.source !== 'string' || Object.keys(options).length !== 1)
+                        throw new PluginRouteConflict('Choose a saved analysis source.');
+                    return publicResult(await issues.fetch(context, meetingId, signal, { source: options.source }));
+                },
+            },
             {
                 path: 'issues', method: 'POST', timeoutMs: 16000,
                 async handle(context, meetingId, signal) {
-                    return issues.fetch(context, meetingId, signal, true);
+                    return publicResult(await issues.fetch(context, meetingId, signal));
                 },
             },
         ],

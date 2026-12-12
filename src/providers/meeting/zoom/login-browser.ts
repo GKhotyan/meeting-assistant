@@ -67,6 +67,14 @@ export async function createLoginBrowser(state?: ZoomState): Promise<LoginDriver
             },
             async state() { const s = await context.storageState(); return { cookies: s.cookies.filter(c => zoomHost(c.domain.replace(/^\./, ''))), origins: s.origins.filter(o => zoomHost(new URL(o.origin).hostname)) }; },
             frame: () => page().screenshot({ type: 'jpeg', quality: 70, timeout: 5000 }),
+            failureFrame() {
+                const currentPage = page();
+                return currentPage.screenshot({
+                    type: 'png',
+                    timeout: 5000,
+                    mask: currentPage.frames().map(frame => frame.locator('input, textarea, [contenteditable]')),
+                });
+            },
             async input(a: BrowserInput) {
                 const credentialsChanged = (a.type === 'text' || a.type === 'key') && await page().evaluate(() => {
                     const field = document.activeElement as HTMLInputElement | null;
@@ -95,15 +103,29 @@ export async function createLoginBrowser(state?: ZoomState): Promise<LoginDriver
 }
 export async function submitZoomCredentials(page: Page, email: string, password: string): Promise<void> {
     await page.goto('https://zoom.us/signin', { waitUntil: 'domcontentloaded', timeout: 30000 });
-    for (const s of ['#onetrust-reject-all-handler', '#onetrust-accept-btn-handler'])
-        await page.locator(s).click({ timeout: 700 }).catch(() => { });
-    await page.locator('input[type="email"], #email, input[name="email"]').first().fill(email, { timeout: 10000 });
-    const passwordField = page.locator('input[type="password"]').first();
-    if (!await passwordField.isVisible()) {
-        const next = page.getByRole('button', { name: /^next$/i }).first();
-        if (await next.isVisible())
-            await next.click({ timeout: 5000 });
+    const decline = page.locator('#onetrust-reject-all-handler')
+        .or(page.getByRole('button', { name: /^(?:decline cookies|reject all(?: cookies)?|necessary cookies only)$/i }))
+        .filter({ visible: true }).first();
+    const accept = page.locator('#onetrust-accept-btn-handler')
+        .or(page.getByRole('button', { name: /^accept (?:all )?cookies$/i }))
+        .filter({ visible: true }).first();
+    const consent = decline.or(accept).first();
+    // The banner can appear after the first form field or between sign-in steps.
+    await page.addLocatorHandler(consent, async () => {
+        await (await decline.isVisible() ? decline : accept).click({ timeout: 3000 });
+    });
+    try {
+        await page.locator('input[type="email"], #email, input[name="email"]').first().fill(email, { timeout: 10000 });
+        const passwordField = page.locator('input[type="password"]').first();
+        if (!await passwordField.isVisible()) {
+            const next = page.getByRole('button', { name: /^next$/i }).first();
+            if (await next.isVisible())
+                await next.click({ timeout: 5000 });
+        }
+        await passwordField.fill(password, { timeout: 10000 });
+        await page.getByRole('button', { name: /^sign in$/i }).first().click({ timeout: 5000 });
     }
-    await passwordField.fill(password, { timeout: 10000 });
-    await page.getByRole('button', { name: /^sign in$/i }).first().click({ timeout: 5000 });
+    finally {
+        await page.removeLocatorHandler(consent).catch(() => { });
+    }
 }

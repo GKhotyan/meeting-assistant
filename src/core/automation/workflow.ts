@@ -16,6 +16,7 @@ export interface AutomationConfig {
 export interface AutomationRun {
     status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
     completed: string[];
+    plannedSteps?: string[];
     currentStep?: string;
     error?: string;
 }
@@ -86,10 +87,12 @@ export class Automation {
                 !['queued', 'running', 'completed', 'failed', 'interrupted'].includes(value.status) ||
                 !Array.isArray(value.completed) || value.completed.length > 32 ||
                 !value.completed.every(id => typeof id === 'string' && stepId.test(id)) ||
+                (value.plannedSteps !== undefined && (!Array.isArray(value.plannedSteps) || value.plannedSteps.length > 32 ||
+                    !value.plannedSteps.every(id => typeof id === 'string' && stepId.test(id)))) ||
                 (value.currentStep !== undefined && (typeof value.currentStep !== 'string' || !stepId.test(value.currentStep))) ||
                 (value.error !== undefined && (typeof value.error !== 'string' || value.error.length > 512))) throw Error();
-            const { status, completed, currentStep, error } = value as unknown as AutomationRun;
-            return { status, completed, currentStep, error };
+            const { status, completed, plannedSteps, currentStep, error } = value as unknown as AutomationRun;
+            return { status, completed, currentStep, error, ...(plannedSteps && { plannedSteps }) };
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
                 throw new AppError(409, 'Cannot read the saved automation run. Check the meeting files.');
@@ -123,7 +126,7 @@ export class Automation {
         if (this.closing || !config?.enabled || this.active.has(id) || this.read(id)) return;
         const { steps } = parseAutomation(config);
         const run = new AbortController();
-        const state: AutomationRun = { status: 'running', completed: [] };
+        const state: AutomationRun = { status: 'running', completed: [], plannedSteps: steps.map(step => step.id) };
         const context: ContextFragment[] = [];
         this.active.set(id, run);
         const previous = this.tail;
@@ -147,7 +150,7 @@ export class Automation {
                 context.push(...fragments);
                 state.completed.push(step.id);
             }
-            this.save(id, { status: 'completed', completed: state.completed });
+            this.save(id, { ...state, status: 'completed', currentStep: undefined });
         } catch (error) {
             const message = run.signal.aborted ? 'The service stopped during automation.' :
                 error instanceof AppError ? redact(error.message).slice(0, 512) : 'The automation step could not finish.';

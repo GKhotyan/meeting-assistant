@@ -37,7 +37,16 @@ test('automatic sign-in waits for authentication to finish without submitting cr
 test('automatic sign-in stops waiting at its deadline and cannot save a late verification',async()=>{
   const f=fixture();let release!:(valid:boolean)=>void;
   f.driver.verify=()=>new Promise(resolve=>release=resolve);
-  await assert.rejects(recoverZoomSession(f.settings,f.signal.signal,async()=>f.driver,undefined,{pollMs:1,timeoutMs:20}),/Settings/);
+  const screenshot = Buffer.from('login screenshot');
+  let captured: Buffer | undefined;
+  f.driver.failureFrame = async () => {
+    assert.equal(f.closed(), 0);
+    return screenshot;
+  };
+  await assert.rejects(recoverZoomSession(f.settings,f.signal.signal,async()=>f.driver,undefined,{
+    pollMs:1,timeoutMs:20,saveFailureFrame:async frame=>{captured=frame;},
+  }),/Settings/);
+  assert.equal(captured, screenshot);
   assert.equal(f.closed(),1);assert.equal(f.settings.metadata().status,'sign_in_required');
   release(true);await new Promise(r=>setImmediate(r));
   assert.equal(f.settings.metadata().status,'sign_in_required');

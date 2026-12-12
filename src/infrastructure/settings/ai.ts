@@ -1,6 +1,7 @@
 import { AppError } from '../../core/meetings/types';
 import { CredentialStore } from '../security/credential-store';
 import { cleanKey } from '../security/api-key';
+import { CompatibleModelSettings, isCompatibleModelId } from './compatible-models';
 export type AIProvider = 'openai' | 'zai';
 type Effort = 'default' | 'low' | 'medium' | 'high' | 'max';
 interface Preferences {
@@ -8,7 +9,7 @@ interface Preferences {
     effort: Effort;
 }
 interface Configuration {
-    provider: AIProvider;
+    provider: string;
     providers: Record<AIProvider, Preferences>;
 }
 const defaults = (): Configuration => ({ provider: 'zai', providers: { openai: { model: 'gpt-4.1', effort: 'default' }, zai: { model: 'glm-4.7', effort: 'default' } } });
@@ -16,6 +17,9 @@ export function aiProvider(value: unknown): AIProvider {
     if (value !== 'openai' && value !== 'zai')
         throw new AppError(400, 'Choose OpenAI or z.ai.');
     return value;
+}
+function summaryProvider(value: unknown): string {
+    return isCompatibleModelId(value) ? value : aiProvider(value);
 }
 function object(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -34,13 +38,13 @@ function preferences(value: unknown, provider: AIProvider): Preferences {
 }
 export class AISettings {
     private store: CredentialStore;
-    constructor(root: string) { this.store = new CredentialStore(root); }
+    constructor(root: string, private compatibleModels = new CompatibleModelSettings(root)) { this.store = new CredentialStore(root); }
     private configuration(value: Record<string, unknown>): Configuration {
         if (value.ai === undefined)
             return defaults();
         try {
             const config = object(value.ai), providers = object(config.providers);
-            return { provider: aiProvider(config.provider), providers: { openai: preferences(providers.openai, 'openai'), zai: preferences(providers.zai, 'zai') } };
+            return { provider: summaryProvider(config.provider), providers: { openai: preferences(providers.openai, 'openai'), zai: preferences(providers.zai, 'zai') } };
         }
         catch {
             throw new AppError(409, 'Stored AI settings are damaged. Restore settings/api-keys.json and secrets/master.key from backup.');
@@ -48,10 +52,22 @@ export class AISettings {
     }
     private metadataFor(value: Record<string, unknown>) {
         const config = this.configuration(value);
-        return { ...config, providers: { openai: { ...config.providers.openai, configured: !!value.openai }, zai: { ...config.providers.zai, configured: !!value.zai } } };
+        const compatible = this.compatibleModels.summaryOptions(value);
+        const providers: Record<string, Preferences & { configured: boolean; name?: string }> = {
+            openai: { ...config.providers.openai, configured: !!value.openai },
+            zai: { ...config.providers.zai, configured: !!value.zai },
+            ...compatible,
+        };
+        if (!Object.hasOwn(providers, config.provider))
+            throw new AppError(409, 'The saved summary provider is unavailable. Select another provider in AI settings.');
+        return { provider: config.provider, providers };
     }
     metadata() { return this.metadataFor(this.store.read()); }
-    key(provider: AIProvider) { const value = this.store.read()[aiProvider(provider)]; return value === undefined || value === '' ? '' : cleanKey(value); }
+    key(provider: string) {
+        if (isCompatibleModelId(provider)) return '';
+        const value = this.store.read()[aiProvider(provider)];
+        return value === undefined || value === '' ? '' : cleanKey(value);
+    }
     save(input: unknown) {
         const value = object(input), provider = aiProvider(value.provider), options = preferences(value, provider);
         if (value.activate !== undefined && typeof value.activate !== 'boolean')
@@ -62,24 +78,29 @@ export class AISettings {
             config.provider = provider;
         config.providers[provider] = options;
         const next = { ...data, ai: config, ...(apiKey === undefined ? {} : { [provider]: apiKey }) };
+        const metadata = this.metadataFor(next);
         this.store.write(next);
-        return this.metadataFor(next);
+        return metadata;
     }
-    select(provider: AIProvider) {
-        provider = aiProvider(provider);
+    select(value: unknown) {
+        const provider = summaryProvider(value);
         const data = this.store.read(), config = this.configuration(data);
+        if (isCompatibleModelId(provider) && !Object.hasOwn(this.compatibleModels.summaryOptions(data), provider))
+            throw new AppError(400, 'Choose a saved OpenAI-compatible model.');
         config.provider = provider;
         const next = { ...data, ai: config };
+        const metadata = this.metadataFor(next);
         this.store.write(next);
-        return this.metadataFor(next);
+        return metadata;
     }
     remove(provider: AIProvider) {
         provider = aiProvider(provider);
         const data = this.store.read();
         this.configuration(data);
         delete data[provider];
+        const metadata = this.metadataFor(data);
         this.store.write(data);
-        return this.metadataFor(data);
+        return metadata;
     }
 }
 export { checkAI } from '../../providers/llm/check';

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { jiraClient, parseConnection } from '../../src/plugins/jira/client';
@@ -8,6 +9,72 @@ import { jiraConnection } from '../../src/infrastructure/settings/jira';
 import { CredentialStore } from '../../src/infrastructure/security/credential-store';
 
 const config = { baseUrl: 'https://team.atlassian.net', email: 'user@example.com', apiToken: 'example-token' };
+
+test('Jira fetches the selected saved analysis and preserves independent source results', async t => {
+    const { Controller } = await import('../support/controller');
+    const { createApp } = await import('../../src/server/app');
+    const root = mkdtempSync(join(tmpdir(), 'ma-jira-sources-'));
+    const meetingId = 'both-sources';
+    const dir = join(root, 'recordings', meetingId);
+    const hash = createHash('sha256').update(meetingId).digest('hex');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+        id: meetingId, meetingName: 'Fixture', status: 'completed', createdAt: '2026-01-01', files: [],
+    }));
+    for (const id of ['screen-ocr', 'ai-screen-analysis']) mkdirSync(join(root, 'plugins', id), { recursive: true });
+    writeFileSync(join(root, 'plugins', 'screen-ocr', 'jira-' + hash + '.json'), JSON.stringify({ issueKeys: ['OCR-1'] }));
+    const imageReport = join(root, 'plugins', 'ai-screen-analysis', 'jira-issue-keys-' + hash + '.json');
+    writeFileSync(imageReport, JSON.stringify({
+        status: 'failed',
+        result: { detections: [{ issueKey: 'VISION-2', frames: [{ number: 1 }] }] },
+    }));
+    const calls: string[] = [];
+    const jiraFetch: typeof fetch = async url => {
+        const key = new URL(String(url)).pathname.split('/').at(-1)!;
+        calls.push(key);
+        return Response.json({ key, fields: { summary: key, status: { name: 'Open' } } });
+    };
+    const controller = new Controller(root, () => { throw Error('Unexpected meeting launch'); });
+    const server = createApp(controller, {
+        publicDir: 'public', jiraFetch,
+        aiFetch: async () => assert.fail('Fetching Jira issues must use saved results'),
+    });
+    t.after(async () => {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+    const request = (path: string, method = 'GET', body?: object) => fetch(base + path, {
+        method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+    const query = '?meetingId=' + meetingId;
+    const legacy = '/api/plugins/jira/issues' + query;
+    const sources = '/api/plugins/jira/issue-sources' + query;
+    assert.equal((await request('/api/plugins/jira/enabled', 'PUT', { enabled: true })).status, 200);
+    assert.equal((await request('/api/plugins/jira/connection', 'PUT', config)).status, 200);
+    assert.equal((await request(legacy, 'POST', {})).status, 200);
+    const listing = await request(sources);
+    assert.equal(listing.status, 200);
+    const before = await listing.json();
+    assert.deepEqual(before.sources.map(({ id, result }: any) => [id, result?.issues[0]?.key]), [
+        ['screen-ocr', 'OCR-1'], ['ai-screen-analysis', undefined],
+    ]);
+    assert.equal((await request(sources, 'POST', { source: 'invalid' })).status, 409);
+    assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis', keys: ['OTHER-1'] })).status, 409);
+    const fetched = await request(sources, 'POST', { source: 'ai-screen-analysis' });
+    assert.equal(fetched.status, 200);
+    assert.equal((await fetched.json()).issues[0].key, 'VISION-2');
+    const after = await (await request(sources)).json();
+    assert.deepEqual(after.sources.map(({ id, result }: any) => [id, result?.issues[0]?.key]), [
+        ['screen-ocr', 'OCR-1'], ['ai-screen-analysis', 'VISION-2'],
+    ]);
+    assert.equal((await (await request(legacy)).json()).result.issues[0].key, 'OCR-1');
+    writeFileSync(imageReport, '{"status":"completed","result":{"detections":[]}}');
+    assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis' })).status, 409);
+    assert.deepEqual((await (await request(sources)).json()).sources.map(({ id }: any) => id), ['screen-ocr']);
+    assert.deepEqual(calls, ['OCR-1', 'VISION-2']);
+});
 
 test('Jira accepts only site origins and never reuses a saved token for a different account', () => {
     for (const baseUrl of [
@@ -19,6 +86,94 @@ test('Jira accepts only site origins and never reuses a saved token for a differ
     assert.deepEqual(parseConnection({ ...config, baseUrl: 'https://TEAM.atlassian.net/', apiToken: '' }, config), config);
     assert.equal(parseConnection({ ...config, email: 'other@example.com', apiToken: '' }, config), undefined);
     assert.equal(parseConnection({ ...config, baseUrl: 'https://other.atlassian.net', apiToken: '' }, config), undefined);
+});
+
+test('Jira summary context reads current cached details from both screen analysis sources', async t => {
+    const { Controller } = await import('../support/controller');
+    const { composeServices } = await import('../../src/server/composition');
+    const root = mkdtempSync(join(tmpdir(), 'ma-jira-summary-'));
+    const meetingId = 'jira-summary';
+    const hash = createHash('sha256').update(meetingId).digest('hex');
+    const dir = join(root, 'recordings', meetingId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+        id: meetingId, meetingName: 'Fixture', status: 'completed', createdAt: '2026-01-01', files: [],
+    }));
+    for (const id of ['screen-ocr', 'ai-screen-analysis']) mkdirSync(join(root, 'plugins', id), { recursive: true });
+    const ocrReport = join(root, 'plugins', 'screen-ocr', 'jira-' + hash + '.json');
+    writeFileSync(ocrReport, JSON.stringify({
+        issueKeys: ['ABC-1', 'OCR-4'], intervals: [], firstCaptureMs: 0, timingNote: 'Approximate times',
+    }));
+    writeFileSync(join(root, 'plugins', 'ai-screen-analysis', 'jira-issue-keys-' + hash + '.json'), JSON.stringify({
+        status: 'completed',
+        result: { detections: ['ABC-1', 'AI-2'].map(issueKey => ({ issueKey, frames: [{ number: 1 }] })) },
+    }));
+    let activeSource = 'screen-ocr';
+    let unavailableKey: string | undefined;
+    const descriptions: Record<string, string> = {
+        'ABC-1': 'The ticket describes an existing delivery check.',
+        'AI-2': 'The ticket describes a second issue.',
+        'OCR-4': 'The ticket describes an OCR-only issue.',
+    };
+    const calls: string[] = [];
+    const services = composeServices(new Controller(root, () => { throw Error('Unexpected meeting launch'); }), {
+        jiraFetch: async url => {
+            const key = new URL(String(url)).pathname.split('/').at(-1)!;
+            calls.push(key);
+            if (key === unavailableKey) return new Response(null, { status: 404 });
+            return Response.json({ key, fields: {
+                summary: key, status: { name: 'Open' },
+                description: activeSource === 'screen-ocr' && key === 'ABC-1' ? '' : descriptions[key],
+            } });
+        },
+    });
+    t.after(async () => {
+        await services.close();
+        rmSync(root, { recursive: true, force: true });
+    });
+    await services.ready;
+    await services.plugins.setEnabled('jira', true);
+    jiraConnection(root).save(config);
+    await services.plugins.route('jira', 'issues', meetingId, 'POST');
+    activeSource = 'ai-screen-analysis';
+    await services.plugins.route('jira', 'issue-sources', meetingId, 'POST', async () => ({ source: activeSource }));
+
+    async function summaryContext() {
+        const { fragments, warnings } = await services.plugins.beforeSummaryGeneration(meetingId);
+        assert.deepEqual(warnings, []);
+        return fragments.map(({ pluginId, source, kind, finalOnly, content }) => ({
+            pluginId, source, kind, finalOnly, ...JSON.parse(content),
+        }));
+    }
+
+    assert.deepEqual(await summaryContext(), [
+        { pluginId: 'jira', source: 'Jira Cloud', kind: 'jira-issues', finalOnly: true,
+            key: 'ABC-1', title: 'ABC-1', status: 'Open', description: 'The ticket describes an existing delivery check.' },
+        { pluginId: 'jira', source: 'Jira Cloud', kind: 'jira-issues', finalOnly: true,
+            key: 'OCR-4', title: 'OCR-4', status: 'Open', description: 'The ticket describes an OCR-only issue.' },
+        { pluginId: 'jira', source: 'Jira Cloud', kind: 'jira-issues', finalOnly: true,
+            key: 'AI-2', title: 'AI-2', status: 'Open', description: 'The ticket describes a second issue.' },
+    ]);
+    descriptions['OCR-4'] = 'Ж'.repeat(5000);
+    activeSource = 'screen-ocr';
+    await services.plugins.route('jira', 'issues', meetingId, 'POST');
+    const longIssue = (await summaryContext()).find(issue => issue.key === 'OCR-4');
+    assert.equal(longIssue.descriptionTruncated, true);
+    assert.match(longIssue.description, /^Ж{2000,4000}$/u);
+    const automate = () => services.plugins.runAutomationStep('jira:issues', meetingId, undefined, new AbortController().signal);
+    const automated = await automate();
+    const { fragments } = await services.plugins.beforeSummaryGeneration(meetingId);
+    assert.deepEqual(automated.map(({ source, kind, finalOnly }) => ({ source, kind, finalOnly })),
+        fragments.map(({ source, kind, finalOnly }) => ({ source, kind, finalOnly })));
+    assert.ok(automated.every((fragment, index) => fragment.content === fragments[index]?.content));
+    unavailableKey = 'OCR-4';
+    await assert.rejects(automate(), /Some Jira issues could not be loaded/);
+    assert.equal((await summaryContext()).find(issue => issue.key === 'OCR-4')?.description, longIssue.description);
+    writeFileSync(ocrReport, JSON.stringify({ issueKeys: ['ABC-1'] }));
+    assert.deepEqual((await summaryContext()).map(issue => issue.key), ['ABC-1', 'AI-2']);
+    jiraConnection(root).save({ ...config, email: 'other@example.com' });
+    assert.deepEqual(await summaryContext(), []);
+    assert.deepEqual(calls, ['ABC-1', 'OCR-4', 'ABC-1', 'AI-2', 'ABC-1', 'OCR-4', 'ABC-1', 'OCR-4', 'ABC-1', 'OCR-4']);
 });
 
 test('Jira reads reject redirects and redact echoed credentials before limiting display text', async () => {
@@ -45,6 +200,7 @@ test('Jira reads reject redirects and redact echoed credentials before limiting 
     assert.equal(issue?.url, config.baseUrl + '/browse/ABC-2');
     assert.equal(issue?.summary, 'a'.repeat(995) + '[reda');
     assert.equal(issue?.description, 'a'.repeat(3995) + '[reda');
+    assert.equal(issue?.descriptionTruncated, true);
 });
 
 test('Jira credentials preserve other namespaces and fail closed on damaged storage', t => {

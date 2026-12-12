@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PluginContext } from '../../../../plugin-sdk';
+import type { ContextFragment, PluginContext } from '../../../../plugin-sdk';
 
 export const jiraTimelineReportKey = (meetingId: string) =>
     'jira-' + createHash('sha256').update(meetingId).digest('hex');
@@ -9,6 +9,7 @@ interface JiraTimelineReport {
     intervals: {
         issueKey: string;
         startMs: number;
+        lastSeenMs?: unknown;
         endMs: number;
         endEstimated: boolean;
         audio?: unknown;
@@ -43,10 +44,41 @@ export function readJiraTimelineKeys(storage: Pick<PluginContext['storage'], 're
     return Object.freeze([...new Set(report.issueKeys.filter(isIssueKey))]);
 }
 
-export function audioOffsets(audio: unknown) {
+function audioOffsets(audio: unknown) {
     if (!isRecord(audio) || !isTimestamp(audio.startMs)) return {};
+    const lastSeen = isTimestamp(audio.lastSeenMs) && audio.lastSeenMs >= audio.startMs ? audio.lastSeenMs : undefined;
     return {
         audioStartOffsetMs: audio.startMs,
-        ...(isTimestamp(audio.endMs) ? { audioEndOffsetMs: audio.endMs } : {}),
+        ...(lastSeen !== undefined && { audioLastSeenOffsetMs: lastSeen }),
+        ...(isTimestamp(audio.endMs) && audio.endMs >= (lastSeen ?? audio.startMs) && { audioEndOffsetMs: audio.endMs }),
     };
+}
+
+export function jiraTimelineSummaryContext(report: JiraTimelineReport): Omit<ContextFragment, 'pluginId'>[] {
+    const fragments: Omit<ContextFragment, 'pluginId'>[] = [];
+    // Keep even batches of maximum-length issue keys below the per-fragment byte limit.
+    const batchSize = 16;
+    for (let offset = 0; offset < report.intervals.length; offset += batchSize) {
+        const intervals = report.intervals.slice(offset, offset + batchSize).map(({
+            issueKey, startMs, lastSeenMs, endMs, endEstimated, audio,
+        }) => ({
+            issueKey, firstSeenUnixMs: startMs, endCaptureUnixMs: endMs, endEstimated,
+            ...(isTimestamp(lastSeenMs) && lastSeenMs >= startMs && lastSeenMs <= endMs && { lastSeenUnixMs: lastSeenMs }),
+            ...audioOffsets(audio),
+        }));
+        fragments.push({
+            source: 'Screen OCR · Jira issue timeline',
+            kind: 'jira-timeline',
+            finalOnly: true,
+            includeTranscriptTiming: true,
+            content: JSON.stringify({
+                firstCaptureUnixMs: report.firstCaptureMs,
+                timingNote: 'These intervals describe issues visible on screen. Audio offsets align with the transcript when present. Last-seen times are observations. Estimated ends are upper bounds from the next screenshot. Visibility across capture gaps is unknown.',
+                intervalOffset: offset,
+                totalIntervals: report.intervals.length,
+                intervals,
+            }),
+        });
+    }
+    return fragments;
 }

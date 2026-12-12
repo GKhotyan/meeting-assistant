@@ -3,6 +3,7 @@ export const fields = {
     meeting_name: 'Meeting name',
     created_at: 'Created at',
     summary: 'Summary text',
+    model: 'Summary model',
 } as const;
 
 export type Field = keyof typeof fields;
@@ -10,6 +11,7 @@ export type Mapping = { field: Field; key: string };
 export const defaultMapping: Mapping[] = [
     { field: 'meeting_key', key: 'meeting_key' },
     { field: 'summary', key: 'summary' },
+    { field: 'model', key: 'model' },
 ];
 
 export function parseMapping(input: unknown): Mapping[] | undefined {
@@ -42,6 +44,6 @@ export function meetingKey(meetingName: string, createdAt: string): string {
     return title.toLowerCase().replace(whitespace, '-') + ':' + date.slice(0, 10);
 }
 
-export function payload(mapping: readonly Mapping[], values: Record<Field, string>): Record<string, string> {
+export function payload(mapping: readonly Mapping[], values: Record<Field, string | null>): Record<string, string | null> {
     return Object.fromEntries(mapping.map(({ field, key }) => [key, values[field]]));
 }

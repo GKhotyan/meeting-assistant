@@ -59,7 +59,8 @@ function currentDelivery(context: PluginContext, meetingId: string) {
     // Current and legacy saved results have no common revision ID.
     const version = hash(JSON.stringify(summary));
     return {
-        config, text: summary.text, lock: meetingId + ':' + version,
+        config, text: summary.text, model: typeof summary.model === 'string' && summary.model.trim() ? summary.model : null,
+        lock: meetingId + ':' + version,
         storageKey: 'delivery-' + hash(JSON.stringify([meetingId, version, config.url])),
     };
 }
@@ -101,6 +102,7 @@ function createDelivery() {
         }
         const body = JSON.stringify(payload(config.mapping, {
             meeting_key: key, meeting_name: meeting.meetingName, created_at: meeting.createdAt, summary: delivery.text,
+            model: delivery.model,
         }));
 
         signal.throwIfAborted();

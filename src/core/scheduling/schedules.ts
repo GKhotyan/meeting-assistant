@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseAutomation, type AutomationConfig } from '../automation/workflow';
 import { summaryPrompt } from "../summary/prompt";
+import { parseSummaryModel, type SummaryModelSelection } from "../summary/instructions";
 import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
 import { AppError, type RecordingMode } from "../meetings/types";
@@ -11,6 +12,7 @@ export interface ScheduleInput {
     projectId?: string | null;
     botName?: string;
     summaryPrompt?: string;
+    summaryModel?: SummaryModelSelection | null;
     automation?: AutomationConfig;
     name: string;
     meetingUrl: string;
@@ -93,6 +95,7 @@ function validate(value: ScheduleInput): ScheduleInput & {
     const input = validateInput({ meetingUrl: value.meetingUrl, recordingMode: value.recordingMode, botName: value.botName === undefined ? "Engineering Assistant" : value.botName });
     return {
         summaryPrompt: summaryPrompt(value.summaryPrompt),
+        ...(value.summaryModel === undefined ? {} : { summaryModel: parseSummaryModel(value.summaryModel) }),
         ...(value.automation === undefined ? {} : { automation: parseAutomation(value.automation) }),
         name: value.name.trim(), meetingUrl: input.meetingUrl, botName: input.botName,
         weekdays: [...new Set(value.weekdays)].sort((a, b) => a - b),

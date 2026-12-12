@@ -38,7 +38,8 @@ test('batch Deepgram provider preserves language, timing and anonymous speakers 
     audio.destroy();
 });
 test('LLM providers own request parameters, normalized usage and supported reasoning descriptions', async () => {
-    for (const [Provider, id, model, effort] of [[OpenAIProvider, 'openai', 'gpt-5', 'high'], [ZaiProvider, 'zai', 'glm-5.3', 'max']] as const) {
+    for (const [Provider, id, model, effort] of [[OpenAIProvider, 'openai', 'gpt-5', 'high'], [ZaiProvider, 'zai', 'glm-5.3', 'max'], [ZaiProvider, 'zai', 'glm-5.4', 'high']] as const) {
+        const image = model === 'glm-5.4' ? { bytes: Buffer.from('fixture'), mime: 'image/png' as const } : undefined;
         const provider = new Provider(() => true, async (url, options) => {
             assert.match(String(url), id === 'openai' ? /api.openai.com/ : /api.z.ai/);
             const body = JSON.parse(options!.body as string);
@@ -48,11 +49,24 @@ test('LLM providers own request parameters, normalized usage and supported reaso
             assert.equal(id === 'openai' ? 'max_tokens' in body : 'max_completion_tokens' in body, false);
             if (id === 'zai')
                 assert.deepEqual(body.thinking, { type: 'enabled' });
+            if (image) {
+                assert.equal(body.messages[0].content[1].type, 'image_url');
+                assert.deepEqual(body.response_format, { type: 'json_object' });
+            }
             return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Summary', reasoning_content: 'private' } }], usage: { prompt_tokens: 12, completion_tokens: 4 } });
         });
-        const result = await provider.generate({ model, effort, apiKey: 'fixture', messages: [{ role: 'user', content: 'source' }] });
+        const result = await provider.generate({
+            model, effort, apiKey: 'fixture', messages: [{ role: 'user', content: 'source', image }],
+            ...(image && { responseFormat: 'json' }),
+        });
         assert.deepEqual(result, { provider: id, model, text:'Summary',usage: { inputTokens: 12, outputTokens: 4 } });
-        assert.ok(provider.describe(model, effort).reasoningEfforts?.includes(effort));
+        const capabilities = provider.describe(model, effort);
+        assert.ok(capabilities.reasoningEfforts.includes(effort));
+        if (model === 'glm-5.4') {
+            assert.deepEqual(capabilities, { contextTokens: 1000000, outputTokens: 131072, contextFallback: false, reasoningEfforts: ['default', 'low', 'high', 'max'] });
+            assert.equal(provider.supportsImageInput(model), true);
+            assert.equal(provider.supportsImageJsonOutput(model), true);
+        }
     }
 });
 test('registries reject unknown and duplicate providers; failures and cancellation expose typed safe errors', async () => {

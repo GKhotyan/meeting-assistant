@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
 import { Scheduler } from "../src/core/scheduling/schedules";
+import { CredentialStore } from "../src/infrastructure/security/credential-store";
 async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch, gigaamOrigin?: string) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "ea-api-"));
   const workers: any[] = [];
@@ -38,6 +39,119 @@ async function app(password?: string, existingRoot?: string, publicOrigin?: stri
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
 }
+test("OpenAI-compatible models persist independently without exposing keys or activating a provider", async () => {
+  const unexpectedRequest: typeof fetch = async () => assert.fail("Saving a model must not contact its server");
+  const a = await app("password", undefined, undefined, undefined, unexpectedRequest);
+  const path = "/api/settings/ai/compatible-models";
+  const auth = { Authorization: "Basic " + Buffer.from("assistant:password").toString("base64") };
+  const request = (base: string, method = "GET", data?: object, id = "", origin?: string) =>
+    fetch(base + path + id, {
+      method,
+      headers: { ...auth, "Content-Type": "application/json", ...(origin && { Origin: origin }) },
+      body: data && JSON.stringify(data),
+    });
+  const first = { name: "Local Gemma", baseUrl: "http://ollama:11434/v1/", model: "gemma4:12b" };
+  const second = { name: "Office Gemma", baseUrl: "https://gateway.test/ai/v1", model: "team/gemma4@q4", apiKey: "fixture-private-token" };
+  try {
+    assert.equal((await fetch(a.base + path)).status, 401);
+    assert.equal((await request(a.base, "POST", first, "", "https://other.test")).status, 403);
+    assert.deepEqual(await (await request(a.base)).json(), { models: [] });
+    for (const baseUrl of ["file:///tmp/chat", "https://user:secret@gateway.test/v1", "https://gateway.test/v1?token=secret"])
+      assert.equal((await request(a.base, "POST", { ...first, baseUrl })).status, 400);
+    assert.equal((await fetch(a.base + "/api/settings/ai", {
+      method: "PUT", headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "openai", model: "gpt-4.1", apiKey: "original-key" }),
+    })).status, 200);
+    const firstResponse = await request(a.base, "POST", first);
+    assert.equal(firstResponse.status, 201);
+    const added = await firstResponse.json();
+    assert.deepEqual(added, { ...first, id: added.id, baseUrl: "http://ollama:11434/v1", hasApiKey: false });
+    const secondResponse = await request(a.base, "POST", second);
+    assert.equal(secondResponse.status, 201);
+    const office = await secondResponse.json();
+    assert.deepEqual(office, { id: office.id, name: second.name, baseUrl: second.baseUrl, model: second.model, hasApiKey: true });
+    assert.notEqual(office.id, added.id);
+    assert.equal((await request(a.base, "POST", { ...first, name: "local gemma" })).status, 409);
+    assert.ok(!readFileSync(join(a.root, "settings/api-keys.json"), "utf8").includes(second.apiKey));
+
+    const restarted = await app("password", a.root);
+    try {
+      assert.deepEqual(await (await request(restarted.base)).json(), { models: [added, office] });
+      const { provider, providers } = await (await fetch(restarted.base + "/api/settings/ai", { headers: auth })).json();
+      assert.equal(provider, "openai");
+      assert.equal(providers.openai.configured, true);
+      const edited = await request(restarted.base, "PUT", { ...second, name: "Office", apiKey: "" }, "/" + office.id);
+      assert.deepEqual(await edited.json(), { ...office, name: "Office" });
+      const moved = await request(restarted.base, "PUT", { ...second, baseUrl: "https://new.test/v1", apiKey: "" }, "/" + office.id);
+      assert.equal((await moved.json()).hasApiKey, false);
+      assert.equal((await request(restarted.base, "DELETE", {}, "/" + office.id)).status, 204);
+      assert.deepEqual(await (await request(restarted.base)).json(), { models: [added] });
+      const store = new CredentialStore(a.root);
+      store.write({ ...store.read(), openAICompatibleModels: [{ id: added.id }] });
+      const before = readFileSync(join(a.root, "settings/api-keys.json"), "utf8");
+      assert.equal((await request(restarted.base, "POST", second)).status, 409);
+      assert.equal(readFileSync(join(a.root, "settings/api-keys.json"), "utf8"), before);
+    } finally { await restarted.close(); }
+  } finally {
+    await a.close();
+    rmSync(a.root, { recursive: true, force: true });
+  }
+});
+
+test("OpenAI-compatible checks verify a model without saving or sending stored keys to another URL", async () => {
+  const calls: { url: string; key: string | null }[] = [];
+  let upstream = () => Response.json({ object: "list", data: [{ id: "detmir-gpt", object: "model" }] });
+  const transport: typeof fetch = async (url, options) => {
+    assert.equal(options?.method, "GET");
+    assert.equal(options?.body, undefined);
+    assert.equal(options?.redirect, "error");
+    assert.ok(options?.signal);
+    calls.push({ url: String(url), key: new Headers(options.headers).get("Authorization") });
+    return upstream();
+  };
+  const a = await app("password", undefined, undefined, undefined, transport);
+  const path = a.base + "/api/settings/ai/compatible-models";
+  const auth = { Authorization: "Basic " + Buffer.from("assistant:password").toString("base64") };
+  const send = (suffix: string, data: object, headers: Record<string, string> = auth) => fetch(path + suffix, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(data),
+  });
+  const draft = { baseUrl: "https://gateway.test/ai/v1/", model: "detmir-gpt" };
+  try {
+    assert.equal((await send("/check", draft, { Authorization: "" })).status, 401);
+    assert.equal((await send("/check", draft, { ...auth, Origin: "https://other.test" })).status, 403);
+    assert.equal((await send("/check", { ...draft, baseUrl: "file:///tmp/api" })).status, 400);
+    assert.equal(calls.length, 0);
+    assert.equal((await (await send("/check", { ...draft, apiKey: "draft-token" })).json()).valid, true);
+    assert.deepEqual(await (await fetch(path, { headers: auth })).json(), { models: [] });
+    const saved = await (await send("", { ...draft, name: "Office", apiKey: "saved-token" })).json();
+    const suffix = "/" + saved.id + "/check";
+    const credentials = join(a.root, "settings/api-keys.json");
+    const before = readFileSync(credentials, "utf8");
+    assert.equal((await (await send(suffix, draft)).json()).valid, true);
+    assert.equal((await (await send(suffix, { ...draft, baseUrl: "http://ollama:11434/v1" })).json()).valid, true);
+    const missing = await (await send(suffix, { ...draft, model: "unlisted", apiKey: null })).json();
+    assert.equal(missing.valid, false);
+    assert.match(missing.message, /not listed/i);
+    assert.deepEqual(calls, [
+      { url: "https://gateway.test/ai/v1/models", key: "Bearer draft-token" },
+      { url: "https://gateway.test/ai/v1/models", key: "Bearer saved-token" },
+      { url: "http://ollama:11434/v1/models", key: null },
+      { url: "https://gateway.test/ai/v1/models", key: null },
+    ]);
+    upstream = () => new Response("saved-token", { status: 401 });
+    const denied = await (await send(suffix, draft)).json();
+    assert.equal(denied.valid, false);
+    assert.match(denied.message, /API key/i);
+    assert.ok(!JSON.stringify(denied).includes("saved-token"));
+    upstream = () => new Response("x".repeat(1048577));
+    assert.equal((await (await send(suffix, draft)).json()).valid, false);
+    assert.equal(readFileSync(credentials, "utf8"), before);
+  } finally {
+    await a.close();
+    rmSync(a.root, { recursive: true, force: true });
+  }
+});
+
 test("Deepgram API keeps secrets private and checks drafts without saving them", async () => {
   const checked: string[] = [];
   const transport: typeof fetch = async (_url, options) => {
@@ -524,6 +638,97 @@ test('summary API runs explicit paid jobs, protects inputs, downloads Markdown a
  } finally {release();await a.close();}
 });
 
+test('a saved OpenAI-compatible profile can generate a meeting summary after restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'summary-compatible-'));
+  const dir = join(root, 'recordings', 'compatible-id');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'session.json'), JSON.stringify({ id: 'compatible-id', status: 'completed', meetingName: 'Daily', botName: 'Notes', createdAt: '2026-11-23T08:00:00Z', files: [] }));
+  writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+    audioFileId: 'audio', audioFile: 'audio.webm', language: 'ru', diarize: false, model: 'nova-3',
+    createdAt: '2026-11-23T09:00:00Z', text: 'Иван отправит отчёт.', segments: [],
+  } }));
+  const calls: { url: string; key: string | null; model: string }[] = [];
+  const transport: typeof fetch = async (url, options) => {
+    const body = JSON.parse(String(options?.body));
+    calls.push({ url: String(url), key: new Headers(options?.headers).get('Authorization'), model: body.model });
+    assert.equal(options?.redirect, 'error');
+    assert.equal(body.stream, false);
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(body.max_completion_tokens, undefined);
+    assert.match(body.messages[1].content, /Иван отправит отчёт/);
+    return Response.json({
+      choices: [{ message: { content: '## Задачи\n- Иван отправит отчёт.', reasoning_content: 'Never save private reasoning' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 120, completion_tokens: 30 },
+    });
+  };
+  const modelsPath = '/api/settings/ai/compatible-models';
+  const setup = await app(undefined, root, undefined, undefined, transport);
+  let setupClosed = false;
+  const request = (base: string, path: string, method = 'GET', data: object = {}) => fetch(base + path, {
+    method, ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+  });
+  try {
+    const first = await (await request(setup.base, modelsPath, 'POST', { name: 'Office Gemma', baseUrl: 'https://gateway.test/ai/v1', model: 'detmir-gpt', apiKey: 'fixture-summary-key' })).json();
+    const second = await (await request(setup.base, modelsPath, 'POST', { name: 'Local Gemma', baseUrl: 'http://ollama:11434/v1', model: 'gemma4:12b' })).json();
+    const settings = await (await request(setup.base, '/api/settings/ai')).json();
+    assert.equal(settings.provider, 'zai');
+    assert.deepEqual(settings.providers[first.id], { name: 'Office Gemma', model: 'detmir-gpt', effort: 'default', configured: true });
+    assert.equal(settings.providers[second.id].configured, true);
+    assert.ok(!JSON.stringify(settings).includes('fixture-summary-key'));
+    assert.equal((await request(setup.base, '/api/settings/ai/provider', 'PUT', { provider: first.id })).status, 200);
+    assert.equal((await request(setup.base, modelsPath + '/' + first.id, 'DELETE')).status, 409);
+    assert.equal(calls.length, 0);
+
+    await setup.close();
+    setupClosed = true;
+    const restored = await app(undefined, root, undefined, undefined, transport);
+    try {
+      const path = '/api/sessions/compatible-id/summary';
+      assert.equal((await (await request(restored.base, '/api/settings/ai')).json()).provider, first.id);
+      async function generate(provider: string, regenerate = false) {
+        assert.equal((await request(restored.base, path, 'POST', { regenerate })).status, 202);
+        for (let attempt = 0; attempt < 50; attempt++) {
+          const state = await (await request(restored.base, path)).json();
+          if (state.status !== 'processing') {
+            assert.equal(state.status, 'completed', state.error);
+            assert.equal(state.result.provider, provider);
+            assert.match(state.result.text, /Иван отправит отчёт/);
+            assert.doesNotMatch(JSON.stringify(state), /fixture-summary-key|Never save private reasoning/);
+            return state.result;
+          }
+          await delay(10);
+        }
+        assert.fail('Timed out waiting for the summary');
+      }
+      assert.equal((await generate(first.id)).providerName, 'Office Gemma');
+      assert.equal((await request(restored.base, '/api/settings/ai/provider', 'PUT', { provider: second.id })).status, 200);
+      assert.equal((await request(restored.base, modelsPath + '/' + first.id, 'DELETE')).status, 204);
+      assert.equal((await (await request(restored.base, path)).json()).result.providerName, 'Office Gemma');
+      await generate(second.id, true);
+      assert.deepEqual(calls, [
+        { url: 'https://gateway.test/ai/v1/chat/completions', key: 'Bearer fixture-summary-key', model: 'detmir-gpt' },
+        { url: 'http://ollama:11434/v1/chat/completions', key: null, model: 'gemma4:12b' },
+      ]);
+    } finally { await restored.close(); }
+    const restarted = await app('password', root);
+    try {
+      const url = restarted.base + '/api/settings/llm-statistic';
+      assert.equal((await fetch(url)).status, 401);
+      const response = await fetch(url, { headers: { Authorization: 'Basic ' + Buffer.from('assistant:password').toString('base64') } });
+      assert.equal(response.status, 200);
+      const stats = await response.json();
+      assert.deepEqual(stats.models.map(({ name, model, inputTokens, outputTokens }: any) => [name, model, inputTokens, outputTokens]), [
+        ['Local Gemma', 'gemma4:12b', 120, 30],
+        ['Office Gemma', 'detmir-gpt', 120, 30],
+      ]);
+      assert.doesNotMatch(JSON.stringify(stats), /fixture-summary-key|gateway\.test|Иван/);
+    } finally { await restarted.close(); }
+  } finally {
+    if (!setupClosed) await setup.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('AI provider selection is independent of editing either provider configuration',async()=>{
  const a=await app();const send=(path:string,value:unknown)=>fetch(a.base+path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
  try{
@@ -537,27 +742,74 @@ test('AI provider selection is independent of editing either provider configurat
  }finally{await a.close();}
 });
 
-test('summary API previews current schedule prompt and regeneration replaces an older default prompt',async()=>{
+test('summary API resolves linked schedule instructions and model overrides for each generation',async()=>{
  const root=mkdtempSync(join(tmpdir(),'summary-current-prompt-')),dir=join(root,'recordings','Daily_linked-id');mkdirSync(dir,{recursive:true});
  writeFileSync(join(dir,'session.json'),JSON.stringify({id:'linked-id',meetingName:'Daily',botName:'Notes',status:'completed',createdAt:'2026-11-23T08:00:00Z',files:[]}));
  writeFileSync(join(dir,'transcription.json'),JSON.stringify({status:'completed',transcript:{audioFileId:'audio',audioFile:'audio.webm',language:'ru',diarize:false,model:'nova-3',createdAt:'2026-11-23T09:00:00Z',text:'A decision.',segments:[]}}));
  writeFileSync(join(root,'schedules.json'),JSON.stringify([{id:'daily-rule',name:'Daily',meetingUrl:'https://zoom.us/j/12345678901',weekdays:[1],time:'10:00',timeZone:'Europe/Moscow',recordingMode:'audio',enabled:false,summaryPrompt:'Only thematic bullets, no names.',lastRun:{status:'started',sessionId:'linked-id',scheduledAt:'2026-11-23T08:00:00Z'}}]));
- let system='';const a=await app(undefined,root,undefined,undefined,async(_url,options)=>{system=JSON.parse(options!.body as string).messages[0].content;return Response.json({choices:[{message:{content:'## Основные итоги\n- A decision.'},finish_reason:'stop'}]});});
+ const calls: { host: string; model: string; system: string; effort?: string }[] = [];
+ const a=await app(undefined,root,undefined,undefined,async(url,options)=>{
+  const { model, messages, reasoning_effort } = JSON.parse(String(options?.body));
+  calls.push({ host: new URL(String(url)).hostname, model, system: messages[0].content, effort: reasoning_effort });
+  return Response.json({choices:[{message:{content:'## Основные итоги\n- A decision.'},finish_reason:'stop'}]});
+ });
  const send=(path:string,method='GET',value:unknown={})=>fetch(a.base+path,{method,...(method!=='GET'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}:{})});
  const path='/api/sessions/linked-id/summary';
+ const rule='/api/schedules/daily-rule';
+ const configuration='/api/settings/ai';
+ const profiles=configuration+'/compatible-models';
+ async function generate(regenerate: boolean) {
+  const response = await send(path,'POST',{regenerate});
+  assert.equal(response.status,202);
+  for(let i=0;i<50;i++){
+   const state=await(await send(path)).json();
+   if(state.status!=='processing'){
+    assert.equal(state.status,'completed',state.error);
+    return state;
+   }
+   await delay(10);
+  }
+  assert.fail('Timed out waiting for the summary');
+ }
  try{
-  await send('/api/settings/ai','PUT',{provider:'openai',model:'gpt-4.1',apiKey:'fixture-secret'});
+  await send(configuration,'PUT',{provider:'openai',model:'gpt-4.1',apiKey:'fixture-secret'});
+  await send(configuration,'PUT',{provider:'zai',model:'glm-5.3',effort:'max',apiKey:'fixture-zai',activate:false});
   const idle=await(await send(path)).json();assert.equal(idle.instructions.prompt,'Only thematic bullets, no names.');assert.equal(idle.instructions.promptOrigin,'schedule');
   assert.equal(a.c.getSession('linked-id')?.scheduleId,'daily-rule');
-  await send(path,'POST');let first:any;
-  for(let i=0;i<50;i++){first=await(await send(path)).json();if(first.status!=='processing')break;await new Promise(r=>setTimeout(r,5));}
-  assert.equal(first.result.prompt,'Only thematic bullets, no names.');assert.match(system,/Only thematic bullets/);
-  await send('/api/schedules/daily-rule','PUT',{summaryPrompt:'NEW FORMAT ONLY'});
+  const first=await generate(false);
+  assert.equal(first.result.prompt,'Only thematic bullets, no names.');
+  assert.equal(first.result.model,'gpt-4.1');
+  assert.match(calls[0].system,/Only thematic bullets/);
+  const glmEfforts=await send('/api/schedules/summary-model-efforts?provider=zai&model=glm-5.3-flash');
+  assert.deepEqual(await glmEfforts.json(), { efforts: ['default','low','high','max'] });
+  const summaryModel={provider:'zai',model:'glm-5.3-flash',effort:'low'};
+  assert.equal((await send(rule,'PUT',{summaryPrompt:'NEW FORMAT ONLY',summaryModel})).status,200);
   const changed=await(await send(path)).json();assert.equal(changed.instructionsChanged,true);assert.equal(changed.stale,true);assert.equal(changed.result.prompt,first.result.prompt);
-  await send(path,'POST',{regenerate:true});let updated:any;
-  for(let i=0;i<50;i++){updated=await(await send(path)).json();if(updated.status!=='processing')break;await new Promise(r=>setTimeout(r,5));}
-  assert.equal(updated.result.prompt,'NEW FORMAT ONLY');assert.equal(updated.stale,false);assert.match(system,/NEW FORMAT ONLY/);
- }finally{await a.close();}
+  assert.deepEqual(changed.instructions.summaryModel,summaryModel);
+  assert.equal(changed.result.model,'gpt-4.1');
+  const updated=await generate(true);
+  assert.equal(updated.result.prompt,'NEW FORMAT ONLY');assert.equal(updated.stale,false);assert.match(calls[1].system,/NEW FORMAT ONLY/);
+  assert.equal(updated.result.model,'glm-5.3-flash');
+  assert.equal(updated.result.effort,'low');
+  assert.equal(calls[1].effort,'low');
+  assert.equal((await send(rule,'PUT',{summaryModel:{...summaryModel,effort:'medium'}})).status,400);
+  assert.equal((await send(rule,'PUT',{summaryModel:{provider:'zai'}})).status,400);
+  assert.equal((await send(rule,'PUT',{summaryModel:{provider:'missing',model:'lookalike'}})).status,400);
+  const profile=await (await send(profiles,'POST',{name:'Local Gemma',baseUrl:'https://gateway.test/v1',model:'gemma4:12b'})).json();
+  assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id,model:'other'}})).status,400);
+  assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id,effort:'high'}})).status,400);
+  assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id}})).status,200);
+  assert.equal((await generate(true)).result.providerName,'Local Gemma');
+  assert.equal((await send(profiles+'/'+profile.id,'DELETE')).status,204);
+  assert.equal((await send(path,'POST',{regenerate:true})).status,400);
+  assert.equal((await (await send(path)).json()).result.model,'gemma4:12b');
+  assert.equal((await send(rule,'PUT',{summaryModel:null})).status,200);
+  assert.equal((await generate(true)).result.model,'gpt-4.1');
+  assert.equal((await (await send(configuration)).json()).provider,'openai');
+  assert.deepEqual(calls.map(({host,model})=>[host,model]),[
+   ['api.openai.com','gpt-4.1'],['api.z.ai','glm-5.3-flash'],['gateway.test','gemma4:12b'],['api.openai.com','gpt-4.1'],
+  ]);
+ }finally{await a.close();rmSync(root,{recursive:true,force:true});}
 });
 
 test("startup isolates damaged snapshots and rejects linked recording paths", async (t) => {
@@ -873,7 +1125,10 @@ test("project overview rejects invalid ranges, oversized input and ungrounded mo
       await new Promise<void>(resolve => { release = resolve; });
     }
     const answer = {answer: "Use the new schedule.", meetingIds: [citation]};
-    return Response.json({choices: [{finish_reason: "stop", message: {content: JSON.stringify(answer)}}]});
+    return Response.json({
+      choices: [{finish_reason: calls === 4 ? "length" : "stop", message: {content: JSON.stringify(answer)}}],
+      ...(calls !== 2 && {usage: {prompt_tokens: 10, completion_tokens: 5}}),
+    });
   });
   t.after(async () => { await a.close(); rmSync(root, {recursive: true, force: true}); });
   const send = (path: string, method: string, value: unknown) => fetch(a.base + path, {
@@ -918,11 +1173,16 @@ test("project overview rejects invalid ranges, oversized input and ungrounded mo
   } finally { release?.(); }
   assert.equal((await running).status, 200);
   block = false;
+  assert.equal((await generate(range)).status, 502);
   saveSummary("a".repeat(1200000));
   const oversized = await generate(range);
   assert.equal(oversized.status, 413);
   assert.match((await oversized.json()).error, /shorter|smaller|narrow/i);
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
+  const stats = await (await fetch(a.base + "/api/settings/llm-statistic")).json();
+  assert.deepEqual(stats.models, [{
+    provider: "openai", name: "OpenAI", model: "gpt-4.1", inputTokens: 30, outputTokens: 15, requests: 4, incompleteUsage: 1,
+  }]);
 });
 
 test("Overview and the webhook use identical saved summary text and exclude unusable sources", async t => {

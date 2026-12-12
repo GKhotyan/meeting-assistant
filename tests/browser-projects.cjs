@@ -202,7 +202,22 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     assert.ok(page.url().startsWith(a));
 
     await page.goto(base + '/' + meetingHref(historical[0]));
-    await page.getByRole('link', { name: /Edit schedule/i }).click();
+    const projectLine = page.locator('#meeting-project-inherited');
+    const projectLink = projectLine.getByRole('link', { name: 'Команда', exact: true });
+    const editSchedule = projectLine.getByRole('link', { name: 'Edit schedule', exact: true });
+    await projectLink.waitFor();
+    for (const link of [projectLink, editSchedule]) {
+      assert.match(await link.evaluate(element => getComputedStyle(element).display), /^(?:inline-)?flex$/);
+      assert.ok((await link.boundingBox()).height >= 36);
+    }
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 780 });
+    assert.ok(await projectLine.evaluate(element => element.scrollWidth <= element.clientWidth));
+    await page.setViewportSize(viewport);
+    await projectLink.press('Enter');
+    await page.waitForURL(a);
+    await page.goBack();
+    await editSchedule.press('Enter');
     await page.locator('#schedule-project[data-loaded=true]').waitFor();
     assert.equal(await select.locator('option:checked').textContent(), 'Команда');
     await button('Cancel').click();

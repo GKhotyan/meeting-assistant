@@ -11,7 +11,11 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
         return settings.saveRecovered(account, state);
     settings.markExpired();
     return true;
-}, timing = { pollMs: 3000, timeoutMs: 60000 }): Promise<ZoomState> {
+}, { pollMs = 3000, timeoutMs = 60000, saveFailureFrame }: {
+    pollMs?: number;
+    timeoutMs?: number;
+    saveFailureFrame?: (frame: Buffer) => Promise<void>;
+} = {}): Promise<ZoomState> {
     signal.throwIfAborted();
     const account = settings.recoveryAccount();
     if (!account)
@@ -47,7 +51,7 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
                 reason = 'timeout';
                 finished = true;
                 reject(signInRequired());
-            }, timing.timeoutMs);
+            }, timeoutMs);
         });
         const login = async () => {
             stage = 'submitting';
@@ -71,7 +75,7 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
                     reason = 'action_required';
                     throw signInRequired();
                 }
-                await delay(timing.pollMs, undefined, { signal: waiting.signal });
+                await delay(pollMs, undefined, { signal: waiting.signal });
                 ensureActive();
             }
             const state = await browser!.state();
@@ -88,7 +92,21 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
     }
     catch {
         signal.throwIfAborted();
+        finished = true;
+        clearTimeout(deadline);
+        waiting.abort();
         console.warn(`Zoom automatic sign-in failed: stage=${stage} reason=${reason}`);
+        if (browser?.failureFrame && saveFailureFrame) {
+            try {
+                const frame = await browser.failureFrame();
+                if (!signal.aborted)
+                    await saveFailureFrame(frame);
+            }
+            catch {
+                console.log('Zoom sign-in: diagnostic screenshot unavailable');
+            }
+        }
+        signal.throwIfAborted();
         await persist(account).catch(() => false);
         // Browser errors can include credential field contents. Return only fixed copy.
         throw signInRequired();

@@ -40,8 +40,9 @@ export async function hydrateSession(context: BrowserContext, state: ZoomState) 
                 localStorage.setItem(item.name, item.value);
     }, state.origins);
 }
-export async function verifyContext(context: BrowserContext): Promise<boolean> {
+export async function verifyContext(context: BrowserContext, onFailure?: (page: Page) => Promise<void>): Promise<boolean> {
     const probe = await context.newPage();
+    let verified = false;
     try {
         await probe.goto('https://zoom.us/profile', { waitUntil: 'domcontentloaded', timeout: 20000 });
         // The profile is rendered asynchronously; do not treat the initial shell as success.
@@ -53,9 +54,12 @@ export async function verifyContext(context: BrowserContext): Promise<boolean> {
                 /sign.in email|personal meeting id|account no/i.test(document.body?.innerText || '');
             return !!(password?.offsetWidth && password.offsetHeight) || profile || legacy;
         }, {}, { timeout: 15000 }).catch(() => { });
-        return await verifyZoomAuthentication(probe);
+        verified = await verifyZoomAuthentication(probe);
+        return verified;
     }
     finally {
+        if (!verified)
+            await onFailure?.(probe).catch(() => { });
         await probe.close();
     }
 }

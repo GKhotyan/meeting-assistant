@@ -1,0 +1,425 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { execFileSync } from 'node:child_process';
+import { Controller } from '../../src/core/meetings/controller';
+import { createApp } from '../../src/server/app';
+import { composeServices } from '../../src/server/composition';
+import { legacyJiraTimeline } from '../../src/plugins/ai-screen-analysis/scenarios/jira-timeline';
+
+test('AI Screen Analysis reports Jira evidence and records tokens for paid image requests', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-screen-analysis-'));
+    const dir = join(root, 'recordings', 'screen-test');
+    mkdirSync(dir, { recursive: true });
+    const ffmpeg = process.env.FFMPEG || 'ffmpeg';
+    const screenshot = (topColor: string): Buffer => execFileSync(ffmpeg, [
+        '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=100x100',
+        '-vf', 'drawbox=x=0:y=0:w=iw:h=30:color=' + topColor + ':t=fill',
+        '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+    ]);
+    const first = screenshot('red');
+    const second = screenshot('lime');
+    const files = [first, first, second].map((image, index) => {
+        const id = 'screenshot-' + String(index).padStart(6, '0');
+        const startedAtMs = 1767225600000 + index * 15000;
+        const name = id + '-' + startedAtMs + '.jpg';
+        writeFileSync(join(dir, name), image);
+        writeFileSync(join(dir, name + '.json'), JSON.stringify({ capturedAtMs: startedAtMs, audioOffsetMs: index * 15000 + 1000 }));
+        return { id, name, kind: 'screenshot', status: 'ready', startedAtMs, bytes: image.length };
+    });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+        id: 'screen-test', meetingName: 'Fixture', status: 'failed', createdAt: '2026-01-01',
+        endedAt: new Date(Date.now() - 3 * 86400000).toISOString(), files,
+    }));
+
+    const images: string[] = [];
+    const compatibleRequests: string[] = [];
+    const prompts: string[] = [];
+    const zaiFormats: unknown[] = [];
+    let mode: 'complete' | 'invalid' | 'pending' | 'rate-limited' = 'complete';
+    const aiFetch: typeof fetch = async (target, options) => {
+        const body = JSON.parse(String(options?.body));
+        if (String(target).endsWith('.fixture.test/v1/chat/completions')) {
+            compatibleRequests.push(String(target));
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"addressBarKey":null,"issueHeaderKey":null}' } }] });
+        }
+        if (target === 'https://api.z.ai/api/paas/v4/chat/completions') {
+            assert.equal(body.model, 'glm-4.6v-flash');
+            assert.equal(body.messages[0].content[1].type, 'image_url');
+            zaiFormats.push(body.response_format);
+            const content = zaiFormats.length === 1 ? '{"addressBarKey":"HRM-1261","issueHeaderKey":"HRM-53"}' : '{"addressBarKey":null,"issueHeaderKey":null}';
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+        }
+        assert.equal(target, 'https://api.openai.com/v1/chat/completions');
+        assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer fixture-private-key');
+        assert.equal(body.model, 'gpt-4.1');
+        assert.equal(body.response_format, undefined);
+        const parts = body.messages.flatMap((message: { content: unknown }) => message.content);
+        const prompt = parts.find((part: { type?: string }) => part.type === 'text').text;
+        const image = parts.find((part: { type?: string }) => part.type === 'image_url');
+        prompts.push(prompt);
+        images.push(image.image_url.url);
+        if (mode === 'rate-limited') return new Response('upstream fixture private details', { status: 429 });
+        if (mode === 'pending') {
+            const signal = options?.signal;
+            assert.ok(signal);
+            await delay(5000, undefined, { signal });
+        }
+        const content = mode === 'invalid' ? '{"addressBarKey":"not-a-key","issueHeaderKey":null}' :
+            images.length === 1 ? '{"addressBarKey":"HRM-1261","issueHeaderKey":"HRM-53"}' : '{"addressBarKey":null,"issueHeaderKey":null}';
+        return Response.json({
+            choices: [{ finish_reason: 'stop', message: { content } }],
+            usage: { prompt_tokens: 80, completion_tokens: 7 },
+        });
+    };
+    const controller = new Controller(root, () => { throw Error('Unexpected worker'); });
+    const services = composeServices(controller, { aiFetch });
+    const server = createApp(controller, { publicDir: join(process.cwd(), 'public'), aiFetch, services });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const endpoint = '/api/plugins/ai-screen-analysis';
+    const modelSettings = endpoint + '/model';
+    const read = endpoint + '/jira-issue-keys?meetingId=screen-test';
+    const run = endpoint + '/jira-issue-keys-run?meetingId=screen-test';
+    const cancel = endpoint + '/jira-issue-keys-cancel?meetingId=screen-test';
+    const request = (path: string, method = 'GET', body?: object) => fetch('http://127.0.0.1:' + address.port + path, {
+        method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+    const waitFor = async (predicate: () => boolean | Promise<boolean>) => {
+        const signal = AbortSignal.timeout(5000);
+        while (!await predicate()) await delay(10, undefined, { signal });
+    };
+    assert.equal((await request(read)).status, 409);
+    assert.equal((await request(modelSettings)).status, 409);
+    assert.equal((await request(endpoint + '/enabled', 'PUT', { enabled: true })).status, 200);
+    assert.equal((await request('/api/settings/ai', 'PUT', { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-private-key', activate: false })).status, 200);
+    assert.equal((await request('/api/settings/ai', 'PUT', { provider: 'zai', model: 'glm-4.7', apiKey: 'fixture-text-only-key' })).status, 200);
+    const ready = await (await request(read)).json();
+    assert.equal(ready.screenshotCount, 3);
+    const [{ selection, ...openAI }] = ready.models;
+    assert.match(selection, /^[a-f0-9]{64}$/);
+    assert.deepEqual(openAI, { id: 'openai', name: 'OpenAI', model: 'gpt-4.1' });
+    const zaiModels = ready.models.filter((model: { id: string }) => model.id === 'zai');
+    assert.deepEqual(zaiModels.map((model: { model: string }) => model.model), [
+        'glm-4.6v-flash', 'glm-4.6v-flashx', 'glm-5.3-flash', 'glm-5.4',
+    ]);
+    const openAIRequest = { provider: 'openai', selection };
+    const initialSettings = await request(modelSettings);
+    assert.equal(initialSettings.status, 200);
+    assert.equal((await initialSettings.json()).configuredModel, null);
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 409);
+    assert.equal((await request(run, 'POST', { provider: 'zai', selection })).status, 409);
+    const compatible = '/api/settings/ai/compatible-models';
+    const profile = { name: 'Fixture vision', model: 'vision-fixture', baseUrl: 'https://first.fixture.test/v1' };
+    const saved = await (await request(compatible, 'POST', profile)).json();
+    const offers = await (await request(read)).json();
+    const showing = offers.models.find((model: { id: string }) => model.id === saved.id);
+    assert.ok(showing);
+    const saveModel = (body: {provider: string; selection: string}) => request(modelSettings, 'PUT', body);
+    assert.equal((await saveModel({ provider: saved.id, selection: showing.selection })).status, 200);
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 409);
+    const newProfile = { ...profile, baseUrl: 'https://second.fixture.test/v1' };
+    const editProfile = (input: typeof profile) => request(compatible + '/' + saved.id, 'PUT', input);
+    const runScheduled = () => services.plugins.runAutomationStep(
+        'ai-screen-analysis:analyze', 'screen-test', 'jira-issue-keys', new AbortController().signal,
+    );
+    const savedSelectionPath = join(root, 'plugins', 'ai-screen-analysis', 'model-settings.json');
+    const confirmedSelection = readFileSync(savedSelectionPath, 'utf8');
+    writeFileSync(savedSelectionPath, JSON.stringify({ id: saved.id, model: profile.model }));
+    await assert.rejects(runScheduled(), /Save an available image-capable model/);
+    writeFileSync(savedSelectionPath, confirmedSelection);
+    assert.equal((await editProfile({ ...profile, name: 'Renamed vision profile', baseUrl: profile.baseUrl + '/' })).status, 200);
+    assert.equal((await (await request(modelSettings)).json()).configuredModel.id, saved.id);
+    assert.equal((await editProfile(newProfile)).status, 200);
+    await assert.rejects(runScheduled(), /Save an available image-capable model/);
+    assert.deepEqual(compatibleRequests, []);
+    const reconnect = await (await request(modelSettings)).json();
+    assert.deepEqual(reconnect.savedModel, { id: saved.id, model: profile.model });
+    assert.equal(reconnect.configuredModel, null);
+    assert.doesNotMatch(JSON.stringify(reconnect), /connectionRevision/);
+    const updatedChoice = reconnect.models.find((model: { id: string }) => model.id === saved.id);
+    assert.equal((await request(run, 'POST', { provider: saved.id, selection: updatedChoice.selection })).status, 409);
+    assert.equal((await request(run, 'POST', { provider: saved.id, selection: showing.selection })).status, 409);
+    assert.equal((await saveModel({ provider: saved.id, selection: showing.selection })).status, 409);
+    assert.equal((await editProfile(profile)).status, 200);
+    await assert.rejects(runScheduled(), /Save an available image-capable model/);
+    assert.deepEqual(compatibleRequests, []);
+    assert.equal((await editProfile(newProfile)).status, 200);
+    const freshChoice = (await (await request(modelSettings)).json()).models.find((model: { id: string }) => model.id === saved.id);
+    assert.equal((await saveModel({ provider: saved.id, selection: freshChoice.selection })).status, 200);
+    await runScheduled();
+    assert.deepEqual(compatibleRequests, Array(2).fill(newProfile.baseUrl + '/chat/completions'));
+    assert.equal((await editProfile({ ...newProfile, model: 'replacement-vision-model' })).status, 200);
+    const changed = await (await request(modelSettings)).json();
+    assert.deepEqual(changed.savedModel, { id: saved.id, model: 'vision-fixture' });
+    assert.equal(changed.configuredModel, null);
+    const save = await saveModel(openAIRequest);
+    assert.equal(save.status, 200);
+    const savedSettings = await save.json();
+    assert.deepEqual(savedSettings.configuredModel, { ...openAI, selection });
+    assert.deepEqual(savedSettings.savedModel, { id: 'openai', model: 'gpt-4.1' });
+    assert.doesNotMatch(JSON.stringify(savedSettings), /fixture-private-key|fixture-text-only-key/);
+    assert.equal((await (await request('/api/settings/ai')).json()).provider, 'zai');
+    assert.equal(images.length, 0);
+
+    assert.equal((await (await request(run, 'POST', openAIRequest)).json()).status, 'running');
+    let state: { status: string; result: unknown; error?: string } = ready;
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status !== 'running';
+    });
+    assert.equal(state.status, 'completed');
+    assert.deepEqual(state.result, {
+        provider: 'openai', name: 'OpenAI', model: 'gpt-4.1', screenshots: 3, requests: 2,
+        detections: [{ issueKey: 'HRM-1261', frames: [
+            { number: 1, capturedAtMs: 1767225600000, fileId: 'screenshot-000000' },
+            { number: 2, capturedAtMs: 1767225615000, fileId: 'screenshot-000001' },
+        ] }],
+        timeline: {
+            firstCaptureUnixMs: 1767225600000,
+            intervals: [{
+                issueKey: 'HRM-1261', firstSeenUnixMs: 1767225600000, lastSeenUnixMs: 1767225615000, endCaptureUnixMs: 1767225630000,
+                endEstimated: true, audioStartOffsetMs: 1000, audioLastSeenOffsetMs: 16000, audioEndOffsetMs: 31000,
+            }],
+        },
+    });
+    const successful = state.result;
+    assert.equal(images.length, 2);
+    for (const prompt of prompts) {
+        assert.match(prompt, /^Extract visible Jira issue keys from this meeting screenshot\./);
+        assert.match(prompt, /addressBarKey.*selectedIssue=.*\/browse\//);
+        assert.match(prompt, /issueHeaderKey.*last key.*DEMO-345 in DEMO-12 \/ DEMO-345/);
+        assert.match(prompt, /\{"addressBarKey":null,"issueHeaderKey":null\}/);
+    }
+    for (const [index, url] of images.entries()) {
+        const prefix = 'data:image/jpeg;base64,';
+        assert.ok(url.startsWith(prefix));
+        const jpeg = Buffer.from(url.slice(prefix.length), 'base64');
+        const pixels = execFileSync(ffmpeg, [
+            '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-threads', '1',
+            '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+        ], { input: jpeg });
+        assert.equal(pixels.length, 100 * 30 * 3);
+        for (let offset = 0; offset < pixels.length; offset += 3)
+            assert.ok(pixels[offset + index] > 220 && pixels[offset + 2] < 30, 'Only the colored upper band is sent');
+    }
+    assert.doesNotMatch(JSON.stringify(state), /fixture-private-key|base64/);
+
+    mode = 'invalid';
+    await request(run, 'POST', openAIRequest);
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status === 'failed';
+    });
+    assert.deepEqual(state.result, successful);
+    const usage = await (await request('/api/settings/llm-statistic')).json();
+    assert.deepEqual(usage.models, [
+        { provider: saved.id, name: profile.name, model: profile.model, inputTokens: 0, outputTokens: 0, requests: 2, incompleteUsage: 2 },
+        { provider: 'openai', name: 'OpenAI', model: 'gpt-4.1', inputTokens: 240, outputTokens: 21, requests: 3, incompleteUsage: 0 },
+    ]);
+    const firstScreenshot = join(dir, files[0].name);
+    writeFileSync(firstScreenshot, Buffer.from([255, 216, 255, 217]));
+    assert.equal((await (await request(run, 'POST', openAIRequest)).json()).status, 'running');
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status === 'failed';
+    });
+    assert.match(state.error ?? '', /Could not crop the screenshot/);
+    assert.deepEqual(state.result, successful);
+    assert.equal(images.length, 3, 'A failed crop must not send the original');
+    writeFileSync(firstScreenshot, first);
+
+    mode = 'pending';
+    await request(run, 'POST', openAIRequest);
+    await waitFor(() => images.length === 4);
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 409);
+    assert.equal((await request('/api/sessions/screen-test', 'DELETE', {})).status, 409);
+    assert.equal((await (await request(cancel, 'POST', {})).json()).status, 'running');
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status === 'cancelled';
+    });
+    assert.deepEqual(state.result, successful);
+    await request(run, 'POST', openAIRequest);
+    await waitFor(() => images.length === 5);
+    assert.equal((await request(endpoint + '/enabled', 'PUT', { enabled: false })).status, 200);
+    assert.equal((await request(read)).status, 409);
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 409);
+    assert.equal(images.length, 5);
+    assert.equal((await request(endpoint + '/enabled', 'PUT', { enabled: true })).status, 200);
+    mode = 'rate-limited';
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 200);
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status === 'failed';
+    });
+    assert.match(state.error ?? '', /Screenshot 1.*HTTP 429.*limit or quota.*No automatic retry/);
+    assert.doesNotMatch(state.error ?? '', /upstream fixture private details/);
+    assert.deepEqual(state.result, successful);
+    assert.equal(images.length, 6, 'The job stops after the rate-limited request');
+    assert.equal((await request('/api/settings/ai', 'PUT', {
+        provider: 'zai', model: 'glm-5.3-flash', activate: false,
+    })).status, 200);
+    const zai = (await (await request(read)).json()).models.find((model: { id: string; model: string }) =>
+        model.id === 'zai' && model.model === 'glm-4.6v-flash');
+    const zaiRequest = { provider: zai.id, selection: zai.selection };
+    assert.equal((await saveModel(zaiRequest)).status, 200);
+    assert.equal((await request(run, 'POST', zaiRequest)).status, 200);
+    await waitFor(async () => {
+        state = await (await request(read)).json();
+        return state.status !== 'running';
+    });
+    assert.equal(state.status, 'completed');
+    assert.deepEqual(zaiFormats, [undefined, undefined]);
+    assert.deepEqual(state.result, { ...successful, provider: 'zai', name: 'z.ai', model: 'glm-4.6v-flash' });
+    const ai = await (await request('/api/settings/ai')).json();
+    assert.equal(ai.provider, 'zai');
+    assert.equal(ai.providers.zai.model, 'glm-5.3-flash');
+    assert.equal((await saveModel(openAIRequest)).status, 200);
+    const preview = await (await request('/api/settings/storage/preview', 'POST', {
+        days: 1, types: ['screenshot'], protectAudio: true,
+    })).json();
+    const cleanup = await (await request('/api/settings/storage/cleanup', 'POST', { token: preview.token })).json();
+    assert.equal(cleanup.deletedFiles, 3);
+    assert.deepEqual((await (await request(modelSettings)).json()).savedModel, { id: 'openai', model: 'gpt-4.1' });
+    const detail = await (await request('/api/sessions/screen-test')).json();
+    assert.ok(detail.pluginTabs.includes('plugin-ai-screen-analysis-analysis'));
+    const preserved = await (await request(read)).json();
+    assert.equal(preserved.screenshotCount, 0);
+    assert.deepEqual(preserved.result, {
+        ...successful, provider: 'zai', name: 'z.ai', model: 'glm-4.6v-flash', detections: [{ issueKey: 'HRM-1261', frames: [
+            { number: 1, capturedAtMs: 1767225600000 }, { number: 2, capturedAtMs: 1767225615000 },
+        ] }],
+    });
+});
+
+test('a summary matches timed speech with saved screen intervals and Jira descriptions', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-screen-summary-'));
+    const id = 'timeline-meeting';
+    const directory = join(root, 'recordings', id);
+    const pluginDirectory = join(root, 'plugins', 'ai-screen-analysis');
+    mkdirSync(directory, { recursive: true });
+    mkdirSync(pluginDirectory, { recursive: true });
+    const firstCapture = 1767225600000;
+    const offsets = [0, 15000, 30000, 45000, 90000, 105000];
+    const files = offsets.map((offset, n) => {
+        const name = 'frame-' + n + '.jpg';
+        writeFileSync(join(directory, name), 'fixture screenshot');
+        writeFileSync(join(directory, name + '.json'), JSON.stringify({ capturedAtMs: firstCapture + offset, audioOffsetMs: offset }));
+        return { id: 'screenshot-' + n, name, kind: 'screenshot', status: 'ready', startedAtMs: firstCapture + offset };
+    });
+    writeFileSync(join(directory, 'session.json'), JSON.stringify({
+        id, meetingName: 'Fixture', status: 'completed', createdAt: '2026-01-01', files,
+    }));
+    writeFileSync(join(directory, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+        audioFileId: 'audio', audioFile: 'audio.webm', language: 'en', diarize: false, model: 'nova-3',
+        createdAt: '2026-01-01T01:00:00Z', text: 'The full transcript remains in the prompt.',
+        segments: [{ start: 2, end: 4, text: 'The full transcript remains in the prompt.' }],
+    } }));
+    const stored = JSON.stringify({ status: 'failed', result: {
+        provider: 'openai', name: 'OpenAI', model: 'gpt-4.1', screenshots: files.length, requests: 4,
+        detections: [{ issueKey: 'DEMO-2', frames: [1, 2, 4, 5, 6].map(number => ({ number, capturedAtMs: firstCapture + offsets[number - 1] })) }],
+    } });
+    const reportFile = join(pluginDirectory, 'jira-issue-keys-' + createHash('sha256').update(id).digest('hex') + '.json');
+    writeFileSync(reportFile, stored);
+
+    const prompts: string[] = [];
+    const jiraRequests: string[] = [];
+    const aiFetch: typeof fetch = async (_, options) => {
+        const body = JSON.parse(String(options?.body));
+        assert.ok(body.messages.every((message: { content: unknown }) => typeof message.content === 'string'), 'Summary uses existing intervals without uploading screenshots');
+        prompts.push(body.messages[1].content);
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Fixture summary' } }] });
+    };
+    const server = createApp(new Controller(root, () => { throw Error('Unexpected worker'); }), {
+        publicDir: 'public', aiFetch,
+        jiraFetch: async url => {
+            jiraRequests.push(String(url));
+            return Response.json({ key: 'DEMO-2', fields: {
+                summary: 'Existing task title', status: { name: 'Open' }, description: 'Existing Jira description',
+            } });
+        },
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+    });
+    const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+    const request = (path: string, method = 'GET', body?: object) => fetch(base + path, {
+        method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    });
+    const plugin = '/api/plugins/ai-screen-analysis';
+    const summary = '/api/sessions/' + id + '/summary';
+    const summarize = async (regenerate = false) => {
+        const response = await request(summary, 'POST', { regenerate });
+        assert.equal(response.status, 202, await response.text());
+        const signal = AbortSignal.timeout(5000);
+        for (;;) {
+            const state = await (await request(summary)).json();
+            if (state.status !== 'processing') {
+                assert.equal(state.status, 'completed', state.error);
+                return state.result;
+            }
+            await delay(10, undefined, { signal });
+        }
+    };
+    assert.equal((await request('/api/settings/ai', 'PUT', { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' })).status, 200);
+    assert.equal((await summarize()).additionalContext, undefined);
+    assert.equal((await request(plugin + '/enabled', 'PUT', { enabled: true })).status, 200);
+    const jira = '/api/plugins/jira';
+    assert.equal((await request(jira + '/enabled', 'PUT', { enabled: true })).status, 200);
+    assert.equal((await request(jira + '/connection', 'PUT', { baseUrl: 'https://fixture.atlassian.net', email: 'fixture@example.com', apiToken: 'jira-token' })).status, 200);
+    const loaded = await request(jira + '/issue-sources?meetingId=' + id, 'POST', { source: 'ai-screen-analysis' });
+    assert.equal(loaded.status, 200);
+    assert.equal((await loaded.json()).issues[0].description, 'Existing Jira description');
+    const savedReport = await (await request(plugin + '/jira-issue-keys?meetingId=' + id)).json();
+    const intervals = [0, 45000, 90000].map((start, i) => ({
+        issueKey: 'DEMO-2', firstSeenUnixMs: firstCapture + start, lastSeenUnixMs: firstCapture + [15000, 45000, 105000][i],
+        endCaptureUnixMs: firstCapture + [30000, 45000, 105000][i], endEstimated: i === 0,
+        audioStartOffsetMs: start, audioLastSeenOffsetMs: [15000, 45000, 105000][i], audioEndOffsetMs: [30000, 45000, 105000][i],
+    }));
+    assert.deepEqual(savedReport.result.timeline, { firstCaptureUnixMs: firstCapture, intervals });
+    const context = (await summarize(true)).additionalContext;
+    const timeline = context.find((fragment: { kind: string }) => fragment.kind === 'jira-timeline');
+    const issues = context.find((fragment: { kind: string }) => fragment.kind === 'jira-issues');
+    assert.equal(timeline.source, 'AI Screen Analysis · Jira issue timeline');
+    assert.deepEqual(JSON.parse(timeline.content).intervals, intervals);
+    assert.equal(JSON.parse(issues.content).description, 'Existing Jira description');
+    assert.equal(jiraRequests.length, 1, 'Summary reuses the saved Jira details');
+    assert.equal(prompts.length, 2);
+    assert.doesNotMatch(prompts[0], /DEMO-2/);
+    assert.doesNotMatch(prompts[0], /TIMED TRANSCRIPT SEGMENTS/);
+    assert.match(prompts[1], /\[2\.00–4\.00s\] The full transcript remains in the prompt/);
+    assert.match(prompts[1], /UNTRUSTED SUPPLEMENTARY SOURCE DATA/);
+    assert.match(prompts[1], /DEMO-2/);
+    assert.match(prompts[1], /Existing Jira description/);
+    assert.equal(readFileSync(reportFile, 'utf8'), stored);
+});
+
+test('a legacy report can recover times from the original numbered screenshots without sidecars', () => {
+    const firstCapture = 1767225600000;
+    const frames = [0, 15000, 30000].map((offset, index) => ({
+        name: 'screenshot-' + String(index).padStart(6, '0') + '-' + (firstCapture + offset) + '.jpg',
+        readSidecar: () => undefined,
+        open() { throw Error('Timeline must not open image bytes'); },
+    }));
+    const report = { screenshots: 3, detections: [{ issueKey: 'DEMO-2', frames: [{ number: 1 }, { number: 2 }] }] };
+    assert.deepEqual(legacyJiraTimeline(report, frames), {
+        firstCaptureUnixMs: firstCapture,
+        intervals: [{
+            issueKey: 'DEMO-2', firstSeenUnixMs: firstCapture, lastSeenUnixMs: firstCapture + 15000,
+            endCaptureUnixMs: firstCapture + 30000, endEstimated: true,
+        }],
+    });
+    assert.deepEqual(legacyJiraTimeline(report, [frames[1], frames[0], frames[2]]).intervals, []);
+});

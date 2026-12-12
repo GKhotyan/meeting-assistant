@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { join } from "node:path";
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { ZoomSettings } from '../src/infrastructure/settings/zoom-settings';
 async function run(scenario: string, action: (message: any, child: ReturnType<typeof fork>) => void) {
@@ -31,6 +31,7 @@ async function run(scenario: string, action: (message: any, child: ReturnType<ty
     action(m, child);
   });
   const watchdog = setTimeout(() => child.kill("SIGKILL"), 5000);
+  const sessionDir = mkdtempSync(join(tmpdir(), 'worker-connection-'));
   try {
     let zoomInput:any=scenario==='authenticated'?{zoomState:{cookies:[],origins:[]}}:{};
     if(scenario.startsWith('auth-')) {
@@ -40,13 +41,24 @@ async function run(scenario: string, action: (message: any, child: ReturnType<ty
       if(scenario==='auth-expired')settings.markExpired();
       zoomInput={zoomRoot,zoomState:scenario==='auth-expired'?undefined:state};
     }
-    child.send({ type: "start", input: { meetingUrl: "https://zoom.us/j/12345678901", botName: "Bot", recordingMode: "audio" }, sessionDir: "/tmp", ...zoomInput });
+    child.send({ type: "start", input: { meetingUrl: "https://zoom.us/j/12345678901", botName: "Bot", recordingMode: "audio" }, sessionDir, ...zoomInput });
     await exit;
     if(scenario==='auth-challenge')assert.equal(stderr, 'Zoom automatic sign-in failed: stage=verifying reason=action_required\n');
     else assert.equal(stderr, "");
     assert.ok(messages.some(m => m.type === "done"), "worker must confirm completion instead of timing out");
+    if (scenario === 'auth-challenge') {
+      const path = join(sessionDir, 'zoom-sign-in-error.png');
+      assert.equal(readFileSync(path, 'utf8'), 'masked login screenshot');
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.ok(messages.findIndex(m => m.event === 'login-screenshot') < messages.findIndex(m => m.event === 'login-closed'));
+    }
+    if (['retry', 'screenshot-failure', 'fault-recording'].includes(scenario)) {
+      const path = join(sessionDir, scenario === 'fault-recording' ? 'recording-error.png' : 'connection-attempt-1-error.png');
+      assert.equal(existsSync(path), scenario !== 'screenshot-failure');
+      if (scenario !== 'screenshot-failure') assert.equal(readFileSync(path, 'utf8'), 'meeting screenshot');
+    }
     return messages;
-  } finally { clearTimeout(watchdog); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
+  } finally { clearTimeout(watchdog); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); rmSync(sessionDir,{recursive:true,force:true}); }
 }
 for(const scenario of ['auth-recover','auth-expired','auth-rejected','auth-challenge','auth-delayed']) test(`real worker handles ${scenario} with one credential submission`,async()=>{
   const messages=await run(scenario,(m,child)=>{if(m.status==='recording')child.send({type:'stop'});});
@@ -69,9 +81,15 @@ for (const scenario of ["retry", "crash-connect", "screenshot-failure"]) test(`r
   assert.deepEqual(messages.filter(m => m.type === "attempts").at(-1).attempts.map((a: any) => a.outcome), ["failed", "connected"]);
   const captures = messages.filter(m => m.event === "diagnostic-screenshot");
   assert.equal(captures.length, 1, "capture only the failed attempt");
-  assert.equal(captures[0].options.path, "/tmp/connection-attempt-1-error.png");
   assert.ok(captures[0].options.timeout <= 5000);
   assert.ok(events.indexOf("diagnostic-screenshot1") < events.indexOf("closed1"));
+});
+test("real worker captures a recording error before leaving Zoom", async () => {
+  const messages = await run("fault-recording", () => {});
+  const events = messages.filter(m => m.type === "probe").map(m => m.event);
+  assert.ok(events.includes("diagnostic-screenshot"));
+  assert.ok(events.indexOf("diagnostic-screenshot") < events.indexOf("leave"));
+  assert.match(messages.at(-1).error, /recording failure/);
 });
 test('authenticated worker dismisses blocking introduction before accessing participant names',async()=>{
   const messages=await run('authenticated',(m,child)=>{if(m.status==='recording')child.send({type:'stop'});});

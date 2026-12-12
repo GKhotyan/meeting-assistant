@@ -40,6 +40,6 @@ test('custom keys are unique and safe as own JSON properties', () => {
     assert.equal(parseMapping([{ field: 'summary', key: 'x' }, { field: 'meeting_key', key: 'x' }]), undefined);
     const mapping = parseMapping([{ field: 'summary', key: '__proto__' }, { field: 'meeting_name', key: 'name' }])!;
     assert.equal(JSON.stringify(payload(mapping, {
-        meeting_key: '', meeting_name: 'Demo', created_at: '', summary: 'Notes',
+        meeting_key: '', meeting_name: 'Demo', created_at: '', summary: 'Notes', model: null,
     })), '{"__proto__":"Notes","name":"Demo"}');
 });
