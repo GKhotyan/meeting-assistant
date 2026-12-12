@@ -168,7 +168,7 @@ export function mount({ element, meetingId, api, signal }) {
     feedback.textContent = message;
   }
 
-  async function refresh(message, error) {
+  async function refresh(message, error, outcome) {
     try {
       const delivery = await api(endpoint + 'status' + query, 'GET', undefined, signal);
       if (signal.aborted) return;
@@ -181,7 +181,8 @@ export function mount({ element, meetingId, api, signal }) {
         report('Sending summary…');
         timer = setTimeout(() => void refresh(message, error), 1000);
       } else {
-        report(delivery.message || message, Boolean(delivery.message) || error);
+        const detail = outcome === 'unconfirmed' && confirmation ? message : delivery.message || message;
+        report(detail, Boolean(delivery.message) || error);
       }
     } catch (failure) {
       if (!signal.aborted) report(failure.message, true);
@@ -194,7 +195,7 @@ export function mount({ element, meetingId, api, signal }) {
     report('Sending summary…');
     try {
       const result = await delivery;
-      if (!signal.aborted) await refresh(result.message, !result.sent);
+      if (!signal.aborted) await refresh(result.message, !result.sent, result.status);
     } catch (error) {
       if (!signal.aborted) await refresh(error instanceof TypeError || error instanceof SyntaxError
         ? "Could not read the app's response."

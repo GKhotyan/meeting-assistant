@@ -19,6 +19,7 @@ export abstract class ChatProvider implements LLMProvider {
     abstract readonly id: 'openai' | 'zai';
     abstract readonly name: string;
     protected abstract readonly endpoint: string;
+    get destination() { return { endpoint: this.endpoint }; }
     abstract supportsImageInput(model: string): boolean;
     constructor(private configured: () => boolean = () => true, private transport: typeof fetch = fetch,
         private recordUsage?: RecordChatUsage) { }

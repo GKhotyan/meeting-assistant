@@ -30,6 +30,8 @@ export interface LLMResult {
 export interface LLMProvider {
     readonly id: string;
     readonly name: string;
+    /** Nonsecret destination of the captured provider. Only profile-bound models override the requested model. */
+    readonly destination?: { readonly endpoint: string; readonly revision?: string; readonly model?: string };
     availability(): {
         configured: boolean;
     };

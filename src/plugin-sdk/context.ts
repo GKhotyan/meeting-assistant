@@ -48,12 +48,14 @@ export interface TranscriptSnapshot {
     }[];
 }
 export interface SummarySnapshot {
+    readonly stale?: boolean;
     readonly text: string;
     readonly createdAt: string;
 }
 export interface SummaryTextAnalysis {
-    /** Generate text using the provider and model of the saved summary. */
-    generate(meetingId: string, instructions: string, input: string, signal: AbortSignal): Promise<string>;
+    /** A confirmation is required when the original destination is unknown or has changed. */
+    destination?(meetingId: string): { readonly endpoint: string; readonly model: string; readonly confirmation?: string } | undefined;
+    generate(meetingId: string, instructions: string, input: string, signal: AbortSignal, confirmation?: string): Promise<string>;
 }
 export type PluginLogEvent='activated'|'deactivated'|'operation-completed'|'operation-failed';
 export interface JiraCloudConnection {

@@ -74,6 +74,10 @@ function retryConfirmation(input: unknown): string {
     throw new PluginRouteConflict(retryMessage);
 }
 
+// Only clear a first attempt on an explicit rejection. Gateways and redirects
+// cannot establish whether a workflow already started.
+const rejected = new Set([400, 401, 403, 404, 405, 406, 410, 411, 413, 414, 415, 422, 429]);
+
 function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
     const inFlight = new Set<string>();
     const unconfirmed = () => ({ sent: false, status: 'unconfirmed', message: unconfirmedMessage });
@@ -122,8 +126,9 @@ function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
                 return unconfirmed();
             }
             void response.body?.cancel().catch(() => {});
-            // An error from a confirmed retry leaves the earlier attempt unresolved.
-            if (!response.ok && previous !== undefined) return unconfirmed();
+            // Even a definite rejection cannot resolve an earlier uncertain attempt.
+            if (!response.ok && (previous !== undefined || !rejected.has(response.status)))
+                return { ...unconfirmed(), message: 'Webhook returned HTTP ' + response.status + '. ' + unconfirmedMessage };
             try {
                 recordDelivery(context.storage, storageKey);
             } catch {

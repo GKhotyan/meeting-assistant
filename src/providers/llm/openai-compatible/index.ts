@@ -6,6 +6,8 @@ interface Connection {
     name: string;
     baseUrl: string;
     apiKey?: string;
+    model: string;
+    connectionRevision?: string;
 }
 
 const outputTokens = 4096;
@@ -19,6 +21,11 @@ export class OpenAICompatibleProvider implements LLMProvider {
         this.name = connection.name;
     }
 
+    get destination() {
+        const { baseUrl, model, connectionRevision } = this.connection;
+        return { endpoint: baseUrl + '/chat/completions', model, revision: connectionRevision };
+    }
+
     availability() { return { configured: true }; }
     // Compatible catalogs do not advertise input modalities consistently.
     supportsImageInput() { return true; }
@@ -28,8 +35,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
     }
 
     generate(input: LLMInput) {
-        const { id, apiKey, baseUrl } = this.connection;
-        return completeChat({ id, name: 'The OpenAI-compatible server', usageName: this.name, apiKey, endpoint: baseUrl + '/chat/completions' },
+        const { id, apiKey } = this.connection;
+        return completeChat({ id, name: 'The OpenAI-compatible server', usageName: this.name, apiKey, endpoint: this.destination.endpoint },
             input, { max_tokens: outputTokens }, this.transport, this.recordUsage);
     }
 }
