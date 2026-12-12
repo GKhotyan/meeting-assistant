@@ -2,6 +2,8 @@ name: CI
 on:
   push:
   pull_request:
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -24,3 +26,44 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - run: docker compose config --quiet
+  container-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine whether to run OCR checks
+        id: ocr
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Releases, tag pushes and missing comparison bases always run OCR.
+          if [[ "$GITHUB_EVENT_NAME" != release && "$GITHUB_REF_TYPE" != tag && -n "$BASE_SHA" ]] &&
+            git diff --quiet "$BASE_SHA" HEAD -- Dockerfile .dockerignore compose.yaml compose.ocr.yaml \
+              package.json package-lock.json tsconfig.json browser-entry.ts LICENSE THIRD_PARTY_NOTICES.md \
+              src public vendor deploy tests scripts .github/workflows/ci.yml; then
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build standard image
+        run: docker build --target standard --tag meeting-assistant:ci-standard .
+      - name: Run standard container browser regressions
+        run: |
+          docker run --rm --init --network none --shm-size=1g --tmpfs /data \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            --mount "type=bind,source=$PWD/scripts/browser-tests.cjs,target=/app/scripts/browser-tests.cjs,readonly" \
+            --entrypoint bash meeting-assistant:ci-standard /app/tests/support/container-checks.sh standard
+      - name: Validate OCR Compose configuration
+        if: steps.ocr.outputs.run == 'true'
+        run: docker compose -f compose.yaml -f compose.ocr.yaml config --quiet
+      - name: Build OCR image
+        if: steps.ocr.outputs.run == 'true'
+        run: docker build --target ocr --tag meeting-assistant:ci-ocr .
+      - name: Run OCR engine smoke test
+        if: steps.ocr.outputs.run == 'true'
+        run: |
+          docker run --rm --init --network none --tmpfs /data \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            --entrypoint bash meeting-assistant:ci-ocr /app/tests/support/container-checks.sh ocr

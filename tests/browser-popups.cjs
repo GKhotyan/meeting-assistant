@@ -1,4 +1,4 @@
-// Run with the project mounted at /work in the Playwright Docker image.
+// Run in the application's Playwright image with the tests mounted at /app/tests.
 const assert = require("node:assert/strict");
 const { chromium } = require("/app/node_modules/playwright");
 const { dismissZoomPopups } = require("../dist/vendor/vexa/join/zoom/leave");
