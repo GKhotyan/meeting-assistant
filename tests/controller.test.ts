@@ -246,7 +246,7 @@ test("attempt history persists redacted errors and retry delay holds the single 
   const disk = readFileSync(join(c.getSessionDirectory(s.id), "session.json"), "utf8");
   assert.equal(disk.includes("secret"), false);
   assert.equal(disk.includes("private"), false);
-  await assert.rejects(c.startSession(input), { status: 409 });
+  await assert.rejects(c.startSession(input), { status: 409, conflictCode: "meeting_active" });
   const restarted = new Controller(root, () => { throw Error("no auto rejoin"); });
   assert.equal(restarted.getSession(s.id)?.status, "interrupted");
   assert.equal(restarted.getSession(s.id)?.attempts?.[0].outcome, "failed");

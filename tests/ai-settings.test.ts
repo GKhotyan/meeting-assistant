@@ -87,3 +87,20 @@ test('editing provider settings does not switch active provider and switching pr
  assert.throws(()=>ai.select('invalid' as any));
  assert.equal(ai.metadata().provider,'openai');
 });
+
+test('D12 validates model effort on save and activation but keeps incompatible history editable', () => {
+  const dir = root(), ai = new AISettings(dir), store = new CredentialStore(dir);
+  ai.save({provider:'openai',model:'gpt-5',effort:'high',apiKey:'original'});
+  const data = store.read();
+  for (const [provider, model, effort] of [['openai','gpt-4.1','high'], ['zai','glm-4.7','max'], ['openai','unknown','low']]) {
+    assert.throws(() => ai.save({provider, model, effort, apiKey:'replacement'}), {status:400});
+    assert.deepEqual(store.read(), data);
+  }
+  (data.ai as any).providers.openai.model = 'gpt-4.1';
+  store.write(data);
+  assert.equal(ai.metadata().providers.openai.effort, 'high');
+  assert.equal(ai.select('zai').provider, 'zai');
+  assert.throws(() => ai.select('openai'), {status:400});
+  ai.save({provider:'openai', model:'gpt-4.1', effort:'default'});
+  assert.equal(ai.key('openai'), 'original');
+});

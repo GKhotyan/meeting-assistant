@@ -33,6 +33,7 @@ export interface Session {
     files: RecordingFile[];
     error?: string;
     endedAt?: string;
+    interruptionDetectedAt?: string;
     attempts?: ConnectionAttempt[];
     nextRetryAt?: string;
 }
@@ -45,7 +46,7 @@ export interface StartInput {
     recordingMode?: RecordingMode;
 }
 export class AppError extends Error {
-    constructor(public status: number, message: string) {
+    constructor(public status: number, message: string, public readonly conflictCode?: "meeting_active") {
         super(message);
     }
 }

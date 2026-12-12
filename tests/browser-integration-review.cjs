@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
-const { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, existsSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { chromium } = require('playwright');
@@ -24,7 +24,9 @@ async function run() {
   try {
     const dir = join(root, 'recordings', meetingId);
     mkdirSync(dir, { recursive: true });
-    const files = [{ id: 'screenshot-000000', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: 4 }];
+    const files = [{ id: 'screenshot-000000', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: 4 },
+      { id: 'audio-id', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: 4 }];
+    writeFileSync(join(dir, 'audio.webm'), 'test');
     writeFileSync(join(dir, 'session.json'), JSON.stringify({
       id: meetingId, projectId, meetingName: 'Integration review meeting', botName: 'Fixture',
       status: 'completed', recordingMode: 'screenshots', createdAt: date, files,
@@ -57,6 +59,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     const receiverUrl = await listen(receiver);
     const start = () => createApp(new Controller(root, () => { throw Error('No live meetings'); }), {
       publicDir: join(__dirname, '../public'),
+      deepgramFetch: async () => assert.fail('Unexpected transcription'),
       aiFetch: async (_url, init) => {
         const input = JSON.parse(init.body);
         if (!input.response_format) {
@@ -120,6 +123,41 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     assert.equal((await webhook.json()).sent, true);
     assert.deepEqual(deliveries, [{ meeting_key: 'integration-review-meeting:2026-03-08', summary: savedText }]);
 
+    // D13: only move the synthetic key, leaving the encrypted store intact.
+    const key = join(root, 'secrets/master.key'), credentials = join(root, 'settings/api-keys.json');
+    await configure('/settings/deepgram', {apiKey:'synthetic-key'});
+    const before = readFileSync(credentials);
+    renameSync(key, key + '.backup');
+    for (const path of ['/providers', '/settings/ai'])
+      assert.equal((await request(path, 'GET')).status(), 409);
+    for (const path of ['', '/transcription', '/summary', '/summary/download', '/files/audio-id'])
+      assert.equal((await request('/sessions/' + meetingId + path, 'GET')).status(), 200);
+    await page.goto(base + '/#meeting/' + meetingId + '/transcription');
+    await page.reload();
+    await page.locator('#transcript-result').getByText('Synthetic transcript.').waitFor({timeout:3000});
+    await page.locator('#transcription-status').filter({hasText:'master.key'}).waitFor();
+    assert.equal((await request('/sessions/' + meetingId + '/transcription', 'POST', {})).status(), 409);
+    assert.equal(await page.locator('#transcription-submit').isDisabled(), true);
+    await page.locator('#meeting-tab-summary').click();
+    await page.locator('#summary-result').getByText(savedText).waitFor();
+    await page.locator('#summary-status').filter({hasText:'master.key'}).waitFor();
+    assert.equal(await page.locator('#summary-submit').isDisabled(), true);
+    assert.equal((await request(summaryPath, 'POST', { regenerate:true })).status(), 409);
+    assert.equal(failedRegenerations, 1);
+    assert.equal(existsSync(key), false);
+    assert.deepEqual(readFileSync(credentials), before);
+    renameSync(key + '.backup', key);
+    await page.waitForFunction(() => !document.querySelector('#summary-submit').disabled &&
+      !document.querySelector('#transcription-submit').disabled);
+    const damaged = Buffer.from('{"version":1}');
+    writeFileSync(credentials, damaged);
+    await page.reload();
+    await page.locator('#summary-status').filter({hasText:'Cannot decrypt credentials'}).waitFor();
+    assert.match(await page.locator('#summary-result').innerText(), /Last successful review/);
+    assert.equal(await page.locator('#summary-submit').isDisabled(), true);
+    assert.deepEqual(readFileSync(credentials), damaged);
+    writeFileSync(credentials, before);
+    assert.equal(failedRegenerations, 1);
     await page.goto('about:blank');
     await close(server);
     writeFileSync(projectFile, '{"projects":');

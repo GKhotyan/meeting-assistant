@@ -85,11 +85,15 @@ export function createApp(
           throw new AppError(415, "Content-Type must be application/json");
       }
       const body = async () => {
+        // Each of the 8,000 UTF-16 units can take six bytes in escaped JSON.
+        const overview = req.method === "POST" && /^\/api\/projects\/[a-zA-Z0-9-]+\/overview$/.test(path);
+        const schedule = path === "/api/schedules" || /^\/api\/schedules\/[a-zA-Z0-9-]+$/.test(path);
+        const limit = overview || schedule ? 65536 : 16384;
         let bytes = 0;
         const chunks: Buffer[] = [];
         for await (const chunk of req) {
           bytes += chunk.length;
-          if (bytes > (path === "/api/schedules" || /^\/api\/schedules\/[a-zA-Z0-9-]+$/.test(path) ? 65536 : 16384)) throw new AppError(413, "Request body is too large");
+          if (bytes > limit) throw new AppError(413, "Request body is too large");
           chunks.push(chunk);
         }
         try {

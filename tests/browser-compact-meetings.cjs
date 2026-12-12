@@ -20,7 +20,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         return route.fulfill({ json: {} });
       }
       if (path.startsWith('/api/')) {
-        const json = path === '/api/sessions' ? { sessions: sessions.map(s => ({ ...s, error: 'Diagnostics revision ' + ++polls })) }
+        const json = path === '/api/sessions' ? { conflicts: [{ id:'ambiguous-id', folders:2 }], sessions: sessions.map(s => ({ ...s, error: 'Diagnostics revision ' + ++polls })) }
           : path === '/api/sessions/done' ? sessions.find(s => s.id === 'done')
           : path === '/api/sessions/done/transcription' ? { status: 'idle' }
           : path === '/api/plugins' ? { plugins: [] } : path === '/api/schedules' ? { schedules: [] }
@@ -35,6 +35,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const saving = page.locator('.meeting-card').filter({ hasText: 'Saving review' });
     const toggle = done.getByRole('button', { name: /Details/ });
     await toggle.waitFor();
+    assert.match(await page.locator('#panel-now').innerText(), /ambiguous-id.*2 folders/);
+    assert.equal(await page.locator('.meeting-card').count(), 2);
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.equal(await done.locator('.meeting-details').isVisible(), false);
     assert.equal(await saving.locator('.meeting-details').isVisible(), false);

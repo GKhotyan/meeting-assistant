@@ -76,7 +76,7 @@ test("due rules launch once, preserving URL/mode and recording the session ID ac
 });
 
 test("busy meetings are skipped without retry and overdue launches are marked missed", async () => {
-  const a = setup(async () => { throw new AppError(409, "busy"); });
+  const a = setup(async () => { throw new AppError(409, "busy", "meeting_active"); });
   a.scheduler.create(rule);
   a.setTime("2026-10-26T07:00:20Z");
   await a.scheduler.tick();
@@ -206,4 +206,17 @@ test('shared prompt editor refuses stale updates without overwriting concurrent 
  const updated=a.scheduler.update(created.id,{summaryPrompt:'My draft',expectedSummaryPrompt:'Changed elsewhere'} as any);
  assert.equal(updated.summaryPrompt,'My draft');assert.equal(updated.name,rule.name);
  assert.throws(()=>a.scheduler.update(created.id,{summaryPrompt:'Other',expectedSummaryPrompt:42} as any),(e:any)=>e.status===400);
+});
+
+test("D11 a sign-in conflict fails the scheduled launch safely without retry", async () => {
+  const a = setup(async () => { throw new AppError(409, "Zoom sign-in required. private@example.com"); });
+  a.scheduler.create(rule);
+  a.setTime("2026-10-26T07:00:20Z");
+  await a.scheduler.tick();
+  await a.scheduler.tick();
+  const run = a.scheduler.list()[0].lastRun!;
+  assert.equal(run.status, "failed");
+  assert.match(run.reason!, /Zoom.*credentials/i);
+  assert.doesNotMatch(run.reason!, /private|another meeting/i);
+  assert.equal(a.calls.length, 1);
 });

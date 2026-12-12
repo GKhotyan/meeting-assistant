@@ -49,6 +49,7 @@
   <p id="notice" role="status" aria-live="polite"></p>
   <div id="panel-now" role="tabpanel" aria-labelledby="tab-now">
     <div class="overview"><div><span class="overview-icon" aria-hidden="true">▤</span><div><span class="metric" id="meeting-count">0</span><span class="metric-label">Recorded meetings</span></div></div><div><span class="overview-icon" aria-hidden="true">◷</span><div><span class="metric" id="schedule-count">0</span><span class="metric-label">Active schedules</span></div></div><div class="storage-note"><span class="local-dot"></span><div><strong>Stored on your server</strong><span class="metric-label">Audio, video & screenshots</span></div></div></div>
+    <p id="recording-conflicts" class="error" role="status" hidden></p>
     <section class="library"><div class="section-title"><div><h2>All meetings <span id="result-count" class="count-pill">0</span></h2><p class="muted">Your conversations and recording files, in one place.</p></div><label class="search-label"><span class="sr-only">Search meetings</span><input id="meeting-search" type="search" placeholder="Search meetings…" /></label></div><div class="list-heading"><span>MEETING / FILES</span><span>STATUS</span></div><div id="sessions"></div><nav id="meetings-pagination" class="meetings-pagination" aria-label="Meeting list pages" hidden><button id="meetings-previous" type="button" disabled>Previous</button><span id="meetings-page" class="muted" role="status" aria-live="polite"></span><button id="meetings-next" type="button" disabled>Next</button></nav></section>
   </div>
   <section id="panel-projects" role="tabpanel" aria-labelledby="tab-projects" hidden>
@@ -328,6 +329,7 @@
         <h2 id="storage-preview-title"></h2>
         <p id="storage-preview-total"></p>
         <p id="storage-preview-skips" class="muted"></p>
+        <p id="storage-review" class="muted" hidden></p>
         <ul id="storage-preview-list"></ul>
         <p id="storage-preview-help" class="muted"></p>
         <p id="storage-preview-error" role="status"></p>

@@ -53,7 +53,9 @@ export function composeServices(controller: Controller, options: {
 } = {}) {
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
     const compatibleModels = new CompatibleModelSettings(controller.root);
-    const ai = new AISettings(controller.root, compatibleModels), deepgram = new DeepgramSettings(controller.root);
+    const ai: AISettings = new AISettings(controller.root, compatibleModels,
+        (provider, model, effort) => llm.get(provider).describe(model, effort));
+    const deepgram = new DeepgramSettings(controller.root);
     const whisperSettings = new LocalSTTSettings(controller.root, 'whisper', options.whisperOrigin);
     const whisper = new WhisperProvider(() => whisperSettings.address());
     const gigaamSettings = new LocalSTTSettings(controller.root, 'gigaam', options.gigaamOrigin);

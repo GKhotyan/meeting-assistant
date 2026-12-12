@@ -231,3 +231,24 @@ test('duplicate IDs cannot authorize deletion of either recording or the shared 
     assert.equal(readFileSync(audio, 'utf8'), 'old');
     assert.deepEqual(store.read(meetingPaths('target')[0]), { private: true });
 });
+
+test('D14 conflicting folders are reported separately and never recovered or reconciled by ID', async t => {
+    const { root, dir, secondDir } = await fixture(t, false, 'target');
+    const original = JSON.stringify({ id: 'target', status: 'recording', createdAt: '2021-01-01', files: [] });
+    for (const directory of [dir, secondDir]) {
+        writeFileSync(join(directory, 'session.json'), original);
+        writeFileSync(join(directory, 'media-cleanup.pending.json'), '[]');
+    }
+    const controller = new Controller(root, () => { throw Error('Unexpected worker'); });
+    const base = await listen(t, createApp(controller, { publicDir: 'public' }));
+    const response = await (await fetch(base + '/api/sessions')).json();
+    assert.deepEqual(response.sessions, []);
+    assert.deepEqual(response.conflicts, [{ id: 'target', folders: 2 }]);
+    assert.equal((await fetch(base + '/api/sessions/target')).status, 409);
+    assert.throws(() => controller.getSessionDirectory('target'), { status: 409 });
+    assert.throws(() => controller.deleteSession('target'), { status: 409 });
+    for (const directory of [dir, secondDir]) {
+        assert.equal(readFileSync(join(directory, 'session.json'), 'utf8'), original);
+        assert.equal(readFileSync(join(directory, 'media-cleanup.pending.json'), 'utf8'), '[]');
+    }
+});

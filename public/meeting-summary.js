@@ -3,6 +3,7 @@ window.MeetingSummary = (() => {
   const el = name => document.getElementById('summary-' + name);
   let id = null, generation = 0, requestNumber = 0, pending = null, busy = false, loaded = false;
   let state = null, settings = null, meeting = null, transcription = null, resultKey = null, onChange = () => {};
+  let settingsError = '';
   let editor = null, editorVersion = 0, editorSaving = false;
   const endpoint = () => '/api/sessions/' + encodeURIComponent(id) + '/summary';
   const providerName = provider => settings?.providers[provider]?.name ||
@@ -11,7 +12,7 @@ window.MeetingSummary = (() => {
     editorVersion++; editor = null; editorSaving = false;
     if (el('prompt-editor').open) el('prompt-editor').close();
     id = null; generation++; requestNumber++; pending = null; busy = false; loaded = false;
-    state = null; settings = null; meeting = null; transcription = null; resultKey = null; onChange = () => {};
+    state = null; settings = null; settingsError = ''; meeting = null; transcription = null; resultKey = null; onChange = () => {};
   }
   function open(next, callback) {
     close(); id = next; onChange = callback;
@@ -62,8 +63,9 @@ window.MeetingSummary = (() => {
     el('provider').textContent = selected ? (selection ? 'Schedule: ' : 'AI settings default: ') + providerName(provider) + ' · ' + model +
       ' · Reasoning: ' + (effort === 'default' ? 'model default' : effort) : '';
     const progress = state?.progress;
-    el('status').className = ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    el('status').textContent = !loaded ? 'Loading summary…' : state?.status === 'processing' ?
+    el('status').className = settingsError || ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
+    el('status').textContent = !loaded ? 'Loading summary…' : settingsError ? settingsError :
+      !settings ? 'Loading AI settings…' : state?.status === 'processing' ?
       (progress ? { summarizing:'Summarizing transcript', extracting:'Extracting notes from ' + progress.parts + ' transcript parts', merging:'Merging ordered notes' }[progress.stage] + '… ' + progress.completedRequests + ' requests completed.' : 'Preparing summary…') :
       state?.error || transcription?.summaryUnavailable ||
       (transcription?.status === 'processing' ? 'Wait for transcription to finish before generating a summary.' :
@@ -99,10 +101,16 @@ window.MeetingSummary = (() => {
   async function load() {
     const current = generation, meetingId = id, request = ++requestNumber, path = endpoint();
     try {
-      const [summary, ai] = await Promise.all([api(path),api('/api/settings/ai')]);
+      const settingsRequest = api('/api/settings/ai').catch(error => ({error:error.message}));
+      const summary = await api(path);
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       if (state && (state.status !== summary.status || state.result?.createdAt !== summary.result?.createdAt)) el('feedback').textContent = '';
-      state = summary; settings = ai; loaded = true; render(); onChange();
+      state = summary; loaded = true; render(); onChange();
+      const ai = await settingsRequest;
+      if (current !== generation || meetingId !== id || request !== requestNumber) return;
+      settings = ai.error ? null : ai;
+      settingsError = ai.error ? 'Summary generation unavailable. ' + ai.error : '';
+      render();
     } catch(error) {
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       el('feedback').className = 'error'; el('feedback').textContent = error.message;

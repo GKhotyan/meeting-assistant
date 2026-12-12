@@ -1,3 +1,4 @@
+import { modelPolicy } from '../../providers/llm/model-policy';
 import { AppError } from '../../core/meetings/types';
 import { CredentialStore } from '../security/credential-store';
 import { cleanKey } from '../security/api-key';
@@ -38,7 +39,8 @@ function preferences(value: unknown, provider: AIProvider): Preferences {
 }
 export class AISettings {
     private store: CredentialStore;
-    constructor(root: string, private compatibleModels = new CompatibleModelSettings(root)) { this.store = new CredentialStore(root); }
+    constructor(root: string, private compatibleModels = new CompatibleModelSettings(root),
+        private describe: (provider: AIProvider, model: string, effort: string) => unknown = modelPolicy) { this.store = new CredentialStore(root); }
     private configuration(value: Record<string, unknown>): Configuration {
         if (value.ai === undefined)
             return defaults();
@@ -70,6 +72,7 @@ export class AISettings {
     }
     save(input: unknown) {
         const value = object(input), provider = aiProvider(value.provider), options = preferences(value, provider);
+        this.describe(provider, options.model, options.effort);
         if (value.activate !== undefined && typeof value.activate !== 'boolean')
             throw new AppError(400, 'Invalid provider activation preference.');
         const apiKey = value.apiKey === undefined || value.apiKey === '' ? undefined : cleanKey(value.apiKey);
@@ -87,6 +90,10 @@ export class AISettings {
         const data = this.store.read(), config = this.configuration(data);
         if (isCompatibleModelId(provider) && !Object.hasOwn(this.compatibleModels.summaryOptions(data), provider))
             throw new AppError(400, 'Choose a saved OpenAI-compatible model.');
+        if (provider === 'openai' || provider === 'zai') {
+            const { model, effort } = config.providers[provider];
+            this.describe(provider, model, effort);
+        }
         config.provider = provider;
         const next = { ...data, ai: config };
         const metadata = this.metadataFor(next);

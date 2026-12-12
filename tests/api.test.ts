@@ -1325,7 +1325,10 @@ test("Overview and the webhook use identical saved summary text and exclude unus
     res.writeHead(204).end();
   });
   await new Promise<void>(resolve => receiver.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>(resolve => { receiver.close(resolve); receiver.closeAllConnections(); }));
+  t.after(() => new Promise<void>((resolve, reject) => {
+    receiver.close(error => error ? reject(error) : resolve());
+    receiver.closeAllConnections();
+  }));
   const addr = receiver.address();
   assert.ok(addr && typeof addr !== "string");
   const prompts: {meetings: {id: string; summary: string}[]}[] = [];
@@ -1475,4 +1478,26 @@ test('stop acknowledges IPC and warns safely when session.json cannot be replace
   assert.equal(session.status, 'interrupted');
   assert.match(session.error, /before recording/i);
   assert.doesNotMatch(session.error, /save/i);
+});
+
+test("D16 overview accepts 8000 UTF-16 units including escaped JSON and keeps other body limits", async t => {
+  const a = await app(undefined, undefined, undefined, undefined, async () => assert.fail("Unexpected model request"));
+  t.after(async () => { await a.close(); rmSync(a.root, {recursive:true, force:true}); });
+  const post = (path: string, body: string) => fetch(a.base + path, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body,
+  });
+  const project = await (await post("/api/projects", JSON.stringify({name:"Empty project"}))).json();
+  const path = "/api/projects/" + project.id + "/overview";
+  const encode = (question: string) => JSON.stringify({
+    start:"2026-04-04T00:00:00Z", end:"2026-04-05T00:00:00Z", question,
+  });
+  for (const question of ["界".repeat(6000), "я".repeat(8000), "界".repeat(8000), "🌐".repeat(4000), "\u0001".repeat(8000)]) {
+    const response = await post(path, encode(question));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).included, 0);
+  }
+  assert.equal((await post(path, encode("界".repeat(8001)))).status, 400);
+  assert.equal((await post(path, encode("ok").padEnd(65536))).status, 200);
+  assert.equal((await post(path, encode("ok").padEnd(65537))).status, 413);
+  assert.equal((await post("/api/projects", JSON.stringify({name:"Other"}).padEnd(16385))).status, 413);
 });

@@ -14,7 +14,7 @@ function driver(auth = false) {
     async start(email:string,password:string) { value.submitted = email === 'bot@example.com' && password === 'secret'; },
     async verify() { return value.auth; }, async problem() { return value.failure; },
     async state() { return state; }, async frame() { return Buffer.from('frame'); },
-    async input() {}, async close() { value.closed=true; } };
+    async input(): ReturnType<LoginDriver['input']> {}, async close() { value.closed=true; } };
   return value satisfies LoginDriver;
 }
 test('Reconnect reuses the encrypted saved password for the same account, including expired sessions',async()=>{
@@ -43,7 +43,9 @@ test('normal sign-in stays connecting until verified without asking for manual a
   d.requiresAction=async()=>false;
   service.connect({email:'bot@example.com',password:'secret'});await tick();
   assert.equal(service.metadata().status,'connecting');
-  assert.equal(service.metadata().message,'Verifying your Zoom session…');
+  const metadata = service.metadata();
+  assert.ok('message' in metadata);
+  assert.equal(metadata.message,'Verifying your Zoom session…');
   d.auth=true;await tick();assert.equal(service.metadata().status,'connected');await service.close();
 });
 test('unrecognized sign-in page eventually offers manual assistance instead of waiting indefinitely',async()=>{
@@ -131,3 +133,27 @@ test('editing a credential field in the login browser discards the original subm
   await service.input({type:'text',text:'corrected-password'});d.auth=true;await tick();
   assert.equal(new ZoomSettings(dir).recoveryAccount(),undefined);await service.close();
 });
+
+for (const valid of [false, true]) {
+  for (const recoveryFirst of [true, false]) {
+    test(`D10 Zoom check valid=${valid}, recovery first=${recoveryFirst} preserves the first committed revision`, async () => {
+      const dir = root(), settings = new ZoomSettings(dir), d = driver();
+      settings.save('bot@example.com', state, 'secret');
+      const original = settings.recoveryAccount()!;
+      const recovered = structuredClone(state);
+      recovered.cookies[0].value = 'fresh';
+      let release!: (valid: boolean) => void;
+      d.verify = () => new Promise(resolve => { release = resolve; });
+      const service = new ZoomConnection(dir, async () => d);
+      service.check();
+      await Promise.resolve();
+      if (recoveryFirst) assert.equal(settings.saveRecovered(original, recovered), true);
+      release(valid);
+      await new Promise(resolve => setImmediate(resolve));
+      if (!recoveryFirst) assert.equal(settings.saveRecovered(original, recovered), false);
+      assert.equal(d.closed, true);
+      assert.equal(service.metadata().status, recoveryFirst || valid ? 'connected' : 'sign_in_required');
+      if (recoveryFirst || valid) assert.deepEqual(settings.session(), recoveryFirst ? recovered : state);
+    });
+  }
+}

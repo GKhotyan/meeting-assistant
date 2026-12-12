@@ -117,7 +117,7 @@ test('automatic cleanup persists the rule and waits until the next daily run', a
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const store = new ScopedStore(root);
     let runs = 0;
-    const automatic = async () => ({ deletedFiles: ++runs, freedBytes: 123, skippedFiles: 0, errors: 0, protectedAudio: 0, busyMeetings: 0 });
+    const automatic = async () => ({ deletedFiles: ++runs, freedBytes: 123, skippedFiles: 0, errors: 0, protectedAudio: 0, busyMeetings: 0, manualReviewCount: 2 });
     const first = new StorageSettings(store, { automatic });
     const now = Date.parse('2026-03-01T12:00:00Z');
     assert.equal(first.get().enabled, false);
@@ -129,6 +129,7 @@ test('automatic cleanup persists the rule and waits until the next daily run', a
     assert.equal(runs, 1);
     const persisted = new StorageSettings(store, { automatic }).get();
     assert.equal(persisted.lastRun?.deletedFiles, 1);
+    assert.equal(persisted.lastRun?.manualReviewCount, 2);
     assert.equal(persisted.nextRunAt, '2026-03-03T12:00:00.000Z');
 });
 
@@ -169,4 +170,49 @@ test('restart reconciles files unlinked before the manifest could be saved', t =
     assert.deepEqual(controller.getSession('fixture')?.files, [files[1]]);
     assert.equal(existsSync(join(directory, 'media-cleanup.pending.json')), false);
     assert.equal(existsSync(join(directory, 'audio.webm')), true);
+});
+
+test('D15 interrupted captures age only from durable restart detection, legacy cases require review', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'cleanup-interrupted-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const shot = 'screenshot-000003-1767302400000.jpg';
+    const originals = new Map<string, string>();
+    for (const id of ['new', 'legacy', 'invalid', 'bad-end']) {
+        const directory = join(root, 'recordings', id);
+        mkdirSync(directory, { recursive: true });
+        const json = JSON.stringify({ id, meetingName: id, createdAt: '2021-01-01T00:00:00Z',
+            status: id === 'new' ? 'recording' : 'interrupted', files: [],
+            endedAt: id === 'bad-end' ? '0' : undefined,
+            interruptionDetectedAt: id === 'invalid' ? '0' : undefined });
+        originals.set(id, json);
+        writeFileSync(join(directory, 'session.json'), json);
+        writeFileSync(join(directory, shot), 'old');
+    }
+    const start = () => new Controller(root, () => { throw Error('Unexpected worker'); });
+    const before = Date.now();
+    const first = start().getSession('new')!;
+    assert.equal(first.status, 'interrupted');
+    assert.equal(first.endedAt, undefined);
+    const detected = Date.parse(first.interruptionDetectedAt!);
+    assert.ok(detected >= before && detected <= Date.now());
+    const controller = start();
+    assert.equal(controller.getSession('new')!.interruptionDetectedAt, first.interruptionDetectedAt);
+    const cleanup = new MediaCleanup(controller, () => false, () => false);
+    const rule: CleanupRule = { days: 1, types: ['screenshot'], protectAudio: true };
+    const boundary = detected + 86400000;
+    const atBoundary = await cleanup.automatic(rule, boundary, () => true);
+    assert.equal(atBoundary?.deletedFiles, 0);
+    assert.equal(atBoundary?.manualReviewCount, 3);
+    const preview = await cleanup.preview(rule, boundary + 1);
+    assert.deepEqual(preview.meetings.map(m => m.id), ['new']);
+    assert.equal(preview.meetings[0].interruptionDetectedAt, first.interruptionDetectedAt);
+    assert.equal(preview.meetings[0].endedAt, undefined);
+    assert.deepEqual(preview.manualReview.map(m => m.id).sort(), ['bad-end', 'invalid', 'legacy']);
+    assert.equal((await cleanup.automatic(rule, boundary + 1, () => true))?.deletedFiles, 1);
+    assert.equal(existsSync(join(root, 'recordings', 'new', shot)), false);
+    for (const id of ['legacy', 'invalid', 'bad-end']) {
+        const dir = join(root, 'recordings', id);
+        assert.equal(readFileSync(join(dir, 'session.json'), 'utf8'), originals.get(id));
+        assert.equal(readFileSync(join(dir, shot), 'utf8'), 'old');
+    }
 });

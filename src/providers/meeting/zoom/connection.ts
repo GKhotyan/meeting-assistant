@@ -149,6 +149,7 @@ export class ZoomConnection {
     check() {
         if (this.active || this.transient?.status === 'connecting')
             throw new AppError(409, 'Finish or cancel sign-in first.');
+        const current = this.settings.accountGuard();
         const state = this.settings.session();
         if (!state)
             throw new AppError(409, 'Connect a Zoom account first.');
@@ -166,10 +167,12 @@ export class ZoomConnection {
                 const refreshed = valid ? await browser.state() : undefined;
                 if (g !== this.generation)
                     return;
-                if (refreshed)
-                    this.settings.save(email, refreshed);
-                else
-                    this.settings.markExpired();
+                if (current()) {
+                    if (refreshed)
+                        this.settings.save(email, refreshed);
+                    else
+                        this.settings.markExpired();
+                }
                 await this.cancel();
             }
             catch {
