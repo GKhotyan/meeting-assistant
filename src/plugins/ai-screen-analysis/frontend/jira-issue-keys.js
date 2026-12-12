@@ -4,6 +4,8 @@ const id = 'jira-issue-keys';
 const endpoint = '/api/plugins/ai-screen-analysis/' + id;
 const pollIntervalMs = 1000;
 const requestTimeoutMs = 10000;
+const statusRetryDelayMs = 2000;
+const maxStatusRetries = 3;
 
 export const jiraIssueKeys = {
   id,
@@ -95,7 +97,9 @@ function statusMessage(data) {
     case 'busy': return 'Another meeting is being analyzed.';
     case 'completed': return 'Analysis complete.';
     case 'cancelled': return 'Analysis cancelled.';
-    case 'interrupted': return 'Analysis was interrupted. You can run it again.';
+    case 'interrupted': return data.canContinue
+      ? 'Analysis was interrupted. Select Continue to resume.'
+      : 'Analysis was interrupted. You can run it again.';
     case 'failed': return data.error || 'Analysis failed.';
     default:
       if (data.recordingInProgress) return 'Analysis is available after the recording completes.';
@@ -125,6 +129,7 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   element.append(model, screenshots, notice, actions, status, result);
 
   let data, timer, request, pendingAction, requestError;
+  let statusRetries = 0;
   let renderedResult;
 
   function render() {
@@ -144,11 +149,13 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
       }
       screenshots.textContent = count(data.screenshotCount, 'ready screenshot');
     }
+    const runLabel = data?.canContinue ? 'Continue' : 'Run analysis';
+    if (run.textContent !== runLabel) run.textContent = runLabel;
     run.disabled = !configuredModel || !data?.screenshotCount || data.recordingInProgress || busy || Boolean(pendingAction || requestError);
     cancel.hidden = !running;
     cancel.disabled = Boolean(pendingAction);
     reload.hidden = !requestError;
-    reload.disabled = Boolean(pendingAction);
+    reload.disabled = Boolean(request);
   }
 
   async function refresh(action, body) {
@@ -159,19 +166,33 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
     request = current;
     const requestSignal = AbortSignal.any([active, current.signal, AbortSignal.timeout(requestTimeoutMs)]);
     pendingAction = action;
-    requestError = undefined;
+    let retryStatus = false;
     render();
     try {
       const snapshot = await api(endpoint + (action ? '-' + action : '') + query, action ? 'POST' : 'GET', body, requestSignal);
-      if (!active.aborted && request === current) data = snapshot;
+      if (!active.aborted && request === current) {
+        data = snapshot;
+        requestError = undefined;
+        statusRetries = 0;
+      }
     } catch (error) {
-      if (!active.aborted && request === current) requestError = error.message || 'Could not load analysis status.';
+      if (!active.aborted && request === current) {
+        const connectionLost = error instanceof TypeError || error.name === 'TimeoutError';
+        retryStatus = connectionLost && statusRetries < maxStatusRetries;
+        requestError = retryStatus
+          ? 'Could not load analysis status. Retrying…'
+          : (connectionLost ? 'Could not load analysis status.' : error.message || 'Could not load analysis status.');
+      }
     } finally {
       if (!active.aborted && request === current) {
         request = undefined;
         pendingAction = undefined;
         render();
-        if (!requestError && (data?.status === 'running' || data?.status === 'busy')) {
+        if (retryStatus) {
+          statusRetries++;
+          // A lost response to an action can still mean the server applied it. Read status before sending another action.
+          timer = setTimeout(refresh, statusRetryDelayMs);
+        } else if (!requestError && (data?.status === 'running' || data?.status === 'busy')) {
           timer = setTimeout(refresh, pollIntervalMs);
         }
       }
@@ -183,7 +204,10 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
     if (choice) void refresh('run', { provider: choice.id, selection: choice.selection });
   }, { signal: active });
   cancel.addEventListener('click', () => void refresh('cancel', {}), { signal: active });
-  reload.addEventListener('click', () => void refresh(), { signal: active });
+  reload.addEventListener('click', () => {
+    statusRetries = 0;
+    void refresh();
+  }, { signal: active });
   active.addEventListener('abort', () => clearTimeout(timer), { once: true });
   void refresh();
   return () => local.abort();

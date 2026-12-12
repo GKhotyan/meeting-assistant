@@ -51,6 +51,10 @@ export interface SummarySnapshot {
     readonly text: string;
     readonly createdAt: string;
 }
+export interface SummaryTextAnalysis {
+    /** Generate text using the provider and model of the saved summary. */
+    generate(meetingId: string, instructions: string, input: string, signal: AbortSignal): Promise<string>;
+}
 export type PluginLogEvent='activated'|'deactivated'|'operation-completed'|'operation-failed';
 export interface JiraCloudConnection {
     readonly baseUrl: string;
@@ -70,6 +74,8 @@ export interface OutgoingWebhookConnection {
 }
 
 export interface PluginContext {
+    /** Provisioned by the host for approved plugins declaring llm:analyze-summary. */
+    readonly summaryTextAnalysis?: SummaryTextAnalysis;
     /** Provisioned by the host for approved plugins declaring llm:analyze-image. */
     readonly imageAnalysis?: ImageAnalysis;
     /** Provisioned only for the built-in Outgoing Webhooks plugin. */

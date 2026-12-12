@@ -33,7 +33,10 @@ async function run() {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'session.json'), JSON.stringify({
         id, meetingName, recordingMode: 'audio', botName: 'Fixture', status: 'completed', createdAt: date, files: [],
+        ...(id === 'without-summary' && { scheduleId: 'fixture-schedule' }),
       }));
+      if (id === 'without-summary')
+        writeFileSync(join(dir, 'automation.json'), JSON.stringify({ status: 'failed', completed: [], plannedSteps: ['core:summary'] }));
       if (id === 'with-summary' || id === 'same-meeting-key') saveSummary(id, savedResult);
       if (id === 'structured')
         writeFileSync(join(dir, 'summary.json'), readFileSync(join(__dirname, 'fixtures/outgoing-webhook-summary.json')));
@@ -109,7 +112,27 @@ async function run() {
     assert.doesNotMatch(readFileSync(join(root, 'settings/api-keys.json'), 'utf8'), /webhook-fixture-token/);
     await open('without-summary');
     assert.equal((await (await send('without-summary')).json()).sent, false);
-    assert.equal(await webhookTab.count(), 0);
+    await webhookTab.waitFor();
+    assert.ok(await webhookTab.isDisabled());
+    const summaryTab = page.getByRole('tab', { name: 'Summary', exact: true });
+    const recordingTab = page.getByRole('tab', { name: 'Recording', exact: true });
+    const fontWeight = tab => tab.evaluate(button => getComputedStyle(button).fontWeight);
+    assert.equal(await fontWeight(summaryTab), '750');
+    assert.equal(await fontWeight(webhookTab), '400');
+    assert.equal(await fontWeight(recordingTab), '400');
+    await recordingTab.click();
+    await page.waitForURL('**/#meeting/without-summary/recording');
+    await recordingTab.press('End');
+    await page.waitForURL('**/#meeting/without-summary/summary');
+    await page.waitForFunction(() => document.activeElement?.id === 'meeting-tab-summary' &&
+      document.activeElement.getAttribute('aria-selected') === 'true');
+    await page.goto(origin + '/#meeting/without-summary/plugin-outgoing-webhooks-delivery');
+    await page.waitForURL('**/#meeting/without-summary/recording');
+    assert.equal(await sendButton.count(), 0, 'A direct link cannot open a disabled Webhook tab');
+    saveSummary('without-summary', savedResult);
+    await page.waitForFunction(() => document.getElementById('meeting-tab-plugin-outgoing-webhooks-delivery')?.disabled === false);
+    await webhookTab.click();
+    await sendButton.waitFor();
     assert.equal((await request('POST', 'send?meetingId=with-summary', { summary: 'Injected' })).status(), 400);
     assert.equal((await request('POST', 'send?meetingId=with-summary', {}, { Origin: 'https://other.invalid' })).status(), 403);
     const expectedRequest = { path: '/webhook/fixture', method: 'POST',

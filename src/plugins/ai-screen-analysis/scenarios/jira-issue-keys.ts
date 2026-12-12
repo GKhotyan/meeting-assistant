@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { addAbortSignal } from 'node:stream';
 import { PluginRouteConflict, type ContextFragment, type PluginContext, type ReadyScreenshot } from '../../../plugin-sdk';
-import { createScenario } from '../scenario';
+import { createScenario, type RunCheckpoint } from '../scenario';
 import { buildJiraTimeline, captureTiming, hasOriginalCaptureSequence, legacyJiraTimeline, type CaptureTiming, type JiraDetection, type JiraTimeline } from './jira-timeline';
 
 const instructions = [
@@ -18,6 +18,9 @@ export const isIssueKey = (value: unknown): value is string =>
     typeof value === 'string' && value.length <= 128 && issueKey.test(value);
 const maxImageBytes = 8 * 1024 * 1024;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+// Screen OCR uses the upper 30% for the address bar and issue header.
+const cropFilter = 'crop=iw:max(1\\,floor(ih*0.3)):0:0:exact=1';
+const analysisFingerprint = createHash('sha256').update(JSON.stringify([1, instructions, cropFilter])).digest('hex');
 
 async function readImage(frame: ReadyScreenshot, signal: AbortSignal): Promise<Buffer> {
     const chunks: Buffer[] = [];
@@ -42,8 +45,7 @@ function cropJiraHeader(image: Buffer, signal: AbortSignal): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const child = execFile(process.env.FFMPEG || 'ffmpeg', [
             '-v', 'error', '-threads', '1', '-i', 'pipe:0', '-filter_threads', '1',
-            // Screen OCR uses the upper 30% for the address bar and issue header.
-            '-vf', 'crop=iw:max(1\\,floor(ih*0.3)):0:0:exact=1',
+            '-vf', cropFilter,
             '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-q:v', '2',
             '-pix_fmt', 'yuvj444p', '-f', 'image2pipe', 'pipe:1',
         ], { encoding: 'buffer', maxBuffer: maxImageBytes, timeout: 15000, signal }, (error, output) => {
@@ -68,6 +70,45 @@ function parseIssueKey(text: string): string | null {
     if ((addressBarKey !== null && !isIssueKey(addressBarKey)) || (issueHeaderKey !== null && !isIssueKey(issueHeaderKey)))
         throw invalid();
     return addressBarKey ?? issueHeaderKey;
+}
+
+function screenshotCheckpoints({ id, key, storage }: RunCheckpoint) {
+    const tag = id + ':' + analysisFingerprint;
+    const shards = new Map<string, Record<string, unknown>>();
+    // Reuse a bounded set of files per meeting. The tag is unique to an unfinished run and analysis format.
+    const shardKey = (digest: string) => key + '-frames-' + digest.slice(0, 2);
+    function load(file: string) {
+        const cached = shards.get(file);
+        if (cached) return cached;
+        const stored = storage.read(file) as { tag?: unknown; results?: unknown } | undefined;
+        const results = stored?.tag === tag ? stored.results : {};
+        if (!results || typeof results !== 'object' || Array.isArray(results))
+            throw Error('Invalid screenshot checkpoint');
+        const shard = results as Record<string, unknown>;
+        shards.set(file, shard);
+        return shard;
+    }
+    return {
+        read(digest: string) {
+            try {
+                const value = load(shardKey(digest))[digest];
+                if (value === undefined || value === null || isIssueKey(value)) return value;
+                throw Error('Invalid screenshot checkpoint result');
+            } catch {
+                throw new PluginRouteConflict('Could not read saved screenshot progress. No request was sent for this screenshot.');
+            }
+        },
+        save(digest: string, value: string | null) {
+            const file = shardKey(digest);
+            try {
+                const results = load(file);
+                results[digest] = value;
+                storage.write(file, { tag, results });
+            } catch {
+                throw new PluginRouteConflict('Could not save screenshot progress. Check storage before running analysis again.');
+            }
+        },
+    };
 }
 
 interface JiraReport {
@@ -112,7 +153,8 @@ function presentReport(result: JiraReport, screenshots: readonly ReadyScreenshot
 }
 
 export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => void) {
-    const scenario = createScenario<JiraReport>(jiraIssueKeysScenario, async (frames, model, signal, processed) => {
+    const scenario = createScenario<JiraReport>(jiraIssueKeysScenario, async (frames, model, signal, processed, checkpoint) => {
+        const saved = screenshotCheckpoints(checkpoint);
         const seen = new Map<string, string | null>();
         const detections = new Map<string, JiraDetection['frames']>();
         const timings = new Map<number, CaptureTiming>();
@@ -123,17 +165,21 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
             const digest = createHash('sha256').update(image).digest('hex');
             let key = seen.get(digest);
             if (key === undefined) {
-                const bytes = await cropJiraHeader(image, signal);
                 try {
-                    key = parseIssueKey(await model.analyze({ bytes, mime: 'image/jpeg' }, instructions, signal));
+                    key = saved.read(digest);
+                    if (key === undefined) {
+                        const bytes = await cropJiraHeader(image, signal);
+                        key = parseIssueKey(await model.analyze({ bytes, mime: 'image/jpeg' }, instructions, signal));
+                        saved.save(digest, key);
+                    }
                 } catch (error) {
                     if (error instanceof PluginRouteConflict)
                         throw new PluginRouteConflict(`Screenshot ${number}. ${error.message}`);
                     throw error;
                 }
-                signal.throwIfAborted();
                 seen.set(digest, key);
             }
+            signal.throwIfAborted();
             const timing = captureTiming(frame);
             if (timing) timings.set(number, timing);
             if (key) {

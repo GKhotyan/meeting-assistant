@@ -6,6 +6,10 @@ export type UIContribution = {
     requiresRecordingFile?: 'screenshot';
     /** The server evaluates the plugin's local availability check for this meeting. */
     requiresMeetingData?: true;
+    /** Keep a tab that requires meeting data visible and disabled until the availability check passes. */
+    showWhenUnavailable?: true;
+    /** Highlight this tab only for the given automation step from the same plugin. */
+    automationStep?: string;
 } | {
     type: 'settings';
     id: string;

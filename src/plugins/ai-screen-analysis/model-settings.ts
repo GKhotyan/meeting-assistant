@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PluginRouteConflict, type PluginContext, type PluginRoute } from '../../plugin-sdk';
 
 interface SavedModel {
@@ -7,6 +8,8 @@ interface SavedModel {
 }
 
 const storageKey = 'model-settings';
+const fingerprint = ({ id, model, connectionRevision }: SavedModel) =>
+    createHash('sha256').update(JSON.stringify([id, model, connectionRevision])).digest('hex');
 
 function readModelSelection(input: unknown) {
     const value = input as { provider?: unknown; selection?: unknown } | undefined;
@@ -47,10 +50,11 @@ function saveModel(context: PluginContext, input: unknown) {
     return publicSettings({ models, configuredModel, savedModel });
 }
 
-export function meetingModels(context: PluginContext): Pick<ReturnType<typeof publicSettings>, 'models' | 'configuredModel'> {
+export function meetingModels(context: PluginContext) {
     try {
-        const { models, configuredModel } = publicSettings(modelSettings(context));
-        return { models, configuredModel };
+        const settings = modelSettings(context);
+        const { models, configuredModel } = publicSettings(settings);
+        return { models, configuredModel, modelFingerprint: settings.configuredModel ? fingerprint(settings.configuredModel) : undefined };
     } catch {
         // Saved results remain available if AI settings cannot be read.
         return { models: [], configuredModel: null };
@@ -74,7 +78,7 @@ function prepareConfiguredModel(context: PluginContext, choice?: ReturnType<type
     const model = context.imageAnalysis?.prepare(configuredModel.id, configuredModel.selection, configuredModel.model);
     if (!model)
         throw new PluginRouteConflict('The configured analysis model is unavailable. Check AI Screen Analysis settings.');
-    return model;
+    return { model, modelFingerprint: fingerprint(configuredModel) };
 }
 
 export const modelSettingsRoutes: readonly PluginRoute[] = [

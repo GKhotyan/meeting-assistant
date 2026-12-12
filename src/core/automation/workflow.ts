@@ -47,7 +47,8 @@ export function parseAutomation(raw: unknown): AutomationConfig {
 
 function available(step: SelectedStep, catalog: readonly AutomationStepDescriptor[]) {
     const descriptor = catalog.find(item => item.id === step.id);
-    return descriptor && (descriptor.choices ? descriptor.choices.some(item => item.id === step.choice) : step.choice === undefined);
+    return descriptor && !descriptor.planned &&
+        (descriptor.choices ? descriptor.choices.some(item => item.id === step.choice) : step.choice === undefined);
 }
 
 export function validateAutomation(raw: unknown, catalog: readonly AutomationStepDescriptor[], previous?: AutomationConfig) {

@@ -34,6 +34,7 @@ import { composeAutomation } from './automation';
 import type { PluginEvent } from '../plugin-sdk';
 import {createPluginContext} from './plugin-context';
 import { createPluginImageAnalysis } from './plugin-image-analysis';
+import { createPluginSummaryAnalysis } from './plugin-summary-analysis';
 export function meetingAccounts(root: string): MeetingAccountStore {
     const store = new ZoomSettings(root);
     return { connectionSession: () => store.connectionSession(), session: () => store.session(), recoveryAccount: () => store.recoveryAccount(), markExpired: () => store.markExpired(),
@@ -71,6 +72,7 @@ export function composeServices(controller: Controller, options: {
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
     const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
     const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions);
+    const jiraSummaryAnalysis = createPluginSummaryAnalysis(summaries, ai, llm);
     const overviews = new ProjectOverviews(summaries, ai, llm, new ProjectAnswerHistory(controller.root));
     const screenOcrIssueKeys = createScreenOcrIssueKeysV1(storage);
     const aiScreenIssueKeys = createAiScreenIssueKeysV1(storage);
@@ -107,7 +109,8 @@ export function composeServices(controller: Controller, options: {
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
-            id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined));
+            id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined,
+            id === 'jira' && plugins.get(id).capabilities.includes('llm:analyze-summary') ? jiraSummaryAnalysis : undefined));
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = plugins.start();
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);

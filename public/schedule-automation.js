@@ -26,7 +26,7 @@ const ScheduleAutomation = (() => {
       const title = document.createElement('strong');
       title.textContent = name;
       row.append(title);
-      if (descriptor?.choices) {
+      if (descriptor?.choices && !descriptor.planned) {
         const scenario = document.createElement('label');
         scenario.textContent = 'Scenario';
         const select = document.createElement('select');
@@ -37,10 +37,10 @@ const ScheduleAutomation = (() => {
         select.addEventListener('change', () => { step.choice = select.value; });
         scenario.append(select);
         row.append(scenario);
-      } else if (!descriptor && loaded) {
+      } else if (loaded && (!descriptor || descriptor.planned)) {
         const state = document.createElement('span');
         state.className = 'muted';
-        state.textContent = step.choice ? step.choice + ' · Unavailable' : 'Unavailable';
+        state.textContent = descriptor?.planned ? 'Planned' : step.choice ? step.choice + ' · Unavailable' : 'Unavailable';
         row.append(state);
       }
       const controls = document.createElement('div');
@@ -63,10 +63,14 @@ const ScheduleAutomation = (() => {
       row.append(controls);
       list.append(row);
     }
-    const available = catalog.filter(item => !steps.some(step => step.id === item.id));
-    picker.replaceChildren(...available.map(item => new Option(item.title, item.id)));
-    if (available.some(item => item.id === selected)) picker.value = selected;
-    picker.disabled = add.disabled = !available.length;
+    const options = catalog.filter(item => !steps.some(step => step.id === item.id));
+    const runnable = options.filter(item => !item.planned);
+    picker.replaceChildren(...options.map(item => Object.assign(
+      new Option(item.planned ? item.title + ' (planned)' : item.title, item.id), { disabled: !!item.planned }
+    )));
+    picker.value = runnable.some(item => item.id === selected) ? selected : runnable[0]?.id ?? '';
+    picker.disabled = !options.length;
+    add.disabled = !runnable.length;
     element('schedule-automation-state').textContent = enabled.checked ? 'On' : 'Off';
   }
   enabled.addEventListener('change', render);
@@ -76,7 +80,7 @@ const ScheduleAutomation = (() => {
   });
   add.addEventListener('click', () => {
     const selection = catalog.find(item => item.id === picker.value);
-    if (!selection || steps.some(step => step.id === selection.id)) return;
+    if (!selection || selection.planned || steps.some(step => step.id === selection.id)) return;
     steps.push({ id: selection.id, ...(selection.choices ? { choice: selection.choices[0].id } : {}) });
     render();
     list.lastElementChild.querySelector('select, button:not(:disabled)')?.focus();
@@ -116,7 +120,7 @@ const ScheduleAutomation = (() => {
         const descriptor = catalog.find(item => item.id === step.id);
         const choice = descriptor?.choices?.find(item => item.id === step.choice);
         const scenario = step.choice ? ' (' + (choice?.title ?? label(step.choice)) + ')' : '';
-        const unavailable = loaded && (!descriptor || (step.choice && !choice)) ? ' [Unavailable]' : '';
+        const unavailable = loaded && (!descriptor || descriptor.planned || (step.choice && !choice)) ? ' [Unavailable]' : '';
         return (descriptor?.title ?? label(step.id)) + scenario + unavailable;
       });
       return 'Automation: ' + names.join(' → ');

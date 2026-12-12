@@ -30,6 +30,7 @@ async function run() {
   process.env.SCREEN_OCR_PYTHON = engine;
   const mark = name => appendFileSync(log, name + '\n');
   const workers = [], delivered = [], llmInputs = [], jiraFields = [];
+  let previewRequests = 0;
   let releaseJira;
   const holdJira = new Promise(resolve => { releaseJira = resolve; });
   let server, receiver, browser;
@@ -57,8 +58,9 @@ async function run() {
         mark('deepgram');
         return Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Review delivery.' }] }] } });
       },
-      jiraFetch: async url => {
+      jiraFetch: async (url, options) => {
         mark('jira');
+        assert.equal(options?.method ?? 'GET', 'GET');
         assert.equal(new URL(url).pathname, '/rest/api/3/issue/ABC-42');
         jiraFields.push(new URL(url).searchParams.get('fields'));
         await holdJira;
@@ -76,10 +78,21 @@ async function run() {
             content: '{"addressBarKey":"ABC-44","issueHeaderKey":null}',
           }, finish_reason: 'stop' }] });
         }
-        mark('summary');
         assert.equal(new URL(url).hostname, 'api.z.ai');
         assert.equal(request.model, 'glm-5.3-flashx');
         assert.equal(request.reasoning_effort, 'low');
+        if (request.messages[0].content.startsWith('Compare the saved meeting summary')) {
+          const input = JSON.parse(request.messages[1].content);
+          assert.equal(input.summary, 'Delivery summarized.');
+          assert.deepEqual(input.issues, [{
+            issueKey: 'ABC-42', title: 'Delivery check', status: 'In Progress', description: 'Private fixture description',
+          }]);
+          const issueKey = ++previewRequests === 1 ? 'OTHER-9' : 'ABC-42';
+          return Response.json({ choices: [{ message: { content: JSON.stringify({
+            issues: [{ issueKey, text: 'Record the delivery decision. <review>', evidence: 'Delivery summarized.' }],
+          }) }, finish_reason: 'stop' }] });
+        }
+        mark('summary');
         llmInputs.push(...request.messages.map(item => item.content));
         return Response.json({ choices: [{ message: { content: 'Delivery summarized.' }, finish_reason: 'stop' }] });
       },
@@ -123,9 +136,20 @@ async function run() {
     assert.equal(attempted.status(), 400);
 
     for (const id of ['screen-ocr', 'jira', 'outgoing-webhooks']) await toggle(id, true);
+    const plannedId = 'jira:prepare-issue-updates';
+    const planned = (await (await page.request.get(catalogUrl)).json()).steps.find(step => step.id === plannedId);
+    assert.equal(planned.planned, true);
+    assert.deepEqual(planned.choices.map(({ id }) => id), ['comment', 'custom-field']);
+    const blocked = await page.request.put(base + '/api/schedules/' + scheduler.list()[0].id, {
+      data: { automation: { enabled: true, steps: [{ id: plannedId, choice: 'comment' }] } },
+    });
+    assert.equal(blocked.status(), 400);
     assert.deepEqual(scheduler.list()[0].automation.steps, [{ id: 'core:deepgram' }]);
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await picker.locator('option[value="screen-ocr:analyze"]').waitFor({ state: 'attached' });
+    const plannedOption = picker.locator('option[value="' + plannedId + '"]');
+    assert.equal(await plannedOption.textContent(), 'Prepare Jira updates (planned)');
+    assert.equal(await plannedOption.isDisabled(), true);
     assert.equal(await block.locator('li').count(), 1);
     await add('screen-ocr:analyze');
     const scenario = block.getByRole('combobox', { name: 'Scenario', exact: true });
@@ -194,9 +218,24 @@ async function run() {
     await page.getByText('Delivery check', { exact: true }).waitFor();
     await page.locator('#meeting-automation').filter({ hasText: 'Completed' }).waitFor();
     assert.deepEqual(await tabWeights(), [
-      ['Recording', 600], ['Transcription', 750], ['OCR', 750], ['AI Screen Analysis', 600],
-      ['Jira', 750], ['Summary', 750], ['Webhook', 750],
+      ['Recording', 400], ['Transcription', 750], ['OCR', 750], ['AI Screen Analysis', 400],
+      ['Jira', 750], ['Prepare Jira updates', 400], ['Summary', 750], ['Webhook', 750],
     ]);
+    const prepare = page.getByRole('button', { name: 'Prepare updates', exact: true });
+    const prepareTab = tabs.getByRole('tab', { name: 'Prepare Jira updates', exact: true });
+    assert.equal(await prepare.isVisible(), false);
+    await prepareTab.click();
+    assert.equal(previewRequests, 0);
+    await prepare.click();
+    await page.getByText('The AI response contained invalid Jira updates. Try preparing the preview again.', { exact: true }).waitFor();
+    assert.equal(await page.getByText('OTHER-9', { exact: true }).count(), 0);
+    await prepare.click();
+    const draftText = page.getByText('Record the delivery decision. <review>', { exact: true });
+    await draftText.waitFor();
+    assert.equal(await draftText.locator('review').count(), 0);
+    await page.reload();
+    await draftText.waitFor();
+    assert.equal(previewRequests, 2);
     await tabs.getByRole('tab', { name: 'Summary', exact: true }).press('ArrowRight');
     await page.waitForURL('**/plugin-outgoing-webhooks-delivery');
     assert.deepEqual(jiraFields, ['summary,status,description']);
@@ -274,10 +313,14 @@ async function run() {
       await requested;
       assert.equal(await automationStatus.isVisible(), false, 'the previous meeting status must be hidden while the new meeting loads');
     } finally { releaseMeeting(); }
+    await page.waitForFunction(async url => {
+      const response = await fetch(url);
+      return response.ok && (await response.json()).automation?.status === 'completed';
+    }, visionMeetingUrl, { polling: 100 });
     await automationStatus.filter({ hasText: 'Completed' }).waitFor();
     const weights = new Map(await tabWeights());
     assert.equal(weights.get('AI Screen Analysis'), 750);
-    assert.equal(weights.get('OCR'), 600);
+    assert.equal(weights.get('OCR'), 400);
     assert.ok(readFileSync(log, 'utf8').endsWith('deepgram\nvision\nsummary\n'));
     assert.match(llmInputs.at(-1), /ABC-44.*audioStartOffsetMs/);
     const analysis = await (await page.request.get(base + '/api/plugins/ai-screen-analysis/jira-issue-keys?meetingId=' + visionMeeting)).json();

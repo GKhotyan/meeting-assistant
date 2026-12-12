@@ -66,7 +66,7 @@ export async function completeChat(
             await response.body?.cancel();
             const messages: Record<number, string> = { 400: `${name} rejected the model, context size or generation parameters. Check AI settings.`, 401: `${name} did not accept the API key.`, 403: `${name} denied generation access. Check key permissions and model access.`, 404: `${name} could not find the selected model. Check the model ID.`, 429: `${name} request limit or balance reached. Check your account before retrying.` };
             throw new ProviderError(id, response.status === 429 ? 'rate-limit' : 'response',
-                messages[response.status] || `${name} could not generate a summary. Try again later.`);
+                messages[response.status] || `${name} could not generate a summary. Try again later.`, 502, response.status);
         }
         const reader = response.body?.getReader();
         if (!reader)
