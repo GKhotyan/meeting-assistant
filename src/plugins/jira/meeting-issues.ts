@@ -77,6 +77,9 @@ export function createMeetingIssues(transport: typeof fetch) {
     const running = new Set<string>();
 
     return {
+        savedSources(context: PluginContext, meetingId: string) {
+            return readSources(context, meetingId).sources;
+        },
         sources(context: PluginContext, meetingId: string) {
             const { configured, sources } = readSources(context, meetingId);
             return { configured, running: running.has(meetingId), sources: sources.map(source => ({

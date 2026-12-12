@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { PluginRouteConflict, type PluginContext, type PluginRoute, type ReadyScreenshot } from '../../plugin-sdk';
 import { configuredAutomationModel, configuredRunModel, meetingModels } from './model-settings';
 
@@ -6,6 +6,13 @@ interface SavedRun<Result> {
     status: 'running' | 'completed' | 'failed' | 'cancelled';
     result?: Result;
     error?: string;
+    checkpoint?: { id: string; modelFingerprint: string };
+}
+
+export interface RunCheckpoint {
+    id: string;
+    key: string;
+    storage: PluginContext['storage'];
 }
 
 interface Job {
@@ -15,17 +22,23 @@ interface Job {
     done: Promise<string | undefined>;
 }
 
-type Analyzer = ReturnType<typeof configuredRunModel>;
+type ResolvedModel = ReturnType<typeof configuredRunModel>;
+type Analyzer = ResolvedModel['model'];
 export const scenarioStorageKey = (scenario: string, meetingId: string) =>
     scenario + '-' + createHash('sha256').update(meetingId).digest('hex');
 const meetingFinished = (context: PluginContext, meetingId: string) => {
     const status = context.meetings.get(meetingId)?.status;
     return status === 'completed' || status === 'failed' || status === 'interrupted';
 };
+function resumableCheckpoint(state: SavedRun<unknown> | undefined, modelFingerprint: string | undefined) {
+    if (state?.status !== 'completed' && modelFingerprint && state?.checkpoint?.modelFingerprint === modelFingerprint)
+        return state.checkpoint;
+}
 
 /** Mounts the same launch, progress, persistence and cancellation workflow for each scenario. */
 export function createScenario<Result>(id: string,
-    analyze: (frames: readonly ReadyScreenshot[], model: Analyzer, signal: AbortSignal, processed: () => void) => Promise<Result>,
+    analyze: (frames: readonly ReadyScreenshot[], model: Analyzer, signal: AbortSignal, processed: () => void,
+        checkpoint: RunCheckpoint) => Promise<Result>,
     onActivity?: (id: string, busy: boolean) => void,
     present?: (context: PluginContext, meetingId: string, result: Result) => Result,
 ): {
@@ -41,6 +54,10 @@ export function createScenario<Result>(id: string,
         const state = context.storage.read(key(meetingId)) as SavedRun<Result> | undefined;
         if (state !== undefined && (!state || !['running', 'completed', 'failed', 'cancelled'].includes(state.status)))
             throw Error('Invalid saved analysis state');
+        const checkpoint = state?.checkpoint;
+        if (checkpoint !== undefined && (!checkpoint || typeof checkpoint.id !== 'string' || !checkpoint.id ||
+            typeof checkpoint.modelFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(checkpoint.modelFingerprint)))
+            throw Error('Invalid saved analysis checkpoint');
         return state;
     }
 
@@ -54,43 +71,49 @@ export function createScenario<Result>(id: string,
         let runStatus: SavedRun<Result>['status'] | 'idle' | 'busy' | 'interrupted' = running ? 'running' : state?.status ?? 'idle';
         if (!running && runStatus === 'running') runStatus = 'interrupted';
         if (!running && active) runStatus = 'busy';
+        const { modelFingerprint, ...models } = meetingModels(context);
         return {
-            ...meetingModels(context),
+            ...models,
             screenshotCount: context.screenshots?.list(meetingId).length ?? 0,
             recordingInProgress: !meetingFinished(context, meetingId),
             status: runStatus, progress: running?.progress,
+            canContinue: !running && Boolean(resumableCheckpoint(state, modelFingerprint)),
             result: presentResult(context, meetingId, state?.result), error: state?.error,
         };
     }
 
-    function launch(context: PluginContext, meetingId: string, signal: AbortSignal, resolveModel: () => Analyzer, automatic = false) {
+    function launch(context: PluginContext, meetingId: string, signal: AbortSignal, resolveModel: () => ResolvedModel, automatic = false) {
         signal.throwIfAborted();
         if (active) throw new PluginRouteConflict('An AI screen analysis is already running.');
         if (!meetingFinished(context, meetingId))
             throw new PluginRouteConflict('Wait for the meeting recording to finish.');
         const frames = context.screenshots?.list(meetingId) ?? [];
         if (!frames.length) throw new PluginRouteConflict('This recording has no ready screenshots.');
-        const model = resolveModel();
+        const { model, modelFingerprint } = resolveModel();
 
-        const previous = savedRun(context, meetingId)?.result;
+        const saved = savedRun(context, meetingId);
+        const previous = saved?.result;
+        const checkpoint = resumableCheckpoint(saved, modelFingerprint) ?? { id: randomUUID(), modelFingerprint };
         const save = (state: SavedRun<Result>) => context.storage.write(key(meetingId), state);
         // A restart must never replay a job that may have consumed tokens.
-        save({ status: 'running', result: previous });
+        save({ status: 'running', result: previous, checkpoint });
         const abort = new AbortController();
         const jobSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(3600000), ...(automatic ? [signal] : [])]);
         const progress = { processed: 0, total: frames.length };
         const done = Promise.resolve().then(async () => {
-            const result = await analyze(frames, model, jobSignal, () => { progress.processed++; });
+            const result = await analyze(frames, model, jobSignal, () => { progress.processed++; }, {
+                id: checkpoint.id, key: key(meetingId), storage: context.storage,
+            });
             jobSignal.throwIfAborted();
             save({ status: 'completed', result });
             return undefined;
         }).catch(error => {
             const cancelled = abort.signal.aborted || (automatic && signal.aborted);
             const message = error instanceof PluginRouteConflict ? error.message :
-                'AI screen analysis could not finish. Check the image model and connection. No automatic retry was made.';
+                'AI screen analysis could not finish. Check the image model and connection.';
             try {
-                if (cancelled) save({ status: 'cancelled', result: previous });
-                else save({ status: 'failed', result: previous, error: message });
+                if (cancelled) save({ status: 'cancelled', result: previous, checkpoint });
+                else save({ status: 'failed', result: previous, error: message, checkpoint });
             } catch {
                 // Leave the interrupted marker and last result intact if storage is unavailable.
                 context.log('operation-failed');

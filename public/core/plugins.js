@@ -15,8 +15,11 @@ window.PluginUI = (() => {
     .filter(c => c.type === 'meeting-tab')
     .map(c => ({ ...c, key: 'plugin-' + p.id + '-' + c.id, pluginId: p.id }))
     .filter(c => (!c.requiresRecordingFile ||
-      session?.files.some(file => file.kind === c.requiresRecordingFile && file.status === 'ready')) &&
-      (!c.requiresMeetingData || session?.pluginTabs?.includes(c.key))));
+      session?.files.some(file => file.kind === c.requiresRecordingFile && file.status === 'ready')))
+    .flatMap(c => {
+      const available = !c.requiresMeetingData || session?.pluginTabs?.includes(c.key);
+      return available || c.showWhenUnavailable ? [{ ...c, disabled: !available }] : [];
+    }));
   function unmount() {
     generation++; mounted = ''; abort?.abort(); abort = null;
     try { cleanup?.(); } catch { /* Cleanup failure is local to the contribution. */ }
@@ -28,9 +31,14 @@ window.PluginUI = (() => {
       if (!active.some(t => t.key === node.dataset.pluginTab)) node.remove();
     }
     for (const tab of active) {
-      if (element('meeting-tab-' + tab.key)) continue;
+      const existing = element('meeting-tab-' + tab.key);
+      if (existing) {
+        existing.disabled = tab.disabled;
+        continue;
+      }
       const button = document.createElement('button');
       button.id = 'meeting-tab-' + tab.key; button.dataset.pluginTab = tab.key;
+      button.disabled = tab.disabled;
       button.type = 'button'; button.textContent = tab.title; button.setAttribute('role', 'tab');
       button.setAttribute('aria-controls', 'meeting-panel-' + tab.key); button.setAttribute('aria-selected', 'false'); button.tabIndex = -1;
       button.addEventListener('click', () => {
@@ -126,7 +134,7 @@ window.PluginUI = (() => {
       const module = await loaders[tab.pluginId]();
       if (current !== generation || signal.aborted) return;
       panel.replaceChildren();
-      const release = await module.mount({ element: panel, meetingId, api, signal });
+      const release = await module.mount({ element: panel, meetingId, tabId: tab.id, api, signal });
       if (current !== generation || signal.aborted) { release?.(); return; }
       cleanup = release;
     } catch (error) {

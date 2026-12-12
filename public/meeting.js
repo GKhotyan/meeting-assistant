@@ -55,19 +55,22 @@ window.MeetingView = (() => {
   }
   function selectTab(next) {
     const pluginTabs = PluginUI.syncTabs(session);
-    const pluginTab = pluginTabs.find(tab => tab.key === next);
+    const pluginTab = pluginTabs.find(tab => tab.key === next && !tab.disabled);
     const tabs = [{ key: 'recording' }, { key: 'transcription' }, ...pluginTabs];
     const webhook = tabs.findIndex(tab => tab.pluginId === 'outgoing-webhooks');
     tabs.splice(webhook === -1 ? tabs.length : webhook, 0, { key: 'summary' });
-    const automated = new Set((session?.automationStepIds ?? []).map(step => coreAutomationTabs[step] ?? step.split(':')[0]));
-    const available = tabs.some(tab => tab.key === next);
+    const stepIds = session?.automationStepIds ?? [];
+    const automated = new Set(stepIds.map(step => coreAutomationTabs[step] ?? step.split(':')[0]));
+    const available = tabs.some(tab => tab.key === next && !tab.disabled);
     const tabList = document.querySelector('.meeting-tabs');
     void PluginUI.show(id, pluginTab);
     for (const [index, tab] of tabs.entries()) {
       const { key } = tab;
       const button = element('meeting-tab-' + key);
       if (tabList.children[index] !== button) tabList.insertBefore(button, tabList.children[index] ?? null);
-      const inAutomation = automated.has(tab.pluginId ?? key);
+      const inAutomation = tab.automationStep
+        ? stepIds.includes(tab.pluginId + ':' + tab.automationStep)
+        : automated.has(tab.pluginId ?? key);
       button.classList.toggle('automation-tab', inAutomation);
       if (inAutomation) button.setAttribute('aria-description', 'Included in automation');
       else button.removeAttribute('aria-description');
@@ -266,7 +269,7 @@ window.MeetingView = (() => {
     }
     document.querySelector('.meeting-tabs').addEventListener('keydown', event => {
       if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-      const buttons = [...document.querySelectorAll('.meeting-tabs [role=tab]')];
+      const buttons = [...document.querySelectorAll('.meeting-tabs [role=tab]:not(:disabled)')];
       const index = buttons.indexOf(event.target); if (index < 0) return;
       event.preventDefault();
       const target = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) : buttons[(index + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length];

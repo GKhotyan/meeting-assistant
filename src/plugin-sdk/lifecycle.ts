@@ -2,7 +2,7 @@ import type { PluginManifest } from './manifest';
 import type { PluginContext } from './context';
 import type { PluginEvent } from './events';
 import type { ContextFragment } from './hooks';
-import type { PluginAutomationStep } from './automation';
+import type { PlannedAutomationStep, PluginAutomationStep } from './automation';
 
 /** A route conflict with a message safe to display to the caller. */
 export class PluginRouteConflict extends Error {}
@@ -37,4 +37,5 @@ export interface Plugin {
     meetingTabAvailable?(context: PluginContext, meetingId: string, tabId: string): boolean;
     routes?: readonly PluginRoute[];
     automationSteps?: readonly PluginAutomationStep[];
+    plannedAutomationSteps?: readonly PlannedAutomationStep[];
 }

@@ -16,7 +16,7 @@ const manifest: Plugin['manifest'] = {
     capabilities: ['outgoing-webhooks:send'],
     uiContributions: [
         { type: 'settings', id: 'connection', title: 'Webhook connection' },
-        { type: 'meeting-tab', id: 'delivery', title: 'Webhook', requiresMeetingData: true },
+        { type: 'meeting-tab', id: 'delivery', title: 'Webhook', requiresMeetingData: true, showWhenUnavailable: true },
     ],
 };
 
@@ -169,8 +169,7 @@ export function createOutgoingWebhooks(): Plugin {
             },
         }],
         meetingTabAvailable(context, meetingId) {
-            const access = context.outgoingWebhooks!;
-            return Boolean(read(access) && typeof access.savedSummary(meetingId)?.text === 'string');
+            return typeof context.outgoingWebhooks?.savedSummary(meetingId)?.text === 'string';
         },
         routes: [
             {

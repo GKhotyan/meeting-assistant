@@ -1,6 +1,7 @@
 import { PluginRouteConflict, type JiraCloudConnection, type Plugin } from '../../plugin-sdk';
 import { jiraClient, parseConnection, savedConnection } from './client';
 import { manifest } from './manifest';
+import { createIssueUpdates, prepareIssueUpdates } from './issue-updates';
 import { createMeetingIssues, issueSources, publicResult } from './meeting-issues';
 import { projectRoutes } from './project';
 import { summaryFragments } from './summary-context';
@@ -11,6 +12,7 @@ const metadata = (config?: JiraCloudConnection) => ({
 
 export function createJira(transport: typeof fetch = fetch): Plugin {
     const issues = createMeetingIssues(transport);
+    const updates = createIssueUpdates(issues);
     return {
         manifest,
         beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),
@@ -26,9 +28,13 @@ export function createJira(transport: typeof fetch = fetch): Plugin {
                 return summaryFragments(issues.cached(context, meetingId, result.issues));
             },
         }],
-        meetingTabAvailable: (context, meetingId) => Boolean(issueSources(context, meetingId).length),
+        plannedAutomationSteps: [prepareIssueUpdates],
+        async deactivate() { await updates.stop(); },
+        meetingTabAvailable: (context, meetingId, tabId) => Boolean(issueSources(context, meetingId).length) &&
+            (tabId !== 'prepare-updates' || Boolean(context.summaries.get(meetingId)?.text.trim())),
         routes: [
             ...projectRoutes(transport),
+            ...updates.routes,
             {
                 scope: 'settings', path: 'connection', method: 'GET',
                 handle: context => metadata(savedConnection(context)),

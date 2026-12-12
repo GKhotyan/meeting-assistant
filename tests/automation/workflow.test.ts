@@ -18,6 +18,7 @@ test('a newly enabled plugin offers a step without changing the saved workflow',
             id: 'analyze', title: 'Analyze', choices: [{ id: 'daily', title: 'Daily' }, { id: 'grooming', title: 'Grooming' }],
             async run(_, __, choice) { calls.push(choice!); return []; },
         }],
+        plannedAutomationSteps: [{ id: 'preview', title: 'Preview future step' }],
     };
     const plugins = new PluginManager(root, [plugin], () => ({
         meetings: { get: () => ({}) },
@@ -37,7 +38,13 @@ test('a newly enabled plugin offers a step without changing the saved workflow',
         });
 
     await plugins.setEnabled('later', true);
-    assert.deepEqual(workflow.catalog().map(step => step.id), ['core:deepgram', 'later:analyze']);
+    assert.deepEqual(workflow.catalog().map(step => step.id), ['core:deepgram', 'later:analyze', 'later:preview']);
+    assert.deepEqual(workflow.catalog().at(-1), { id: 'later:preview', title: 'Preview future step', planned: true });
+    const planned = { enabled: true, steps: [{ id: 'later:preview' }] };
+    assert.throws(() => validateAutomation(planned, workflow.catalog()), /unavailable/i);
+    await assert.rejects(plugins.runAutomationStep('later:preview', 'planned', undefined, AbortSignal.timeout(1000)), /unavailable/i);
+    await workflow.run('planned', planned);
+    assert.equal(workflow.status('planned')?.status, 'failed');
     await workflow.run('off', { ...config, enabled: false });
     assert.equal(workflow.status('off'), undefined);
     assert.deepEqual(calls, []);

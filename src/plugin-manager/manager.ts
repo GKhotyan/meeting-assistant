@@ -177,10 +177,17 @@ export class PluginManager {
     }
     automationCatalog(): AutomationStepDescriptor[] {
         if (this.closing) return [];
-        return [...this.active.keys()].flatMap(id => (this.plugin(id).automationSteps ?? []).map(step => ({
-            id: id + ':' + step.id, title: step.title,
-            ...(step.choices ? { choices: structuredClone(step.choices) } : {}),
-        })));
+        return [...this.active.keys()].flatMap(id => {
+            const plugin = this.plugin(id);
+            const describe = ({ id: stepId, title, choices }: AutomationStepDescriptor): AutomationStepDescriptor => ({
+                id: id + ':' + stepId, title,
+                ...(choices ? { choices: structuredClone(choices) } : {}),
+            });
+            return [
+                ...(plugin.automationSteps ?? []).map(describe),
+                ...(plugin.plannedAutomationSteps ?? []).map(step => ({ ...describe(step), planned: true as const })),
+            ];
+        });
     }
     async runAutomationStep(id: string, meetingId: string, choice: string | undefined, workflowSignal: AbortSignal): Promise<ContextFragment[]> {
         const [pluginId, stepId] = id.split(':');

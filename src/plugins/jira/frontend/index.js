@@ -1,3 +1,5 @@
+import { mountIssueUpdates } from './issue-updates';
+
 const endpoint = '/api/plugins/jira/';
 const ocrSourceId = 'screen-ocr';
 
@@ -197,7 +199,8 @@ function issueItem(issue) {
   return item;
 }
 
-export function mount({ element, meetingId, api, signal }) {
+export function mount({ element, meetingId, api, signal, tabId }) {
+  if (tabId === 'prepare-updates') return mountIssueUpdates({ element, meetingId, api, signal });
   const meetingPath = '/api/sessions/' + encodeURIComponent(meetingId);
   const issuesPath = endpoint + 'issue-sources?meetingId=' + encodeURIComponent(meetingId);
   const sourceSelect = node('select', '', 'jira-issue-source');

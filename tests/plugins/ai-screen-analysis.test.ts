@@ -1,15 +1,130 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { Controller } from '../../src/core/meetings/controller';
+import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
+import { PluginRouteConflict, type AnalysisImage, type PluginContext } from '../../src/plugin-sdk';
 import { createApp } from '../../src/server/app';
 import { composeServices } from '../../src/server/composition';
+import { createJiraIssueKeys } from '../../src/plugins/ai-screen-analysis/scenarios/jira-issue-keys';
 import { legacyJiraTimeline } from '../../src/plugins/ai-screen-analysis/scenarios/jira-timeline';
+
+test('Jira screenshot analysis resumes from saved frames after failure and plugin restart', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ma-screen-checkpoints-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const storageFor = (path: string): PluginContext['storage'] => {
+        mkdirSync(path, { recursive: true });
+        const store = new ScopedStore(path);
+        return { read: key => store.read([key]), write: (key, value) => store.write([key], value) };
+    };
+    const beforeRestart = join(root, 'before-restart');
+    const screenshots = ['red', 'green', 'blue', 'yellow'].map(color => execFileSync(process.env.FFMPEG || 'ffmpeg', [
+        '-v', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':s=100x100',
+        '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+    ]));
+    const frames = [0, 1, 1, 2].map((image, index) => ({
+        id: 'screenshot-' + index,
+        name: 'screenshot-' + String(index).padStart(6, '0') + '-' + (1767225600000 + index * 15000) + '.jpg',
+        open: () => Readable.from([screenshots[image]]),
+        readSidecar: () => undefined,
+    }));
+    const responses: (string | null | Error | ((signal: AbortSignal) => Promise<never>))[] =
+        [null, 'DEMO-2', new PluginRouteConflict('Fixture provider failed.')];
+    let requests = 0;
+    const model = {
+        id: 'vision-provider', name: 'Vision', model: 'image-model', selection: 'a'.repeat(64), connectionRevision: 'first',
+        async analyze(_image: AnalysisImage, _instructions: string, signal: AbortSignal) {
+            requests++;
+            assert.ok(responses.length, 'Only unfinished frames should be requested');
+            const response = responses.shift();
+            if (response instanceof Error) throw response;
+            if (typeof response === 'function') return response(signal);
+            return JSON.stringify({ addressBarKey: response, issueHeaderKey: null });
+        },
+    };
+    const context: PluginContext = {
+        imageAnalysis: { models: () => [model], prepare: () => model },
+        screenshots: { list: () => frames },
+        meetings: { get: id => ({ id, status: 'completed', meetingName: 'Fixture', createdAt: '2026-01-01' }) },
+        transcripts: { get: () => undefined },
+        summaries: { get: () => undefined },
+        settings: { get: () => ({}) },
+        storage: storageFor(beforeRestart),
+        log: () => {},
+    };
+    const selectModel = () => context.storage.write('model-settings', {
+        id: model.id, model: model.model, connectionRevision: model.connectionRevision,
+    });
+    selectModel();
+    const signal = new AbortController().signal;
+    const meetingId = 'checkpoint-meeting';
+    const first = createJiraIssueKeys();
+    await assert.rejects(first.automate(context, meetingId, signal), /Screenshot 4.*Fixture provider failed/);
+    assert.equal(first.savedResult(context, meetingId), undefined, 'Incomplete results are not published as a report');
+    assert.equal(requests, 3);
+
+    const restarted = createJiraIssueKeys();
+    responses.push('DEMO-3');
+    await restarted.automate(context, meetingId, signal);
+    assert.equal(requests, 4, 'Successes, including a null result, survived restart');
+    const completed = restarted.savedResult(context, meetingId);
+    assert.equal(completed?.requests, 3);
+    assert.deepEqual(completed?.detections.map(item => [item.issueKey, item.frames.map(frame => frame.number)]), [
+        ['DEMO-2', [2, 3]], ['DEMO-3', [4]],
+    ]);
+
+    responses.push('DEMO-4', new PluginRouteConflict('Fixture provider failed.'));
+    await assert.rejects(restarted.automate(context, meetingId, signal), /Screenshot 2.*Fixture provider failed/);
+    assert.deepEqual(restarted.savedResult(context, meetingId), completed);
+    assert.equal(requests, 6, 'A run after completion starts a fresh analysis');
+
+    frames[0].open = () => Readable.from([screenshots[3]]);
+    responses.push('DEMO-5', new PluginRouteConflict('Fixture provider failed.'));
+    await assert.rejects(restarted.automate(context, meetingId, signal), /Screenshot 2.*Fixture provider failed/);
+    assert.equal(requests, 8, 'A changed frame requires a new request');
+    model.connectionRevision = 'second';
+    selectModel();
+    responses.push('DEMO-6', null, null);
+    await restarted.automate(context, meetingId, signal);
+    assert.equal(requests, 11, 'Results from the previous connection are not reused');
+    assert.deepEqual(restarted.savedResult(context, meetingId)?.detections.map(item => item.issueKey), ['DEMO-6']);
+
+    let waitingForProvider = false;
+    responses.push('DEMO-7', async signal => {
+        waitingForProvider = true;
+        await delay(5000, undefined, { signal });
+        throw Error('Expected shutdown while waiting for the provider');
+    });
+    const running = assert.rejects(restarted.automate(context, meetingId, signal), /cancelled/);
+    const wait = AbortSignal.timeout(5000);
+    while (!waitingForProvider) await delay(10, undefined, { signal: wait });
+    const afterRestart = join(root, 'after-restart');
+    // Capture the files as they existed before shutdown could persist a cancellation.
+    cpSync(beforeRestart, afterRestart, { recursive: true });
+    await restarted.stop();
+    await running;
+
+    const restored = { ...context, storage: storageFor(afterRestart) };
+    const interrupted = createJiraIssueKeys();
+    const status = interrupted.routes.find(route => route.path === 'jira-issue-keys')!;
+    const run = interrupted.routes.find(route => route.path === 'jira-issue-keys-run')!;
+    const readStatus = async () => (await status.handle(restored, meetingId, signal) as { status: string }).status;
+    assert.equal(await readStatus(), 'interrupted');
+    assert.equal(requests, 13, 'Reading the interrupted run does not send requests');
+    responses.push('DEMO-8', null);
+    await run.handle(restored, meetingId, signal, { provider: model.id, selection: model.selection });
+    const resumedWait = AbortSignal.timeout(5000);
+    while (await readStatus() === 'running') await delay(10, undefined, { signal: resumedWait });
+    assert.equal(await readStatus(), 'completed');
+    assert.equal(requests, 15, 'The manual restart resends the unfinished request and processes the remaining frame');
+    assert.deepEqual(interrupted.savedResult(restored, meetingId)?.detections.map(item => item.issueKey), ['DEMO-7', 'DEMO-8']);
+});
 
 test('AI Screen Analysis reports Jira evidence and records tokens for paid image requests', async t => {
     const root = mkdtempSync(join(tmpdir(), 'ma-screen-analysis-'));
@@ -41,6 +156,8 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     const prompts: string[] = [];
     const zaiFormats: unknown[] = [];
     let mode: 'complete' | 'invalid' | 'pending' | 'rate-limited' = 'complete';
+    let providerFailure: number | 'invalid-response' | undefined;
+    const attemptFailures: ('timeout' | undefined)[] = [];
     const aiFetch: typeof fetch = async (target, options) => {
         const body = JSON.parse(String(options?.body));
         if (String(target).endsWith('.fixture.test/v1/chat/completions')) {
@@ -63,6 +180,12 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
         const image = parts.find((part: { type?: string }) => part.type === 'image_url');
         prompts.push(prompt);
         images.push(image.image_url.url);
+        if (typeof providerFailure === 'number')
+            return new Response('upstream fixture private details', { status: providerFailure });
+        if (attemptFailures.shift() === 'timeout')
+            throw new DOMException('upstream fixture private details', 'TimeoutError');
+        if (providerFailure === 'invalid-response')
+            return new Response('upstream fixture private details');
         if (mode === 'rate-limited') return new Response('upstream fixture private details', { status: 429 });
         if (mode === 'pending') {
             const signal = options?.signal;
@@ -266,6 +389,53 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     assert.doesNotMatch(state.error ?? '', /upstream fixture private details/);
     assert.deepEqual(state.result, successful);
     assert.equal(images.length, 6, 'The job stops after the rate-limited request');
+    const failures = [
+        [401, /HTTP 401.*API key/],
+        [503, /HTTP 503/],
+        ['invalid-response', /usable response/],
+    ] as const;
+    for (const [failure, expected] of failures) {
+        providerFailure = failure;
+        const requestCount = images.length;
+        assert.equal((await request(run, 'POST', openAIRequest)).status, 200);
+        await waitFor(async () => {
+            state = await (await request(read)).json();
+            return state.status === 'failed';
+        });
+        assert.match(state.error ?? '', /Screenshot 1.*No automatic retry/);
+        assert.match(state.error ?? '', expected);
+        assert.doesNotMatch(state.error ?? '', /upstream fixture private details/);
+        assert.deepEqual(state.result, successful);
+        assert.equal(images.length, requestCount + 1);
+    }
+    providerFailure = undefined;
+    mode = 'complete';
+    const waitForStatus = async (status: string) => {
+        await waitFor(async () => {
+            state = await (await request(read)).json();
+            return state.status !== 'running';
+        });
+        assert.equal(state.status, status, state.error);
+    };
+    const requestsBeforeTimeouts = images.length;
+    attemptFailures.push('timeout', 'timeout', undefined, 'timeout', 'timeout', undefined);
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 200);
+    await waitForStatus('completed');
+    assert.equal(images.length, requestsBeforeTimeouts + 6, 'A successful response resets the consecutive timeout limit');
+    const previousCompleted = state.result;
+
+    attemptFailures.push(undefined, 'timeout', 'timeout', 'timeout');
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 200);
+    await waitForStatus('failed');
+    assert.match(state.error ?? '', /Screenshot 3.*timed out three times/);
+    assert.deepEqual(state.result, previousCompleted);
+    assert.equal(images.length, requestsBeforeTimeouts + 10, 'The same screenshot gets at most three timed-out attempts');
+    assert.equal((await (await request(read)).json()).canContinue, true);
+
+    assert.equal((await request(run, 'POST', openAIRequest)).status, 200);
+    await waitForStatus('completed');
+    assert.equal(images.length, requestsBeforeTimeouts + 11, 'Continuing requests only the unfinished screenshot');
+    assert.equal((await (await request(read)).json()).canContinue, false);
     assert.equal((await request('/api/settings/ai', 'PUT', {
         provider: 'zai', model: 'glm-5.3-flash', activate: false,
     })).status, 200);

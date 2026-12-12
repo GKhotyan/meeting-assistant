@@ -1052,6 +1052,7 @@ footer {
 #panel-meeting { background:white; border:1px solid var(--line); border-radius:12px; padding:28px; }
 :is(.meeting-tabs, .project-tabs) { display:flex; gap:8px; border-bottom:1px solid var(--line); margin:20px 0; padding-bottom:10px; }
 :is(.meeting-tabs, .project-tabs) button { background:transparent; color:#66748b; }
+.meeting-tabs button { font-weight:400; }
 .meeting-tabs .automation-tab { font-weight:750; }
 :is(.meeting-tabs, .project-tabs) button[aria-selected="true"] { background:#edf2ff; color:var(--accent); }
 .meeting-player { margin:20px 0 28px; }
@@ -1253,6 +1254,7 @@ footer {
 .jira-issues li { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 0; overflow-wrap: anywhere; }
 .jira-issues details { flex-basis: 100%; }
 .jira-issues details p { white-space: pre-wrap; }
+.jira-issues .jira-update-text { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
 
 #automation-controls { border: 0; min-width: 0; }
 #automation-controls .automation-toggle { display: flex; align-items: center; gap: 8px; }

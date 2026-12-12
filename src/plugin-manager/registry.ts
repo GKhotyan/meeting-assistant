@@ -17,16 +17,21 @@ export class PluginRegistry {
             if (manifest.dependencies?.length)
                 throw Error('Plugin dependencies are not supported yet');
             const steps = new Set<string>();
-            for (const step of plugin.automationSteps ?? []) {
+            const runnable = plugin.automationSteps ?? [];
+            for (const step of [...runnable, ...(plugin.plannedAutomationSteps ?? [])]) {
                 if (manifest.id === 'core' || !pluginIdPattern.test(step.id) || step.id.length > 80 ||
                     typeof step.title !== 'string' || !step.title.trim() || step.title.length > 120 ||
-                    steps.has(step.id) || typeof step.run !== 'function' ||
-                    (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 1 || step.timeoutMs > 3605000)) ||
+                    steps.has(step.id) || 'planned' in step ||
                     (step.choices && (!step.choices.length || new Set(step.choices.map(choice => choice.id)).size !== step.choices.length ||
                         step.choices.some(choice => !pluginIdPattern.test(choice.id) || choice.id.length > 80 ||
                             typeof choice.title !== 'string' || !choice.title.trim() || choice.title.length > 120))))
                     throw Error('Invalid plugin automation step');
                 steps.add(step.id);
+            }
+            for (const step of runnable) {
+                if (typeof step.run !== 'function' ||
+                    (step.timeoutMs !== undefined && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 1 || step.timeoutMs > 3605000)))
+                    throw Error('Invalid plugin automation step');
             }
             const routes = new Map<string, { scope: string; methods: Set<string> }>();
             for (const route of plugin.routes ?? []) {
@@ -49,7 +54,10 @@ export class PluginRegistry {
                 if (!['meeting-tab', 'settings'].includes(contribution.type) || !pluginIdPattern.test(contribution.id) ||
                     contribution.id.length > 80 || !contribution.title || contributions.has(contribution.id) ||
                     (contribution.type === 'meeting-tab' &&
-                        ((contribution.requiresRecordingFile !== undefined && contribution.requiresRecordingFile !== 'screenshot') ||
+                        ((contribution.automationStep !== undefined && !steps.has(contribution.automationStep)) ||
+                         (contribution.requiresRecordingFile !== undefined && contribution.requiresRecordingFile !== 'screenshot') ||
+                         (contribution.showWhenUnavailable !== undefined &&
+                            (contribution.showWhenUnavailable !== true || contribution.requiresMeetingData !== true)) ||
                          (contribution.requiresMeetingData !== undefined &&
                             (contribution.requiresMeetingData !== true || typeof plugin.meetingTabAvailable !== 'function')))))
                     throw Error('Invalid UI contribution');

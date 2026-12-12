@@ -10,7 +10,11 @@ export interface AutomationStepDescriptor {
     id: string;
     title: string;
     choices?: readonly AutomationChoice[];
+    /** Visible in the editor and unavailable for selection or execution. */
+    planned?: true;
 }
+
+export type PlannedAutomationStep = Omit<AutomationStepDescriptor, 'planned'>;
 
 export interface PluginAutomationStep extends AutomationStepDescriptor {
     timeoutMs?: number;

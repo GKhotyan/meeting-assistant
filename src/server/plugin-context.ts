@@ -19,11 +19,13 @@ export function createPluginContext(
   jira?: PluginContext['jira'],
   outgoingWebhooks?: PluginContext['outgoingWebhooks'],
   imageAnalysis?: PluginContext['imageAnalysis'],
+  summaryTextAnalysis?: PluginContext['summaryTextAnalysis'],
 ): PluginContext {
   return {
     jira,
     outgoingWebhooks,
     imageAnalysis,
+    summaryTextAnalysis,
     screenshots: canReadScreenshots ? {
       list(meetingId) {
         return (meetings.getSession(meetingId)?.files ?? [])

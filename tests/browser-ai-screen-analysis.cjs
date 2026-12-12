@@ -85,6 +85,7 @@ async function run() {
     const configure = page.getByRole('link', { name: 'Configure model in Settings', exact: true });
     const configuredModel = page.getByText('Vision model · OpenAI · gpt-4.1', { exact: true });
     const start = page.getByRole('button', { name: 'Run analysis', exact: true });
+    const continueAnalysis = page.getByRole('button', { name: 'Continue', exact: true });
     const cancel = page.getByRole('button', { name: 'Cancel analysis', exact: true });
     const status = text => page.getByRole('status').filter({ hasText: text }).waitFor();
     await page.goto(url + '/' + analysisLink);
@@ -141,10 +142,17 @@ async function run() {
     await page.getByText('3 ready screenshots', { exact: true }).waitFor();
     await page.getByText(/upper 30% of each screenshot is sent to the configured model.*provider may charge/).waitFor();
     assert.deepEqual(actions, [], 'Opening the tab must never start analysis');
+    let interruptedStatusReads = 0;
+    await page.route('**/jira-issue-keys?meetingId=with-frames', async route => {
+      interruptedStatusReads++;
+      await route.abort('failed');
+    }, { times: 1 });
     await start.click();
     await status('Analyzing screenshots… 0 / 3');
     assert.ok(await start.isDisabled());
     await status('Analysis complete.');
+    assert.equal(interruptedStatusReads, 1, 'The browser recovers from a lost status response');
+    assert.equal(actions.length, 1, 'Recovering status does not start another analysis');
     const issue = page.getByRole('listitem').filter({ hasText: 'FIX-123' });
     const range = issue.getByText('· 00:00:00–00:00:30 UTC (estimated end)', { exact: true });
     const nextIssue = page.getByRole('listitem').filter({ hasText: 'NEXT-456' });
@@ -160,8 +168,15 @@ async function run() {
     assert.deepEqual(readFileSync(await download.path()), firstIssueImage, 'download must contain the original uncropped screenshot');
 
     responseMode = 'pending';
+    await page.route('**/jira-issue-keys-run?meetingId=with-frames', async route => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      await route.abort('failed');
+    }, { times: 1 });
+    const actionsBeforeLostResponse = actions.length;
     await start.click();
     await status('Analyzing screenshots… 0 / 3');
+    assert.equal(actions.length, actionsBeforeLostResponse + 1, 'A lost start response is resolved by reading status');
     await cancel.click();
     await status('Analysis cancelled.');
     await range.waitFor();
@@ -174,12 +189,12 @@ async function run() {
     ]);
 
     responseMode = 'invalid';
-    await start.click();
+    await continueAnalysis.click();
     await status('The model returned invalid Jira issue data.');
     await page.getByText('FIX-123', { exact: true }).waitFor();
 
     responseMode = 'pending';
-    await start.click();
+    await continueAnalysis.click();
     await status('Analyzing screenshots… 0 / 3');
     await page.getByRole('tab', { name: 'Recording', exact: true }).click();
     await scenario.waitFor({ state: 'detached' });
@@ -199,7 +214,7 @@ async function run() {
     assert.equal(changed.status(), 200);
     await page.reload();
     await status('Analysis cancelled.');
-    assert.ok(await start.isEnabled(), 'Changing the summary model keeps the saved vision model available');
+    assert.ok(await continueAnalysis.isEnabled(), 'Changing the summary model preserves the ability to continue');
     await configuredModel.waitFor();
     const removed = await page.request.delete(url + '/api/settings/ai', { data: { provider: 'openai' } });
     assert.equal(removed.status(), 200);

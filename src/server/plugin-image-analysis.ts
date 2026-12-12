@@ -5,6 +5,27 @@ import { PluginRouteConflict, type ImageAnalysis, type ImageAnalysisModel } from
 import { ProviderError } from '../providers/errors';
 import type { LLMRegistry } from '../providers/llm/registry';
 
+const imageRequestTimeoutMs = 90000;
+const maxImageRequestAttempts = 3;
+const imageHttpAdvice: Partial<Record<number, string>> = {
+    400: 'Check whether the selected model accepts images and the requested output format.',
+    401: 'Check the provider API key.',
+    403: 'Check the API key permissions and model access.',
+    404: 'Check the provider endpoint and model ID.',
+};
+
+function imageProviderFailure(error: ProviderError): string {
+    if (error.code === 'rate-limit')
+        return 'The image model returned HTTP 429. Check the provider request limit or quota before trying again.';
+    if (error.code === 'configuration')
+        return 'Check the provider configuration in AI settings.';
+    if (error.upstreamStatus !== undefined) {
+        const advice = imageHttpAdvice[error.upstreamStatus];
+        return `The image model returned HTTP ${error.upstreamStatus}.${advice ? ' ' + advice : ''}`;
+    }
+    return 'The image model did not return a usable response. Check the provider connection and the selected model.';
+}
+
 export function createPluginImageAnalysis(settings: AISettings, compatibleModels: CompatibleModelSettings, providers: LLMRegistry): ImageAnalysis {
     const processKey = randomBytes(32);
     function models(saved?: Pick<ImageAnalysisModel, 'id' | 'model'>) {
@@ -35,20 +56,30 @@ export function createPluginImageAnalysis(settings: AISettings, compatibleModels
             return {
                 id, name: choice.name, model: choice.model,
                 async analyze(image, instructions, signal) {
-                    signal.throwIfAborted();
-                    try {
-                        const result = await provider.generate({
-                            model: choice.model, effort: 'default', apiKey,
-                            signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
-                            messages: [{ role: 'user', content: instructions, image }],
-                            ...(provider.supportsImageJsonOutput?.(choice.model) && { responseFormat: 'json' }),
-                        });
-                        return result.text;
-                    } catch (error) {
-                        if (error instanceof ProviderError && error.code === 'rate-limit')
-                            throw new PluginRouteConflict('The image model returned HTTP 429. Check the provider request limit or quota before trying again. No automatic retry was made.');
-                        throw error;
+                    for (let attempt = 1; attempt <= maxImageRequestAttempts; attempt++) {
+                        signal.throwIfAborted();
+                        const timeout = AbortSignal.timeout(imageRequestTimeoutMs);
+                        try {
+                            const result = await provider.generate({
+                                model: choice.model, effort: 'default', apiKey,
+                                signal: AbortSignal.any([signal, timeout]),
+                                messages: [{ role: 'user', content: instructions, image }],
+                                ...(provider.supportsImageJsonOutput?.(choice.model) && { responseFormat: 'json' }),
+                            });
+                            return result.text;
+                        } catch (error) {
+                            signal.throwIfAborted();
+                            if (timeout.aborted) continue;
+                            if (error instanceof ProviderError) {
+                                if (error.code === 'timeout' || error.upstreamStatus === 408 || error.upstreamStatus === 504)
+                                    continue;
+                                const retryNote = attempt === 1 ? ' No automatic retry was made.' : '';
+                                throw new PluginRouteConflict(imageProviderFailure(error) + retryNote);
+                            }
+                            throw error;
+                        }
                     }
+                    throw new PluginRouteConflict('The image model request timed out three times. Select Continue to try this screenshot again.');
                 },
             };
         },
