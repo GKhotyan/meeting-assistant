@@ -24,6 +24,7 @@ export interface RouteContext {
     compatibleModels: ReturnType<typeof composeServices>['compatibleModels'];
     deepgram: ReturnType<typeof composeServices>['deepgram'];
     localSTT: ReturnType<typeof composeServices>['localSTT'];
+    sessionCards: ReturnType<typeof composeServices>['sessionCards'];
     transcriptions: ReturnType<typeof composeServices>['transcriptions'];
     overviews: ReturnType<typeof composeServices>['overviews'];
     plugins: ReturnType<typeof composeServices>['plugins'];

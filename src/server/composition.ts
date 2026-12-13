@@ -1,3 +1,4 @@
+import { SessionCards } from '../core/meetings/cards';
 import { MediaCleanup } from '../core/recording/cleanup';
 import { StorageSettings } from './storage-settings';
 import { analyzerActivity } from './analyzer-activity';
@@ -75,6 +76,7 @@ export function composeServices(controller: Controller, options: {
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
     const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
     const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions);
+    const sessionCards = new SessionCards(controller, transcriptions, summaries, options.schedules);
     const jiraSummaryAnalysis = createPluginSummaryAnalysis(summaries, ai, llm);
     const overviews = new ProjectOverviews(summaries, ai, llm, new ProjectAnswerHistory(controller.root));
     const screenOcrIssueKeys = createScreenOcrIssueKeysV1(storage);
@@ -130,5 +132,5 @@ export function composeServices(controller: Controller, options: {
     };
     const deleteMeeting = (id: string) => cleanup.deleteMeeting(id, removeMeetingData);
     const storageSettings = new StorageSettings(storage, cleanup);
-    return { cleanup, storageSettings, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
+    return { sessionCards, cleanup, storageSettings, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
 }

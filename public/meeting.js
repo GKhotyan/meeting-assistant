@@ -312,7 +312,10 @@ window.MeetingView = (() => {
       route();
       void refresh();
     });
-    window.addEventListener('hashchange',route); route(); setInterval(refresh,2000);
+    window.addEventListener('hashchange',route); route();
+    const poll = () => { if (!document.hidden) void refresh(); };
+    setInterval(poll, 2000);
+    document.addEventListener('visibilitychange', poll);
   }
   return {init,route,refresh,close};
 })();

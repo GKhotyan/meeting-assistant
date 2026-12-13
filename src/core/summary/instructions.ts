@@ -47,7 +47,7 @@ export interface SummaryInstructions {
 }
 /** A schedule is a live template; each generation snapshots the resolved text.
  * Legacy linkage uses recorded launch identity, never a guessed meeting name. */
-export function resolveInstructions(session: Session, schedules: SummarySchedule[]): SummaryInstructions {
+export function resolveInstructions(session: Pick<Session, 'id' | 'scheduleId' | 'summaryPrompt' | 'summaryPromptSource'>, schedules: SummarySchedule[]): SummaryInstructions {
     const schedule = session.scheduleId
         ? schedules.find(s => s.id === session.scheduleId)
         : schedules.find(s => s.lastRun?.sessionId === session.id);

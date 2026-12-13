@@ -210,7 +210,7 @@ const Projects = (() => {
   }
   async function refreshHistory() {
     const hash = location.hash;
-    if (!project || $("project-meetings").hidden || !projectRoute.test(hash) || updatingHistory) return;
+    if (document.hidden || !project || $("project-meetings").hidden || !projectRoute.test(hash) || updatingHistory) return;
     const generation = routeGeneration;
     updatingHistory = true;
     try {

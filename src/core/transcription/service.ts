@@ -14,7 +14,7 @@ export class Transcriptions {
     private active = new Map<string, TranscriptionState>();
     constructor(private controller: MeetingReader, private providers: STTProviders, private defaultProvider: string, private events?: EventSink) { }
     private path(id: string) {
-        if (!this.controller.getSession(id))
+        if (!(this.controller.hasSession?.(id) ?? this.controller.getSession(id)))
             throw new AppError(404, 'Session not found');
         return join(this.controller.getSessionDirectory(id), 'transcription.json');
     }
@@ -82,14 +82,17 @@ export class Transcriptions {
             return { ...state, previousTranscriptHash: transcriptFingerprint(input.transcript) };
         return state;
     }
+    displayStatus(state: TranscriptionState) {
+        if (state.status === 'completed' && (!state.transcript || !validTranscript(state.transcript)))
+            return { status: state.status, invalidTranscript: true };
+        if ((state.status === 'failed' || state.status === 'interrupted') && assessTranscript(state).transcript)
+            return { status: state.status, hasPreviousTranscript: true };
+        return { status: state.status };
+    }
     summary(id: string) {
         try {
             const state = this.get(id);
-            if (state.status === 'completed' && (!state.transcript || !validTranscript(state.transcript)))
-                return { status: state.status, invalidTranscript: true };
-            if ((state.status === 'failed' || state.status === 'interrupted') && assessTranscript(state).transcript)
-                return { status: state.status, hasPreviousTranscript: true };
-            return { status: state.status };
+            return this.displayStatus(state);
         }
         catch {
             return { status: 'failed' as const };
