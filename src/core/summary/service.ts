@@ -80,7 +80,7 @@ export class Summaries {
     private active = new Map<string, SummaryState>();
     constructor(private controller: MeetingReader, private transcriptions: Pick<Transcriptions, 'get'>, private ai: SummarySettings, private providers: LLMProviders, private schedules: () => SummarySchedule[] = () => [], private extensions?: EventSink & SummaryExtensions) { }
     private path(id: string) {
-        if (!this.controller.getSession(id))
+        if (!(this.controller.hasSession?.(id) ?? this.controller.getSession(id)))
             throw new AppError(404, 'Session not found');
         return join(this.controller.getSessionDirectory(id), 'summary.json');
     }
@@ -159,13 +159,21 @@ export class Summaries {
         if (result === null) throw new SavedSummaryReadError();
         return result?.text;
     }
-    get(id: string): SummaryState {
+    private recoverState(id: string): SummaryState {
         const state = this.readState(id);
         if (!this.isRunning(id) && state.status === 'processing') {
             state.status = 'interrupted';
             state.error = 'The server restarted during summary generation. The provider may have processed and charged for pending requests. No automatic retry was made. Check before generating again.';
             this.save(id, state);
         }
+        return state;
+    }
+    cardSource(id: string) {
+        const { status, result } = this.recoverState(id);
+        return { status, result: result && { transcriptHash: result.transcriptHash, prompt: result.prompt } };
+    }
+    get(id: string): SummaryState {
+        const state = this.recoverState(id);
         let stale = false;
         if (state.result) {
             try {

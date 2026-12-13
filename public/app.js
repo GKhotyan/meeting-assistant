@@ -62,6 +62,30 @@ function updateTimer() {
   for (const element of document.querySelectorAll(".retry-countdown"))
     element.textContent = retryLabel(element.dataset.nextRetryAt);
 }
+// Keep manifests only for expanded cards on the current page.
+const expandedMeetings = new Map();
+function forgetDetails(id) {
+  expandedMeetings.get(id)?.request.abort();
+  expandedMeetings.delete(id);
+}
+function loadDetails(card) {
+  if (Array.isArray(card.files)) return; // Older servers return the full list.
+  const previous = expandedMeetings.get(card.id);
+  if (previous && previous.version === card.detailVersion) return previous.pending;
+  previous?.request.abort();
+  const entry = { version: card.detailVersion, request: new AbortController(), data: previous?.data };
+  expandedMeetings.set(card.id, entry);
+  const signal = AbortSignal.any([entry.request.signal, AbortSignal.timeout(30000)]);
+  entry.pending = api("/api/sessions/" + encodeURIComponent(card.id), "GET", undefined, signal)
+    .then(data => { entry.data = data; })
+    .catch(() => { entry.data = { error: "Could not load meeting details. Close and reopen Details to retry." }; })
+    .finally(() => {
+      if (expandedMeetings.get(card.id) !== entry) return;
+      renderedSessionsKey = null;
+      render(latestSessions);
+    });
+  return entry.pending;
+}
 function render(sessions) {
   latestSessions = sessions;
   activeSession = sessions.find(s => !["completed", "failed", "interrupted"].includes(s.status)) || null;
@@ -88,7 +112,10 @@ function render(sessions) {
     )?.id || null;
   $("start").disabled = busy || !!activeId;
   $("stop").disabled = busy || !activeId;
-  const renderKey = JSON.stringify([sessions, [...deleting], query, meetingsPage]);
+  for (const id of expandedMeetings.keys()) {
+    if (!visibleSessions.some(s => s.id === id)) forgetDetails(id);
+  }
+  const renderKey = JSON.stringify([visibleSessions, [...deleting], query, meetingsPage]);
   if (renderKey === renderedSessionsKey) return;
   const scrollPosition = { x: window.scrollX, y: window.scrollY };
   const screenshotState = new Map(
@@ -117,7 +144,9 @@ function render(sessions) {
     empty.append(symbol, title, description);
     content.append(empty);
   }
-  for (const s of visibleSessions) {
+  for (const item of visibleSessions) {
+    const expanded = expandedMeetings.get(item.id);
+    const s = { files: [], ...expanded?.data, ...item };
     const card = document.createElement("article"),
       title = document.createElement("a"),
       meta = document.createElement("p"),
@@ -153,6 +182,7 @@ function render(sessions) {
     technical.textContent = "ID: " + s.id;
     if (s.endedAt) technical.textContent += " · " + duration(Date.parse(s.endedAt) - Date.parse(s.createdAt)) + " elapsed";
     secondary.append(technical);
+    if (!s.files.length && expanded && !expanded.data) secondary.append("Loading meeting details…");
     const transcriptStatus = document.createElement("a");
     const transcription = s.transcription?.status || "idle";
     transcriptStatus.className = "transcription-link " + transcription;
@@ -284,7 +314,7 @@ function render(sessions) {
         notice(e.message, true);
       } finally {
         deleting.delete(s.id);
-        await refresh();
+        await refresh(true);
       }
     });
     const actions = document.createElement("div");
@@ -302,6 +332,14 @@ function render(sessions) {
     toggle.addEventListener("click", () => {
       secondary.hidden = !secondary.hidden;
       updateDetails();
+      if (secondary.hidden) {
+        forgetDetails(s.id);
+        if (!Array.isArray(item.files)) secondary.replaceChildren();
+      }
+      else if (!Array.isArray(item.files)) {
+        secondary.replaceChildren("Loading meeting details…");
+        void loadDetails(item);
+      }
     });
     actions.append(toggle, remove);
     card.append(actions, secondary);
@@ -321,16 +359,34 @@ function render(sessions) {
   window.scrollTo(scrollPosition.x, scrollPosition.y);
   renderedSessionsKey = renderKey;
 }
-async function refresh() {
+let cardsTag, pendingRefresh, refreshAgain = false;
+async function fetchCards(signal) {
+  const headers = cardsTag ? { "If-None-Match": cardsTag } : {};
+  const response = await fetch("/api/sessions?view=cards", { headers, signal });
+  if (response.status === 304) return;
+  if (!response.ok) throw Error("Could not load meetings.");
+  return { data: await response.json(), tag: response.headers.get("ETag") };
+}
+async function refreshWorkspace() {
   try {
-    const [data, rules] = await Promise.all([api("/api/sessions"), api("/api/schedules")]);
-    const warning = $("recording-conflicts");
-    warning.hidden = !data.conflicts?.length;
-    warning.textContent = warning.hidden ? "" : "Duplicate meeting IDs. Access and deletion are blocked for " +
-      data.conflicts.map(({id, folders}) => id + " (" + folders + " folders)").join(", ") +
-      ". Review the recording folders manually and restart the server after resolving the conflicts.";
-    render(data.sessions);
-    schedules = rules.schedules;
+    const signal = AbortSignal.timeout(30000);
+    const [cards, rules] = await Promise.allSettled([fetchCards(signal), api("/api/schedules", "GET", undefined, signal)]);
+    if (cards.status === "rejected" || rules.status === "rejected") throw Error("Refresh failed");
+    const data = cards.value?.data;
+    if (data) {
+      const warning = $("recording-conflicts");
+      warning.hidden = !data.conflicts?.length;
+      warning.textContent = warning.hidden ? "" : "Duplicate meeting IDs. Access and deletion are blocked for " +
+        data.conflicts.map(({id, folders}) => id + " (" + folders + " folders)").join(", ") +
+        ". Review the recording folders manually and restart the server after resolving the conflicts.";
+      const pending = data.sessions.filter(card => expandedMeetings.has(card.id)).map(loadDetails);
+      render(data.sessions);
+      cardsTag = cards.value.tag;
+      await Promise.all(pending);
+    } else {
+      render(latestSessions);
+    }
+    schedules = rules.value.schedules;
     renderSchedules();
     $("connection").textContent = "Connected";
     $("connection").dataset.connected = "true";
@@ -339,6 +395,22 @@ async function refresh() {
     $("connection").textContent = "Disconnected";
     $("connection").dataset.connected = "false";
   }
+}
+
+function refresh(afterMutation = false) {
+  if (pendingRefresh) {
+    if (afterMutation) refreshAgain = true;
+    return pendingRefresh;
+  }
+  pendingRefresh = (async () => {
+    try {
+      do {
+        refreshAgain = false;
+        await refreshWorkspace();
+      } while (refreshAgain);
+    } finally { pendingRefresh = null; }
+  })();
+  return pendingRefresh;
 }
 
 function navigateTab(name) {
@@ -479,7 +551,7 @@ async function changeSchedule(rule, method, body) {
     notice(e.message, true);
   } finally {
     scheduleBusy = false;
-    await refresh();
+    await refresh(true);
   }
 }
 function renderSchedules() {
@@ -619,7 +691,7 @@ $("schedule-form").addEventListener("submit", async event => {
     for (const control of controls) control.disabled = control === projectSelect && !projectSelect.dataset.loaded;
     ScheduleAutomation.setBusy(false);
     $("add-schedule").disabled = false;
-    await refresh();
+    await refresh(true);
   }
 });
 $("join").addEventListener("submit", async (event) => {
@@ -647,7 +719,7 @@ $("join").addEventListener("submit", async (event) => {
     notice(e.message, true);
   } finally {
     busy = false;
-    await refresh();
+    await refresh(true);
   }
 });
 let deepgramConfigured = false;
@@ -733,11 +805,15 @@ $("stop").addEventListener("click", async () => {
     notice(e.message, true);
   } finally {
     busy = false;
-    await refresh();
+    await refresh(true);
   }
 });
-refresh();
-setInterval(refresh, 2000);
+function pollWorkspace() {
+  if (!document.hidden) void refresh();
+}
+pollWorkspace();
+setInterval(pollWorkspace, 2000);
+document.addEventListener("visibilitychange", pollWorkspace);
 
 $("meeting-search").addEventListener("input", () => {
   meetingsPage = 1;

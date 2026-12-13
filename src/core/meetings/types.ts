@@ -54,6 +54,7 @@ export const terminal = (s: Status) => ["completed", "failed", "interrupted"].in
 
 /** Read-only session access shared by recording and derived-data services. */
 export interface MeetingReader {
+    hasSession?(id: string): boolean;
     getSession(id: string): Session | undefined;
     getSessionDirectory(id: string): string;
 }

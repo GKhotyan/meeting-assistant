@@ -146,6 +146,7 @@ export class Controller {
     private sessions = new Map<string, Session>();
     private recordingDirectories = new Map<string, ReturnType<typeof directoryIdentity>>();
     private duplicateIds = new Map<string, number>();
+    private detailVersions = new Map<string, string>();
     private unsaved = new Set<string>();
     private active?: { id: string; stop: () => void; exited: Promise<void> };
     private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
@@ -230,6 +231,7 @@ export class Controller {
         throw new AppError(404, "Session not found");
     }
     private save(s: Session) {
+        this.detailVersions.delete(s.id);
         writeJsonAtomic(join(this.getSessionDirectory(s.id), "session.json"), s);
         this.unsaved.delete(s.id);
     }
@@ -277,6 +279,23 @@ export class Controller {
         this.config = { botName, recordingMode: recordingMode(value.recordingMode ?? this.config.recordingMode) };
         writeJsonAtomic(join(this.root, "settings.json"), this.config);
         return this.settings();
+    }
+    hasSession(id: string) {
+        this.assertUnambiguous(id);
+        return this.sessions.has(id);
+    }
+    // Project before cloning so frame manifests never enter the polling path.
+    cardInputs() {
+        return [...this.sessions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .map(({ id, meetingName, botName, status, createdAt, nextRetryAt, scheduleId, summaryScheduleId, summaryPrompt }) => {
+                let detailVersion = this.detailVersions.get(id);
+                if (!detailVersion) {
+                    detailVersion = randomUUID();
+                    this.detailVersions.set(id, detailVersion);
+                }
+                return { id, meetingName, botName, status, createdAt, nextRetryAt, detailVersion,
+                    scheduleId: scheduleId ?? summaryScheduleId, summaryPrompt };
+            });
     }
     list() {
         return [...this.sessions.values()]
@@ -327,6 +346,7 @@ export class Controller {
             throw new AppError(409, "Stop the meeting and wait for recording to finish before deleting it.");
         rmSync(directory, { recursive: true, force: true });
         this.sessions.delete(id);
+        this.detailVersions.delete(id);
         this.unsaved.delete(id);
         this.recordingDirectories.delete(id);
     }
@@ -363,6 +383,7 @@ export class Controller {
         if (files.length !== session.files.length) {
             writeJsonAtomic(join(directory, 'session.json'), { ...session, files });
             session.files = files;
+            this.detailVersions.delete(session.id);
         }
         unlinkSync(journal);
     }

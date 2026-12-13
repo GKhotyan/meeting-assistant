@@ -93,6 +93,73 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(deletes, 1);
     assert.match(await page.locator('#notice').textContent(), /Project history, webhook delivery records and external copies remain/);
     assert.deepEqual(errors, []);
+    await page.close();
+    const archive = await browser.newPage();
+    archive.on('pageerror', e => errors.push(e.message));
+    let requests = 0, concurrent = 0, peak = 0, details = 0, unchanged = 0, version = 1, view;
+    const meeting = { id: 'one', meetingName: 'Archive', botName: 'Bot', createdAt: '2026-10-27T12:21:08Z', status: 'completed' };
+    await archive.route('http://archive.test/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/sessions') {
+        requests++;
+        peak = Math.max(peak, ++concurrent);
+        view = url.searchParams.get('view');
+        await new Promise(resolve => setTimeout(resolve, 120));
+        concurrent--;
+        const tag = '"version-' + version + '"';
+        if (route.request().headers()['if-none-match'] === tag) {
+          unchanged++;
+          return route.fulfill({ status: 304, headers: { ETag: tag } });
+        }
+        return route.fulfill({ headers: { ETag: tag }, json: { sessions: [{ ...meeting, detailVersion: version }] } });
+      }
+      if (url.pathname === '/api/sessions/one') {
+        details++;
+        return route.fulfill({ json: { ...meeting, files: [{ id: 'audio-' + version, kind: 'audio', bytes: 42 }] } });
+      }
+      if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { plugins: [], schedules: [], projects: [] } });
+      const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      return route.fulfill({ body: readFileSync(join(__dirname, '../public', file)), contentType: file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
+    });
+    await archive.goto('http://archive.test/');
+    await archive.evaluate(() => Promise.all([refresh(), refresh(), refresh()]));
+    assert.equal(peak, 1);
+    assert.equal(view, 'cards');
+    assert.equal(details, 0);
+    const expand = archive.locator('.meeting-details-toggle');
+    await expand.click();
+    await archive.locator('a[href$="/files/audio-1"]').waitFor();
+    await archive.evaluate(() => refresh());
+    assert.equal(details, 1);
+    assert.ok(unchanged > 0);
+    assert.equal(await archive.locator('#connection').textContent(), 'Connected');
+    assert.equal(await archive.locator('a[href$="/files/audio-1"]').isVisible(), true);
+    version++;
+    await archive.evaluate(() => refresh());
+    await archive.locator('a[href$="/files/audio-2"]').waitFor();
+    assert.equal(details, 2);
+    await expand.click();
+    version++;
+    await archive.evaluate(() => refresh());
+    assert.equal(details, 2);
+    await archive.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const hiddenCount = requests;
+    await archive.waitForTimeout(2300);
+    assert.equal(requests, hiddenCount);
+    const resumed = archive.waitForRequest(req => new URL(req.url()).pathname === '/api/sessions', { timeout: 1000 });
+    await archive.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumed;
+    await archive.evaluate(() => refresh());
+    assert.equal(peak, 1);
+    await expand.click();
+    await archive.locator('a[href$="/files/audio-3"]').waitFor();
+    assert.deepEqual(errors, []);
     console.log('PASS compact meetings: results, saving, independent details, keyboard, poll/focus persistence, links, delete confirmation, narrow screens');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

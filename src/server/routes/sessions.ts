@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Session } from '../../core/meetings/types';
 import { AppError } from '../../core/meetings/types';
 import type { RouteContext } from './context';
@@ -11,6 +12,18 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     if (path === "/api/sessions") {
         if (req.method === "GET") {
             const conflicts = controller.recordingConflicts();
+            if (context.url.searchParams.get('view') === 'cards') {
+                const sessions = await context.sessionCards.list();
+                const data = JSON.stringify({ sessions, ...(conflicts.length ? { conflicts } : {}) });
+                const tag = '"' + createHash('sha256').update(data).digest('base64url') + '"';
+                context.res.setHeader('ETag', tag);
+                if (req.headers['if-none-match'] === tag) {
+                    context.res.writeHead(304).end();
+                } else {
+                    context.res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(data);
+                }
+                return true;
+            }
             const sessions = controller.list().map(session => ({ ...present(session),
                 transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) }));
             json(200, { sessions, ...(conflicts.length ? { conflicts } : {}) });
