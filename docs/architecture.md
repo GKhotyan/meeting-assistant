@@ -13,7 +13,7 @@ flowchart TB
     Composition -. registries .-> STT
     Composition -. registries .-> Summary
     Meetings --> Worker[Isolated recording worker]
-    Worker --> Zoom[Zoom browser integration and Vexa adapters]
+    Worker --> Zoom[Zoom browser integration]
     STT --> Batch[Batch STT contract]
     Batch --> Deepgram[Deepgram]
     Summary --> LLM[LLM contract]

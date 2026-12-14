@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import { dismissZoomMicrophoneWarning } from "../../vendor/vexa/join/zoom/leave";
+import { dismissZoomMicrophoneWarning } from "../../third-party/vexa/join/zoom/leave";
 
 // Playwright 1.56 checks this in screenshotter.js. Capture the currently visible
 // meeting without waiting for web fonts; recheck this internal flag on upgrades.

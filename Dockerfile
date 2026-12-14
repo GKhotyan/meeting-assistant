@@ -7,7 +7,7 @@ COPY LICENSE THIRD_PARTY_NOTICES.md ./
 RUN npm ci --no-audit --no-fund
 COPY tsconfig.json browser-entry.ts ./
 COPY src ./src
-COPY vendor ./vendor
+COPY third-party ./third-party
 COPY public ./public
 COPY deploy ./deploy
 RUN npm run build && npm prune --omit=dev && mkdir -p /data && chmod +x deploy/entrypoint.sh

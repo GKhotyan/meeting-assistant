@@ -1,3 +1,9 @@
+/**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/zoom/join.ts
+ * Modified by Meeting Assistant to apply the requested name for signed-in participants.
+ */
 import { setPreJoinName } from './name';
 import { AdmissionError } from '../shared/admission';
 import { Page } from "playwright";

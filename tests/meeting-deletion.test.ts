@@ -201,10 +201,13 @@ test('a background Jira draft blocks both deletions until its final write, inclu
         new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
     await services.ready;
     await services.plugins.setEnabled('jira', true);
-    const previewState = await services.plugins.route('jira', 'issue-updates', 'target') as { destination: { confirmation: string } };
+    const previewState = await services.plugins.route('jira', 'issue-updates', 'target') as {
+        destination: { confirmation: string }; sources: { id: string; formVersion: string }[];
+    };
     assert.ok(previewState.destination.confirmation);
     await services.plugins.route('jira', 'issue-updates', 'target', 'POST', async () => ({
-        source: 'screen-ocr', confirmation: previewState.destination.confirmation,
+        source: 'screen-ocr', formVersion: previewState.sources.find(source => source.id === 'screen-ocr')!.formVersion,
+        confirmation: previewState.destination.confirmation,
     }));
     assert.equal((await remove()).status, 409);
     assert.equal((await preview()).busyMeetings, 1);

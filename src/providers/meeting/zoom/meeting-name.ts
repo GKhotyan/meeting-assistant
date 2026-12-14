@@ -1,5 +1,5 @@
 import type { Page, Locator } from 'playwright';
-export { setPreJoinName } from '../../../../vendor/vexa/join/zoom/name';
+export { setPreJoinName } from '../../../../third-party/vexa/join/zoom/name';
 async function ownDisplayName(self: Locator): Promise<string> {
     try {
         return (await self.locator('.participants-item__display-name').first().innerText({ timeout: 1000 })).trim();

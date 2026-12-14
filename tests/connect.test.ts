@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connectWithRetries } from "../src/worker/connect";
-import { AdmissionError } from "../vendor/vexa/join/shared/admission";
+import { AdmissionError } from "../third-party/vexa/join/shared/admission";
 
 function fixture(errors: unknown[] = []) {
   const abort = new AbortController();

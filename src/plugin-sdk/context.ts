@@ -54,8 +54,15 @@ export interface SummarySnapshot {
 }
 export interface SummaryTextAnalysis {
     /** A confirmation is required when the original destination is unknown or has changed. */
-    destination?(meetingId: string): { readonly endpoint: string; readonly model: string; readonly confirmation?: string } | undefined;
-    generate(meetingId: string, instructions: string, input: string, signal: AbortSignal, confirmation?: string): Promise<string>;
+    destination?(meetingId: string): {
+        readonly endpoint: string;
+        readonly model: string;
+        readonly confirmation?: string;
+        /** Opaque version of the saved summary and its current AI destination. */
+        readonly selection?: string;
+    } | undefined;
+    generate(meetingId: string, instructions: string, input: string, signal: AbortSignal,
+        confirmation?: string, selection?: string): Promise<string>;
 }
 export type PluginLogEvent='activated'|'deactivated'|'operation-completed'|'operation-failed';
 export interface JiraCloudConnection {

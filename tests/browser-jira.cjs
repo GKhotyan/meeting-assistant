@@ -114,7 +114,8 @@ async function run() {
     });
     const url = await listen(app);
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
-    const page = await browser.newPage({ httpCredentials: { username: 'assistant', password: 'app-fixture' } });
+    const context = await browser.newContext({ httpCredentials: { username: 'assistant', password: 'app-fixture' } });
+    const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = [];
     const analysisRuns = [];
@@ -332,10 +333,29 @@ async function run() {
     assert.match(dialogs[0], /preview.invalid/);
     assert.match(dialogs[0], /review-model/);
     assert.deepEqual(previewCalls, []);
+
+    const other = await context.newPage();
+    await other.goto(url);
+    const changed = await other.request.put(url + '/api/settings/ai/compatible-models/' + profile.id, {
+      data: { name: 'Preview', baseUrl: 'https://replacement.invalid/v1', model: 'replacement-model' },
+    });
+    assert.equal(changed.status(), 200);
+    await other.close();
     page.once('dialog', dialog => dialog.accept());
+    const rejected = page.waitForResponse(response => response.url().includes('/jira/issue-updates?') &&
+      response.request().method() === 'POST');
+    await prepare.click();
+    assert.equal((await rejected).status(), 409);
+    await page.getByText(/Refresh the form and review/).waitFor();
+    assert.equal(await prepare.isEnabled(), false);
+    await page.getByRole('button', { name: 'Refresh form' }).click();
+    await page.getByText(/replacement-model at https:\/\/replacement.invalid/).waitFor();
+    assert.deepEqual(previewCalls, []);
+    page.once('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
     await prepare.click();
     await page.getByText('Keep checkout open.', { exact: true }).waitFor();
-    assert.deepEqual(previewCalls, [['https://preview.invalid/v1/chat/completions', 'review-model']]);
+    assert.match(dialogs[1], /replacement.invalid/);
+    assert.deepEqual(previewCalls, [['https://replacement.invalid/v1/chat/completions', 'replacement-model']]);
 
     const update = page.locator('.jira-issues li').filter({ hasText: 'Keep checkout open.' });
     await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();

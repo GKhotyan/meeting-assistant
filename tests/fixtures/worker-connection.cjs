@@ -40,7 +40,7 @@ substitute("src/worker/browser.ts", {
     } };
   },
 });
-const { AdmissionError } = require(join(root, "vendor/vexa/join/shared/admission.ts"));
+const { AdmissionError } = require(join(root, "third-party/vexa/join/shared/admission.ts"));
 let loginChecks=0;
 substitute('src/providers/meeting/zoom/login-browser.ts',{createLoginBrowser:async()=>({
   async start(){probe('sign-in');},async verify(){return scenario==='auth-delayed' ? ++loginChecks>=2 : scenario!=='auth-challenge';},
@@ -49,18 +49,18 @@ substitute('src/providers/meeting/zoom/login-browser.ts',{createLoginBrowser:asy
   async state(){return {cookies:[{name:'cred',value:'fresh',domain:'.zoom.us',path:'/',expires:-1,httpOnly:true,secure:true,sameSite:'Lax'}],origins:[]};},
   async close(){probe('login-closed');}
 })});
-substitute("vendor/vexa/join/zoom/join.ts", { joinZoomMeeting: async page => {
+substitute("third-party/vexa/join/zoom/join.ts", { joinZoomMeeting: async page => {
   if(scenario==='auth-rejected'||(['auth-recover','auth-challenge','auth-delayed'].includes(scenario)&&page.number===1))throw new AdmissionError('auth_session_missing','auth_required');
   if (["retry", "screenshot-failure"].includes(scenario) && page.number === 1) throw Error("net::ERR_CONNECTION_RESET");
   if (scenario === "stop-delay") throw Error("net::ERR_CONNECTION_RESET");
   if (scenario === "crash-connect" && page.number === 1) { page.emit("crash"); return new Promise(() => {}); }
 } });
-substitute("vendor/vexa/join/zoom/admission.ts", { waitForZoomMeetingAdmission: async () => {
+substitute("third-party/vexa/join/zoom/admission.ts", { waitForZoomMeetingAdmission: async () => {
   probe("admitting");
   if (scenario === "stop-admission") return new Promise(() => {});
   return true;
 } });
-substitute("vendor/vexa/join/zoom/leave.ts", {
+substitute("third-party/vexa/join/zoom/leave.ts", {
   leaveZoomMeeting: async () => probe("leave"), dismissZoomPopups: async () => {},
 });
 substitute("src/worker/window.ts", { maximizeZoomWindow: async () => {} });
@@ -72,6 +72,6 @@ substitute("src/worker/audio.ts", { createAudioRecorder: async (_page,_dir,onFau
   };
 } });
 // Use real browser lifecycle and empty-meeting watcher; Zoom removal is an external event source.
-substitute("vendor/vexa/join/zoom/removal.ts", { startZoomRemovalMonitor: () => () => {} });
+substitute("third-party/vexa/join/zoom/removal.ts", { startZoomRemovalMonitor: () => () => {} });
 process.on("message", m => { if (m.type === "probe-crash") current.emit("crash"); });
 require(join(root, "src/worker/main.ts"));

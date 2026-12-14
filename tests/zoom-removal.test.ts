@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startZoomRemovalMonitor } from "../vendor/vexa/join/zoom/removal";
+import { startZoomRemovalMonitor } from "../third-party/vexa/join/zoom/removal";
 
 // The browser boundary exposes the observed modal, body text and still-visible Leave button.
 function page(text: string, modal: boolean): any {

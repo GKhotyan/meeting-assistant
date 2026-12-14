@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { waitForZoomMeetingAdmission } from "../vendor/vexa/join/zoom/admission";
-import { AdmissionError } from "../vendor/vexa/join/shared/admission";
+import { waitForZoomMeetingAdmission } from "../third-party/vexa/join/zoom/admission";
+import { AdmissionError } from "../third-party/vexa/join/shared/admission";
 function page(text: string): any {
   const locator: any = { first: () => locator, isVisible: async () => false, count: async () => 0 };
   return {
