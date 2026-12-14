@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { AdmissionError } from "../../vendor/vexa/join/shared/admission";
+import { AdmissionError } from "../../third-party/vexa/join/shared/admission";
 import { ConnectionAttempt } from "../core/meetings/types";
 import { redact } from "../infrastructure/security/redact";
 

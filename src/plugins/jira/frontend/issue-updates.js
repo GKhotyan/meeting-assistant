@@ -11,8 +11,10 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   picker.setAttribute('aria-label', 'Issue source');
   const prepare = node('button', 'Prepare updates');
   prepare.type = 'button';
+  const reload = node('button', 'Refresh form');
+  reload.type = 'button';
   const actions = node('div', '', 'jira-fetch-actions');
-  actions.append(picker, prepare);
+  actions.append(picker, prepare, reload);
   const help = node('p', '', 'muted');
   const feedback = node('p', '', 'muted');
   feedback.setAttribute('role', 'status');
@@ -27,9 +29,10 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   function render() {
     const source = selected();
     picker.hidden = !state || state.sources.length < 2;
-    picker.disabled = starting;
+    picker.disabled = starting || !!error;
+    reload.hidden = !error;
     const target = state?.destination;
-    prepare.disabled = starting || !!state?.busy || !source?.ready || !target || source.status === 'completed';
+    prepare.disabled = starting || !!error || !!state?.busy || !source?.ready || !source.formVersion || !target || source.status === 'completed';
     help.textContent = target ?
       'Send the saved summary and cached Jira details to ' + target.model + ' at ' + target.endpoint + '. Provider charges may apply.' :
       state?.hasSummary ? 'Configure the saved summary provider in AI settings.' : '';
@@ -84,7 +87,9 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     render();
   }
   async function refresh() {
-    if (signal.aborted || starting) return;
+    if (signal.aborted || starting || reload.disabled) return;
+    clearTimeout(timer);
+    reload.disabled = true;
     try {
       const next = await api(path, 'GET', undefined, signal);
       if (!signal.aborted && !starting) { error = ''; apply(next); }
@@ -94,11 +99,15 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
         if (state?.busy) timer = setTimeout(refresh, 1500);
         render();
       }
+    } finally {
+      reload.disabled = false;
     }
   }
-  picker.addEventListener('change', () => { error = ''; render(); }, { signal });
+  reload.addEventListener('click', refresh, { signal });
+  picker.addEventListener('change', render, { signal });
   prepare.addEventListener('click', async () => {
     if (prepare.disabled || signal.aborted) return;
+    const { id: source, formVersion } = selected();
     const { endpoint, model, confirmation } = state.destination;
     if (confirmation && !window.confirm('The original AI connection is unknown or has changed. Send the saved summary and cached Jira details to ' +
       model + ' at ' + endpoint + '? Provider charges may apply.')) return;
@@ -106,7 +115,7 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     error = '';
     render();
     try {
-      const next = await api(path, 'POST', { source: picker.value, confirmation }, signal);
+      const next = await api(path, 'POST', { source, formVersion, confirmation }, signal);
       if (!signal.aborted) apply(next);
     } catch (failure) {
       if (!signal.aborted) error = failure.message;

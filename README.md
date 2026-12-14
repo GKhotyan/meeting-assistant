@@ -21,7 +21,7 @@ Recordings, transcripts and summaries stay on your host. Recording requires no t
 - **Persistent transcripts** — results and processing status are saved alongside each recording and remain available after a restart.
 - **Meeting summaries** — generate summaries manually or by schedule through OpenAI, z.ai or a saved OpenAI-compatible endpoint, with per-meeting instructions, full-transcript chunking for long meetings, saved results, copying, and Markdown downloads.
 - **Built-in plugins** — enable Transcript Statistics in Settings to add word, segment and anonymous-speaker metrics to the meeting page. Disabled by default; no external requests or restart required.
-- **Optional external processing** — recording and local transcription work without a Vexa account or transcription API key. Configure a Deepgram key to use cloud transcription.
+- **Optional external processing** — recording and local transcription work without a transcription API key. Configure a Deepgram key to use cloud transcription.
 
 Scheduled meetings let you choose the participant name and recording mode in **Schedule**. The default name for a new schedule is **Engineering Assistant**.
 
@@ -244,7 +244,7 @@ Core uses injected STT/LLM contracts; providers handle wire protocols while Core
 
 The capture pipeline runs on your infrastructure. Speech recognition runs on the selected server and the application saves the returned transcript locally and exposes it through the meeting page. Diarization distinguishes speakers by number; it does not identify Zoom participants. Summary generation runs through the selected model endpoint, with the returned text and provenance saved locally.
 
-Built with **TypeScript**, **Playwright / Chromium**, **FFmpeg**, and **Docker Compose**. Browser joining and audio chunking reuse code from [Vexa](https://github.com/Vexa-ai/vexa); this project supplies its own session management, local storage, capture pipeline, and web interface. See [third-party notices](THIRD_PARTY_NOTICES.md) for provenance and modifications.
+Built with **TypeScript**, **Playwright / Chromium**, **FFmpeg**, and **Docker Compose**.
 
 ## Run on a server
 
@@ -300,7 +300,7 @@ npm run test:browser
 | `src/infrastructure` | Secure credentials, settings and scoped file storage |
 | `src/worker` | Isolated browser automation and media capture |
 | `src/server`, `public` | Composition root, secured HTTP routes and browser UI |
-| `vendor/vexa` | Attributed upstream browser and chunking modules |
+| `third-party` | Attributed upstream browser and chunking modules |
 | `tests` | Application tests |
 
 ## License

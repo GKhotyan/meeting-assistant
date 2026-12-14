@@ -1,3 +1,9 @@
+/**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/zoom/leave.ts
+ * Modified by Meeting Assistant to dismiss the missing-microphone advisory.
+ */
 import { Page } from "playwright";
 import { log, logJSON, callLeaveCallback, stopZoomRecording } from "../_host";
 import { BotConfig } from "../_host";

@@ -58,6 +58,11 @@ function draftInput(summary: SummarySnapshot | undefined, source: Source) {
 }
 type DraftInput = NonNullable<ReturnType<typeof draftInput>>;
 
+// Form validity includes the recipient. The persisted draft key remains independent of AI settings.
+function formVersion(meetingId: string, sourceId: string, input: DraftInput, selection: string) {
+    return digest(JSON.stringify([meetingId, sourceId, input.version, selection]));
+}
+
 function parseDraft(text: string, input: DraftInput): JiraIssueUpdateDraft['issues'] {
     const fail = () => new PluginRouteConflict('The AI response contained invalid Jira updates. Try preparing the preview again.');
     let rows: unknown;
@@ -90,12 +95,15 @@ export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingI
 
     function status(context: PluginContext, meetingId: string) {
         const summary = context.summaries.get(meetingId);
+        const target = summary && context.summaryTextAnalysis?.destination?.(meetingId);
         const sources = issues.savedSources(context, meetingId).map(source => {
             const input = draftInput(summary, source);
             const state = saved(context, draftKey(meetingId, source.id), input?.version);
             return {
                 id: source.id, title: source.title,
                 ready: !!input?.issues.length,
+                formVersion: input?.issues.length && target?.selection
+                    ? formVersion(meetingId, source.id, input, target.selection) : undefined,
                 skipped: input?.skipped ?? 0,
                 status: state?.status ?? 'idle',
                 stale: state?.status === 'stale',
@@ -103,55 +111,66 @@ export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingI
                 ...(state?.status === 'failed' && { error: state.error }),
             };
         });
-        return { destination: summary && context.summaryTextAnalysis?.destination?.(meetingId),
+        const destination = target && { endpoint: target.endpoint, model: target.model, confirmation: target.confirmation };
+        return { destination,
             summaryStale: Boolean(summary?.stale), hasSummary: Boolean(summary?.text.trim()), busy: Boolean(active), sources };
     }
 
     function start(context: PluginContext, meetingId: string, signal: AbortSignal, request: unknown) {
-        const { source: sourceId, confirmation } = (request ?? {}) as { source?: unknown; confirmation?: unknown };
-        if (typeof sourceId !== 'string' || (confirmation !== undefined && typeof confirmation !== 'string') ||
-            Object.keys(request as object).some(key => key !== 'source' && key !== 'confirmation'))
+        const { source: sourceId, formVersion: submitted, confirmation } = (request ?? {}) as Record<string, unknown>;
+        const refresh = () => new PluginRouteConflict('Refresh the form and review the Jira source and AI destination.');
+        if (typeof submitted !== 'string' || !submitted || typeof sourceId !== 'string') throw refresh();
+        if ((confirmation !== undefined && typeof confirmation !== 'string') ||
+            Object.keys(request as object).some(key => !['source', 'formVersion', 'confirmation'].includes(key)))
             throw new PluginRouteConflict('Choose a saved Jira issue source.');
+        const analysis = context.summaryTextAnalysis;
+        if (!analysis) throw refresh();
         const getInput = () => {
             const source = issues.savedSources(context, meetingId).find(item => item.id === sourceId);
             return source && draftInput(context.summaries.get(meetingId), source);
         };
-        const input = getInput();
-        if (!input?.issues.length)
-            throw new PluginRouteConflict('Generate a summary and fetch Jira issues with complete descriptions before preparing updates.');
+        const checkForm = () => {
+            const input = getInput();
+            const target = analysis.destination?.(meetingId);
+            if (!input?.issues.length || !target?.selection ||
+                submitted !== formVersion(meetingId, sourceId, input, target.selection)) throw refresh();
+            return { input, target };
+        };
+        const { input, target } = checkForm();
         const key = draftKey(meetingId, sourceId);
         if (saved(context, key, input.version)?.status === 'completed') return status(context, meetingId);
         if (active) throw new PluginRouteConflict('A Jira update preview is already being prepared.');
-        const analysis = context.summaryTextAnalysis;
-        if (!analysis) throw new PluginRouteConflict('AI analysis is unavailable.');
-        const target = analysis.destination?.(meetingId);
-        if (analysis.destination && !target)
-            throw new PluginRouteConflict('Configure the saved summary provider in AI settings.');
-        if (confirmation !== target?.confirmation)
+        if (confirmation !== target.confirmation)
             throw new PluginRouteConflict('Reload the preview and confirm the current AI destination.');
         signal.throwIfAborted();
         const abort = new AbortController();
         const jobSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(660000)]);
         const save = (state: State) => context.storage.write(key, state);
         const { version, summary } = input;
+        const fail = (error: unknown) => {
+            const message = error instanceof PluginRouteConflict ? error.message :
+                'The Jira update preview could not finish. Check AI settings and try again.';
+            try { save({ version, status: 'failed', error: message }); }
+            catch { context.log('operation-failed'); }
+        };
         save({ version, status: 'running' });
-        const done = Promise.resolve().then(async () => {
-            if (getInput()?.version !== version)
-                throw new PluginRouteConflict('The saved summary or Jira issues changed. Prepare updates again.');
-            const text = await analysis.generate(meetingId, instructions, JSON.stringify({
+        let response: Promise<string>;
+        try {
+            checkForm();
+            response = analysis.generate(meetingId, instructions, JSON.stringify({
                 summary: summary.text, issues: input.issues,
-            }), jobSignal, confirmation);
+            }), jobSignal, confirmation, target.selection);
+        } catch (error) {
+            fail(error);
+            throw error;
+        }
+        const done = response.then(text => {
             jobSignal.throwIfAborted();
             if (getInput()?.version !== version)
                 throw new PluginRouteConflict('The saved summary or Jira issues changed. Prepare updates again.');
             const draft = { meetingId, summaryCreatedAt: summary.createdAt, issues: parseDraft(text, input) };
             save({ version, status: 'completed', draft });
-        }).catch(error => {
-            const message = error instanceof PluginRouteConflict ? error.message :
-                'The Jira update preview could not finish. Check AI settings and try again.';
-            try { save({ version, status: 'failed', error: message }); }
-            catch { context.log('operation-failed'); }
-        }).finally(() => {
+        }).catch(fail).finally(() => {
             active = undefined;
             onActivity?.(meetingId, false);
         });

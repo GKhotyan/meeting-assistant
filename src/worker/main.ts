@@ -8,14 +8,14 @@ import { ZoomSettings, RecoveryAccount, ZoomState } from '../infrastructure/sett
 import { recoverZoomSession } from '../providers/meeting/zoom/recovery';
 
 import type { BrowserContext, Page } from "playwright";
-import { joinZoomMeeting } from "../../vendor/vexa/join/zoom/join";
-import { waitForZoomMeetingAdmission } from "../../vendor/vexa/join/zoom/admission";
+import { joinZoomMeeting } from "../../third-party/vexa/join/zoom/join";
+import { waitForZoomMeetingAdmission } from "../../third-party/vexa/join/zoom/admission";
 import {
   leaveZoomMeeting,
   dismissZoomPopups,
-} from "../../vendor/vexa/join/zoom/leave";
-import { startZoomRemovalMonitor } from "../../vendor/vexa/join/zoom/removal";
-import { setHooks } from "../../vendor/vexa/join/_host";
+} from "../../third-party/vexa/join/zoom/leave";
+import { startZoomRemovalMonitor } from "../../third-party/vexa/join/zoom/removal";
+import { setHooks } from "../../third-party/vexa/join/_host";
 import { createAudioRecorder } from "./audio";
 import { captureMeetingScreenshot } from "./share-capture";
 import { recordScreenshots } from "../core/recording/screenshots";

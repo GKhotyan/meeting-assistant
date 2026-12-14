@@ -1,7 +1,7 @@
 // Run in the application's Playwright image with the tests mounted at /app/tests.
 const assert = require("node:assert/strict");
 const { chromium } = require("/app/node_modules/playwright");
-const { dismissZoomPopups } = require("../dist/vendor/vexa/join/zoom/leave");
+const { dismissZoomPopups } = require("../dist/third-party/vexa/join/zoom/leave");
 const { captureMeetingScreenshot } = require("../dist/src/worker/share-capture");
 
 (async () => {

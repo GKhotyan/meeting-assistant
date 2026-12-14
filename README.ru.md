@@ -73,7 +73,7 @@ Compose передаёт приложению адрес публикации о
 
 ## Архитектура и разработка
 
-Модульный монолит на TypeScript/Node.js с существующим vanilla JS frontend. Core управляет встречами и pipeline; провайдеры реализуют STT/LLM контракты; Plugin SDK предоставляет ограниченные snapshots, хранение, события, hooks и meeting tabs. Server собирает зависимости. Изолированный worker сохраняет Playwright/Chromium, FFmpeg, PulseAudio и IPC. Код Vexa сохраняет атрибуцию.
+Модульный монолит на TypeScript/Node.js с существующим vanilla JS frontend. Core управляет встречами и pipeline; провайдеры реализуют STT/LLM контракты; Plugin SDK предоставляет ограниченные snapshots, хранение, события, hooks и meeting tabs. Server собирает зависимости. Изолированный worker сохраняет Playwright/Chromium, FFmpeg, PulseAudio и IPC.
 
 ```sh
 npm ci
@@ -94,4 +94,4 @@ docker compose build
 
 Confluence, GitLab, RAG/Knowledge Base, Meeting Memory, Slack/Mattermost, Ollama и live transcription — возможные будущие расширения, не реализованные функции. Marketplace, динамическая загрузка плагинов и гарантированная доставка событий отсутствуют.
 
-Лицензия: [Apache-2.0](LICENSE). Происхождение и модификации vendor-кода: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Проект распространяется по лицензии [Apache 2.0](LICENSE). Происхождение стороннего кода и изменения описаны в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
