@@ -140,7 +140,7 @@ async function run() {
     await configuredModel.waitFor();
     assert.equal(await settings.getByRole('combobox', { name: 'Model', exact: true }).count(), 0);
     await page.getByText('3 ready screenshots', { exact: true }).waitFor();
-    await page.getByText(/upper 30% of each screenshot is sent to the configured model.*provider may charge/).waitFor();
+    await page.getByText(/upper 30% of screenshots is sent to the configured model.*provider may charge/).waitFor();
     assert.deepEqual(actions, [], 'Opening the tab must never start analysis');
     let interruptedStatusReads = 0;
     await page.route('**/jira-issue-keys?meetingId=with-frames', async route => {
@@ -159,7 +159,7 @@ async function run() {
     const screenshotEvidence = issue.getByRole('link', { name: 'Screenshot 2', exact: true });
     await range.waitFor();
     await nextIssue.getByText('· 00:00:30 UTC', { exact: true }).waitFor();
-    await page.getByText(/3 screenshots · 2 requests/).waitFor();
+    await page.getByText(/3 screenshots · 2 model requests · 1 duplicate reused/).waitFor();
     assert.equal(await screenshotEvidence.isVisible(), false);
     await issue.getByText('2 screenshots', { exact: true }).click();
     assert.deepEqual(await issue.getByRole('link').allTextContents(), ['Screenshot 1', 'Screenshot 2']);
@@ -224,12 +224,14 @@ async function run() {
     await page.getByText('FIX-123', { exact: true }).waitFor();
     const reportFile = join(root, 'plugins', pluginId, scenarioStorageKey('jira-issue-keys', 'with-frames') + '.json');
     const saved = JSON.parse(readFileSync(reportFile, 'utf8'));
+    delete saved.result.duplicates;
     for (const detection of saved.result.detections) {
       for (const frame of detection.frames) delete frame.fileId;
     }
     const legacyReport = JSON.stringify(saved);
     writeFileSync(reportFile, legacyReport);
     await page.reload();
+    await page.getByText(/3 screenshots · 2 model requests$/).waitFor();
     await issue.getByText('2 screenshots', { exact: true }).click();
     assert.equal(await screenshotEvidence.getAttribute('href'), '/api/sessions/with-frames/files/screenshot-2');
     assert.equal(readFileSync(reportFile, 'utf8'), legacyReport, 'opening a legacy report must not rewrite it');

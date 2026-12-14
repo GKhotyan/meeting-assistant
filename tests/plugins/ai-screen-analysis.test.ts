@@ -24,11 +24,13 @@ test('Jira screenshot analysis resumes from saved frames after failure and plugi
         return { read: key => store.read([key]), write: (key, value) => store.write([key], value) };
     };
     const beforeRestart = join(root, 'before-restart');
-    const screenshots = ['red', 'green', 'blue', 'yellow'].map(color => execFileSync(process.env.FFMPEG || 'ffmpeg', [
+    const screenshots = ['red', 'green', 'blue', 'yellow', 'green'].map((color, index) => execFileSync(process.env.FFMPEG || 'ffmpeg', [
         '-v', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':s=100x100',
+        ...(index === 4 ? ['-vf', 'drawbox=x=0:y=64:w=iw:h=36:color=black:t=fill'] : []),
         '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
     ]));
-    const frames = [0, 1, 1, 2].map((image, index) => ({
+    assert.notDeepEqual(screenshots[1], screenshots[4]);
+    const frames = [0, 1, 4, 2].map((image, index) => ({
         id: 'screenshot-' + index,
         name: 'screenshot-' + String(index).padStart(6, '0') + '-' + (1767225600000 + index * 15000) + '.jpg',
         open: () => Readable.from([screenshots[image]]),
@@ -70,11 +72,13 @@ test('Jira screenshot analysis resumes from saved frames after failure and plugi
     assert.equal(requests, 3);
 
     const restarted = createJiraIssueKeys();
+    [frames[1].open, frames[2].open] = [frames[2].open, frames[1].open];
     responses.push('DEMO-3');
     await restarted.automate(context, meetingId, signal);
-    assert.equal(requests, 4, 'Successes, including a null result, survived restart');
+    assert.equal(requests, 4, 'A saved response survives restart even when its first matching original changes');
     const completed = restarted.savedResult(context, meetingId);
     assert.equal(completed?.requests, 3);
+    assert.deepEqual(completed?.duplicates, { screenshots: 0, crops: 1 });
     assert.deepEqual(completed?.detections.map(item => [item.issueKey, item.frames.map(frame => frame.number)]), [
         ['DEMO-2', [2, 3]], ['DEMO-3', [4]],
     ]);
@@ -131,14 +135,17 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     const dir = join(root, 'recordings', 'screen-test');
     mkdirSync(dir, { recursive: true });
     const ffmpeg = process.env.FFMPEG || 'ffmpeg';
-    const screenshot = (topColor: string): Buffer => execFileSync(ffmpeg, [
+    const screenshot = (topColor: string, bottomColor = 'blue'): Buffer => execFileSync(ffmpeg, [
         '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=100x100',
-        '-vf', 'drawbox=x=0:y=0:w=iw:h=30:color=' + topColor + ':t=fill',
+        '-vf', 'drawbox=x=0:y=0:w=iw:h=30:color=' + topColor + ':t=fill,' +
+            'drawbox=x=0:y=64:w=iw:h=36:color=' + bottomColor + ':t=fill',
         '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
     ]);
     const first = screenshot('red');
+    const sameCrop = screenshot('red', 'black');
     const second = screenshot('lime');
-    const files = [first, first, second].map((image, index) => {
+    assert.notDeepEqual(first, sameCrop);
+    const files = [first, sameCrop, second].map((image, index) => {
         const id = 'screenshot-' + String(index).padStart(6, '0');
         const startedAtMs = 1767225600000 + index * 15000;
         const name = id + '-' + startedAtMs + '.jpg';
@@ -303,6 +310,7 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     assert.equal(state.status, 'completed');
     assert.deepEqual(state.result, {
         provider: 'openai', name: 'OpenAI', model: 'gpt-4.1', screenshots: 3, requests: 2,
+        duplicates: { screenshots: 0, crops: 1 },
         detections: [{ issueKey: 'HRM-1261', frames: [
             { number: 1, capturedAtMs: 1767225600000, fileId: 'screenshot-000000' },
             { number: 2, capturedAtMs: 1767225615000, fileId: 'screenshot-000001' },

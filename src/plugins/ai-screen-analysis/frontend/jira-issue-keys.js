@@ -44,9 +44,15 @@ function intervalLabel({ firstSeenUnixMs, endCaptureUnixMs, endEstimated }) {
 function renderReport(element, report, meetingId) {
   element.replaceChildren();
   if (!report) return;
+  const statistics = [modelLabel(report), count(report.screenshots, 'screenshot'), count(report.requests, 'model request')];
+  if (report.duplicates) {
+    const { screenshots, crops } = report.duplicates;
+    const reused = count(screenshots + crops, 'duplicate') + ' reused';
+    statistics.push(crops ? reused + ' (' + crops + ' matched after cropping)' : reused);
+  }
   element.append(
     node('h3', 'Saved result'),
-    node('p', [modelLabel(report), count(report.screenshots, 'screenshot'), count(report.requests, 'request')].join(' · '), 'muted'),
+    node('p', statistics.join(' · '), 'muted'),
   );
   if (!report.detections.length) {
     element.append(node('p', 'No Jira issue keys were found.'));
@@ -117,7 +123,7 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   const configure = node('a', 'Configure model in Settings');
   configure.href = '#settings/ai-screen-analysis';
   const screenshots = node('p', '', 'muted');
-  const notice = node('p', 'The upper 30% of each screenshot is sent to the configured model. The provider may charge for analysis.', 'muted');
+  const notice = node('p', 'The upper 30% of screenshots is sent to the configured model. Identical images share a request. The provider may charge for analysis.', 'muted');
   const run = button('Run analysis');
   const cancel = button('Cancel analysis', 'secondary');
   const reload = button('Refresh status', 'secondary');
