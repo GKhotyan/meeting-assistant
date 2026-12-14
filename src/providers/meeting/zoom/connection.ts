@@ -4,6 +4,9 @@ import { createLoginBrowser } from './login-browser';
 import type { LoginDriver, BrowserInput } from './types';
 export type { LoginDriver, BrowserInput } from './types';
 type Status = 'not_connected' | 'connecting' | 'action_required' | 'connected' | 'sign_in_required' | 'error';
+function inBrowserViewport(x: number, y: number): boolean {
+    return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < 1280 && y < 900;
+}
 export class ZoomConnection {
     private settings: ZoomSettings;
     private active?: LoginDriver;
@@ -211,7 +214,8 @@ export class ZoomConnection {
     }
     async input(action: unknown) {
         const a = action as BrowserInput;
-        if (!a || (a.type === 'click' ? !Number.isFinite(a.x) || !Number.isFinite(a.y) || a.x < 0 || a.y < 0 || a.x >= 1280 || a.y >= 900 :
+        if (!a || (a.type === 'click' ? !inBrowserViewport(a.x, a.y) :
+            a.type === 'drag' ? !inBrowserViewport(a.x, a.y) || !inBrowserViewport(a.toX, a.toY) :
             a.type === 'text' ? typeof a.text !== 'string' || !a.text || a.text.length > 4096 :
                 a.type === 'key' ? typeof a.key !== 'string' || !(/^(Tab|Shift\+Tab|Enter|Escape|Backspace|Delete|Arrow(Left|Right|Up|Down)|Home|End|Space|ControlOrMeta\+[acvx])$/.test(a.key)) :
                     a.type === 'scroll' ? !Number.isFinite(a.deltaY) || Math.abs(a.deltaY) > 2000 : true))

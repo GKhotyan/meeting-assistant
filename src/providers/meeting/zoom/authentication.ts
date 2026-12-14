@@ -25,7 +25,7 @@ export async function verifyZoomAuthentication(page: Page): Promise<boolean> {
         const visible = (s: string) => [...document.querySelectorAll(s)].some(e => (e as HTMLElement).offsetWidth > 0 && (e as HTMLElement).offsetHeight > 0);
         return { url: location.href, password: visible('input[type="password"]'),
             profile: /personal|profile/i.test(text) && /sign.in email|account no|personal meeting id|edit/i.test(text),
-            accountControls: !!document.querySelector('#common-header-profile-avatar') && !!document.querySelector('#UserProfile_profile-info') && !!document.querySelector('#sign-in-email-label'),
+            accountControls: !!document.querySelector('#UserProfile_profile-info') && !!document.querySelector('#sign-in-email-label'),
             signOut: !!document.querySelector('a[href*="logout"], a[href*="signout"], [data-testid="sign-out"]') || /sign out/i.test(text),
             challenge: /verify your identity|enter.*verification code|complete.*captcha/i.test(text) };
     });
@@ -48,8 +48,7 @@ export async function verifyContext(context: BrowserContext, onFailure?: (page: 
         // The profile is rendered asynchronously; do not treat the initial shell as success.
         await probe.waitForFunction(() => {
             const password = document.querySelector('input[type="password"]') as HTMLElement | null;
-            const profile = !!document.querySelector('#common-header-profile-avatar') &&
-                !!document.querySelector('#UserProfile_profile-info') && !!document.querySelector('#sign-in-email-label');
+            const profile = !!document.querySelector('#UserProfile_profile-info') && !!document.querySelector('#sign-in-email-label');
             const legacy = !!document.querySelector('a[href*="logout"],a[href*="signout"]') &&
                 /sign.in email|personal meeting id|account no/i.test(document.body?.innerText || '');
             return !!(password?.offsetWidth && password.offsetHeight) || profile || legacy;

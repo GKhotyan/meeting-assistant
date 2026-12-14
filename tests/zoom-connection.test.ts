@@ -82,6 +82,8 @@ test('interactive browser validates inputs and expires unattended login', async 
   assert.throws(()=>service.connect({email:'bad',password:'secret'}));
   service.connect({email:'bot@example.com',password:'secret'}); await tick();
   await assert.rejects(()=>service.input({type:'click',x:-1,y:30}),/invalid/i);
+  await assert.rejects(()=>service.input({type:'drag',x:10,y:15,toX:1280,toY:90}),/invalid/i);
+  await assert.rejects(()=>service.input({type:'drag',x:10,y:15,toX:55}),/invalid/i);
   await assert.rejects(()=>service.input({type:'text',text:'x'.repeat(4097)}),/invalid/i);
   await new Promise(r=>setTimeout(r,40)); assert.equal(service.metadata().status,'error');
   await assert.rejects(()=>service.frame(),/no active/i); await service.close();

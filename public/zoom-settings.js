@@ -80,7 +80,30 @@
   function input(value) {
     inputQueue=inputQueue.then(()=>request('/browser/input','POST',value)).then(()=>{el('zoom-browser-feedback').textContent='';void frame();}).catch(e=>{el('zoom-browser-feedback').textContent=e.message;});
   }
-  image.addEventListener('click',event=>{image.focus();const r=image.getBoundingClientRect();input({type:'click',x:Math.min(1279,Math.floor((event.clientX-r.left)*1280/r.width)),y:Math.min(899,Math.floor((event.clientY-r.top)*900/r.height))});});
+  let pressed;
+  function browserPoint(event) {
+    const rect=image.getBoundingClientRect();
+    const x=Math.floor((event.clientX-rect.left-image.clientLeft)*1280/image.clientWidth);
+    const y=Math.floor((event.clientY-rect.top-image.clientTop)*900/image.clientHeight);
+    return {x:Math.max(0,Math.min(1279,x)),y:Math.max(0,Math.min(899,y))};
+  }
+  image.addEventListener('pointerdown',event=>{
+    if(event.button!==0 || !event.isPrimary)return;
+    image.focus();
+    image.setPointerCapture(event.pointerId);
+    pressed={id:event.pointerId,point:browserPoint(event),clientX:event.clientX,clientY:event.clientY};
+  });
+  image.addEventListener('pointerup',event=>{
+    if(pressed?.id!==event.pointerId)return;
+    const start=pressed;
+    pressed=undefined;
+    const end=browserPoint(event);
+    if(Math.hypot(event.clientX-start.clientX,event.clientY-start.clientY)<4)
+      input({type:'click',...end});
+    else
+      input({type:'drag',...start.point,toX:end.x,toY:end.y});
+  });
+  image.addEventListener('lostpointercapture',event=>{if(pressed?.id===event.pointerId)pressed=undefined;});
   image.addEventListener('keydown',event=>{
     const key=event.key===' '?'Space':event.key;
     if(key==='Escape')return;

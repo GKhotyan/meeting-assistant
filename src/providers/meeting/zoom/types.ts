@@ -4,6 +4,12 @@ export type BrowserInput = {
     x: number;
     y: number;
 } | {
+    type: 'drag';
+    x: number;
+    y: number;
+    toX: number;
+    toY: number;
+} | {
     type: 'key';
     key: string;
 } | {
