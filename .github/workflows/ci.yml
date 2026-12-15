@@ -15,6 +15,9 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/gkhotyan/meeting-assistant-ci@sha256:39b99d84cec056a80f2dc4510677cdb89572da8445a67d767a565b3d229f662b
+      options: --shm-size=1g
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,21 +25,27 @@ jobs:
           node-version: 22
           cache: npm
       - run: node scripts/ci-image-version.cjs
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
+      - name: Verify CI image tools
+        run: |
+          node -e 'const version = require("./package-lock.json").packages["node_modules/playwright"].version;
+            if (version !== process.env.CI_PLAYWRIGHT_VERSION) {
+              throw new Error("CI image Playwright version " + process.env.CI_PLAYWRIGHT_VERSION + " does not match lockfile version " + version);
+            }'
+          ffmpeg -version
+          ffprobe -version
+          node -e 'require("playwright").chromium.launch().then(browser => browser.close())'
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:vendor
       - run: npm run build
       - run: npm run test:smoke
-      - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
   container-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CI_TOOLS_IMAGE: ""
+      CI_TOOLS_IMAGE: ghcr.io/gkhotyan/meeting-assistant-ci@sha256:39b99d84cec056a80f2dc4510677cdb89572da8445a67d767a565b3d229f662b
     steps:
       - uses: actions/checkout@v4
         with:
