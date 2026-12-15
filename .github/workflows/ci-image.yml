@@ -1,0 +1,77 @@
+name: Publish CI image
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .github/workflows/ci-image.yml
+      - scripts/ci-image-version.cjs
+  workflow_dispatch:
+    inputs:
+      playwright_version:
+        description: Optional Playwright version (X.Y.Z)
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.repository == 'GKhotyan/meeting-assistant' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY_IMAGE: ghcr.io/gkhotyan/meeting-assistant-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve Playwright version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.playwright_version }}
+        run: |
+          version="$(node scripts/ci-image-version.cjs "$REQUESTED_VERSION")"
+          echo "playwright=$version" >> "$GITHUB_OUTPUT"
+      - name: Build CI image
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.version.outputs.playwright }}
+        run: |
+          image="$REGISTRY_IMAGE:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --platform linux/amd64 --target ci --tag "$image" \
+            --build-arg "PLAYWRIGHT_VERSION=$PLAYWRIGHT_VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Smoke-test media tools and Chromium
+        env:
+          EXPECTED_PLAYWRIGHT_VERSION: ${{ steps.version.outputs.playwright }}
+        run: |
+          docker run --rm --init -i --shm-size=1g --env EXPECTED_PLAYWRIGHT_VERSION \
+            --entrypoint bash "$IMAGE" -seu <<'BASH'
+          if [[ "${CI_PLAYWRIGHT_VERSION:-}" != "$EXPECTED_PLAYWRIGHT_VERSION" ]]; then
+            echo "CI image Playwright version does not match $EXPECTED_PLAYWRIGHT_VERSION." >&2
+            exit 1
+          fi
+          ffmpeg -version
+          ffprobe -version
+          cd "$(mktemp -d)"
+          npm install --ignore-scripts --no-package-lock --no-audit --no-fund "playwright@$CI_PLAYWRIGHT_VERSION"
+          node -e 'require("playwright").chromium.launch().then(browser => browser.close())'
+          BASH
+      - name: Push image and report digest
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE" | tee "$RUNNER_TEMP/ci-image-push.log"
+          digest="$(awk '$2 == "digest:" { print $3 }' "$RUNNER_TEMP/ci-image-push.log")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Docker push did not report a valid registry digest." >&2
+            exit 1
+          fi
+          printf 'CI image: `%s@%s`\n' "$REGISTRY_IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"

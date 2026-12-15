@@ -1,6 +1,15 @@
-FROM mcr.microsoft.com/playwright:v1.56.0-noble AS base
+ARG PLAYWRIGHT_VERSION=1.56.0
+FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble AS ci
+ARG PLAYWRIGHT_VERSION
+ENV CI_PLAYWRIGHT_VERSION=${PLAYWRIGHT_VERSION}
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg \
+    && ffprobe -version \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM ci AS base
 ENV DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 HOST=0.0.0.0 PORT=8088 DATA_DIR=/data DISPLAY=:99 PULSE_SERVER=unix:/tmp/pulse.sock
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg pulseaudio fluxbox x11-utils tini && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends pulseaudio fluxbox x11-utils tini && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
