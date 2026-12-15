@@ -17,10 +17,32 @@ export function normalizeWhisperOrigin(origin: string): string {
     }
 }
 
-function segment(value: Partial<TranscriptSegment> | null): TranscriptSegment {
-    if (!value || typeof value.text !== 'string' || typeof value.start !== 'number' || typeof value.end !== 'number'
-        || !Number.isFinite(value.start) || !Number.isFinite(value.end) || value.start < 0 || value.end < value.start) throw Error();
-    return { start: value.start, end: value.end, text: value.text.trim() };
+type WhisperSegment = TranscriptSegment & { tokens?: unknown };
+
+function transcriptText(text: string, segments: WhisperSegment[]) {
+    // v1.8.2 output_str adds a newline after each raw segment. The original
+    // strings still carry spaces, punctuation and subword continuations.
+    if (!segments.length || text.trim() !== segments.map(segment => segment.text).join('\n').trim())
+        return text.trim();
+    return segments.map((segment, i) => {
+        const previous = segments[i - 1];
+        if (!previous || /\s$/u.test(previous.text) || /^\s/u.test(segment.text)) return segment.text;
+        // Keep ambiguous separators in compatible-server responses without token metadata.
+        const nativeBoundary = [previous, segment].every(part => Array.isArray(part.tokens) && part.tokens.length > 0);
+        return nativeBoundary ? segment.text : '\n' + segment.text;
+    }).join('').trim();
+}
+
+function validateTimeline(segments: WhisperSegment[], duration: number) {
+    let previousEnd = 0;
+    // whisper.cpp reports centisecond boundaries. Allow one tick at EOF.
+    const lastTimestamp = duration + 0.01;
+    for (const segment of segments) {
+        if (!Number.isFinite(segment.start) || !Number.isFinite(segment.end) ||
+            segment.start < previousEnd || segment.end < segment.start || segment.end > lastTimestamp)
+            throw new ProviderError('whisper', 'response', 'Local Whisper returned invalid segment timing. Check the server and try again.');
+        previousEnd = segment.end;
+    }
 }
 
 export class WhisperProvider implements STTProvider {
@@ -77,11 +99,13 @@ export class WhisperProvider implements STTProvider {
             signal.throwIfAborted();
             directory = await mkdtemp(join(tmpdir(), 'meeting-whisper-'));
             const path = join(directory, 'audio.wav');
-            await convertToWav(input.audio, path, signal);
+            const duration = await convertToWav(input.audio, path, signal);
             const form = new FormData();
             form.set('file', await openAsBlob(path, { type: 'audio/wav' }), 'audio.wav');
             form.set('language', input.language);
             form.set('response_format', 'verbose_json');
+            form.set('split_on_word', 'true');
+            form.set('no_context', 'true');
             const response = await this.transport(origin + '/inference', { method: 'POST', body: form, redirect: 'error', signal })
                 .catch(() => { throw new ProviderError(this.id, 'request', unreachable); });
             if (!response.ok) {
@@ -90,10 +114,16 @@ export class WhisperProvider implements STTProvider {
             }
             try {
                 const data = await readBoundedJSON(response, 64 * 1024 * 1024);
-                if (typeof data?.text !== 'string' || !Array.isArray(data.segments)) throw Error();
+                if (typeof data?.text !== 'string' || (data.segments !== undefined && !Array.isArray(data.segments))) throw Error();
+                const segments: WhisperSegment[] = data.segments ?? [];
+                if (segments.some(segment => !segment || typeof segment.text !== 'string')) throw Error();
+                validateTimeline(segments, duration);
                 return { provider: this.id, model: this.model, modelSource: this.modelSource, language: input.language,
-                    text: data.text.trim(), segments: data.segments.map(segment), createdAt: new Date().toISOString() };
-            } catch {
+                    text: transcriptText(data.text, segments),
+                    segments: segments.map(({ start, end, text }) => ({ start, end, text: text.trim() })),
+                    createdAt: new Date().toISOString() };
+            } catch (error) {
+                if (error instanceof ProviderError) throw error;
                 throw new ProviderError(this.id, 'response', 'Local Whisper returned an invalid or oversized transcription.');
             }
         } catch (error) {
