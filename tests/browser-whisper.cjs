@@ -42,12 +42,16 @@ function fixtureEngine() {
       const audio = form.get('file');
       uploads.push({
         language: form.get('language'), format: form.get('response_format'),
+        splitOnWord: form.get('split_on_word'), noContext: form.get('no_context'),
         bytes: Buffer.from(await audio.arrayBuffer()),
       });
-      res.end(JSON.stringify({
-        text: fixtureText,
-        segments: [{ start: 0, end: 1.88, text: phrases[0] }, { start: 1.88, end: 6.74, text: phrases[1] }],
-      }));
+      const segments = [
+        { start: 0, end: 1.88, text: ' ' + phrases[0], tokens: [1] },
+        { start: 1.88, end: 6.74, text: ' ' + phrases[1], tokens: [2] },
+        { start: 6.74, end: 6.87, text: ' Ко', tokens: [3] },
+        { start: 6.87, end: uploads.length === 1 ? 6.99 : 8, text: 'нец записи.', tokens: [4] },
+      ];
+      res.end(JSON.stringify({ text: segments.map(segment => segment.text + '\n').join(''), segments }));
     } catch {
       res.writeHead(400);
       res.end('{}');
@@ -165,7 +169,7 @@ async function main() {
     assert.equal(saved.language, 'ru');
     assert.equal(saved.diarize, false);
     assert.equal(saved.text.trim().replace(/\s+/g, ' '), real ? phrases.join(' ') : fixtureText);
-    assert.deepEqual(saved.segments.map(s => s.text.trim()), phrases);
+    assert.deepEqual(saved.segments.map(s => s.text.trim()), real ? phrases : [...phrases, 'Ко', 'нец записи.']);
     assert.ok(Math.abs(saved.segments[1].start - 1.88) < 0.01);
     assert.ok(saved.segments.every(s => s.speaker === undefined));
     await page.waitForFunction(() => document.querySelector('#meeting-audio').readyState >= 1);
@@ -186,9 +190,11 @@ async function main() {
 
     if (!real) {
       assert.equal(engine.uploads.length, 1);
-      const [{ language, format, bytes }] = engine.uploads;
+      const [{ language, format, bytes, splitOnWord, noContext }] = engine.uploads;
       assert.equal(language, 'ru');
       assert.equal(format, 'verbose_json');
+      assert.equal(splitOnWord, 'true');
+      assert.equal(noContext, 'true');
       assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
       const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'], { input: bytes }));
       assert.equal(probe.streams.length, 1);
@@ -206,6 +212,16 @@ async function main() {
     assert.equal((await get(endpoint + '/summary')).result.text, testSummary);
     assert.equal(messages.length, 1);
     assert.ok(messages[0].content.includes(saved.text), 'Complete saved transcript must reach the LLM');
+    if (!real) {
+      assert.equal((await request(endpoint + '/transcription', 'POST', { provider: 'whisper', audioFileId: 'audio' })).status, 202);
+      await page.locator('#transcription-status').filter({ hasText: 'invalid segment timing' }).waitFor();
+      const failed = await get(endpoint + '/transcription');
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.error, /invalid segment timing/i);
+      assert.deepEqual(failed.transcript, saved);
+      assert.equal(engine.uploads.length, 2);
+      assert.deepEqual(engine.uploads.map(upload => [upload.splitOnWord, upload.noContext]), [['true', 'true'], ['true', 'true']]);
+    }
     console.log('WHISPER_BROWSER_PASS', JSON.stringify({
       engine: real ? 'whisper.cpp' : 'fixture HTTP server', text: saved.text, segments: saved.segments,
       model: saved.model, modelSource: saved.modelSource, seek: position, summaryTransport: 'fixture',

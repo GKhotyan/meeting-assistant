@@ -11,7 +11,7 @@ import { convertToWav } from '../../src/providers/stt/whisper/audio';
 
 const origin = 'http://127.0.0.1:8178';
 const sample = spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i',
-    'sine=frequency=440:duration=0.12', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']);
+    'sine=frequency=440:duration=7', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']);
 assert.equal(sample.status, 0);
 const input = () => ({ audio: Readable.from([sample.stdout]), size: sample.stdout.length, language: 'ru', diarize: false });
 
@@ -35,6 +35,9 @@ test('Whisper uploads PCM WAV and preserves full text, fractional segment bounda
         const form = options?.body as FormData;
         assert.equal(form.get('language'), 'ru');
         assert.equal(form.get('response_format'), 'verbose_json');
+        assert.deepEqual([...form.keys()].sort(), ['file', 'language', 'no_context', 'response_format', 'split_on_word']);
+        assert.equal(form.get('split_on_word'), 'true');
+        assert.equal(form.get('no_context'), 'true');
         const wav = Buffer.from(await (form.get('file') as Blob).arrayBuffer());
         assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
         assert.equal(wav.readUInt32LE(4), wav.length - 8);
@@ -50,6 +53,39 @@ test('Whisper uploads PCM WAV and preserves full text, fractional segment bounda
     assert.deepEqual(result.segments, [{start:1.88,end:6.74,text:'Ещё слова.'}]);
     assert.equal(result.model, 'large-v3-turbo');
     assert.equal(result.modelSource, 'configuration');
+});
+
+test('Whisper rejoins native segment text before trimming display segments', async () => {
+    const pieces = ['  Расп', 'ознавание', ' речи', ', Whisper', ' —', ' не', ' ошибка.  '];
+    const raw = pieces.map((text, i) => ({ start: i / 2, end: (i + 1) / 2, text, tokens: [i + 1] }));
+    const provider = new WhisperProvider(origin, async () =>
+        Response.json({ text: pieces.join('\n') + '\n', segments: raw }));
+    const result = await provider.transcribe(input());
+    assert.equal(result.text, 'Распознавание речи, Whisper — не ошибка.');
+    assert.deepEqual(result.segments, raw.map(({ start, end, text }) => ({ start, end, text: text.trim() })));
+});
+
+test('Whisper preserves boundary whitespace and accepts canonical text without segments', async () => {
+    const cases = [
+        { text: ' Один  \nдва!\n', segments: [{ start: 0, end: 1, text: ' Один  ' }, { start: 1, end: 2, text: 'два!' }], expected: 'Один  два!' },
+        { text: 'Первое слово. Второе слово.', segments: [{ start: 0, end: 1, text: 'Первое слово.' }, { start: 1, end: 2, text: 'Второе слово.' }], expected: 'Первое слово. Второе слово.' },
+        { text: 'Первое слово.\nВторое слово.', segments: [{ start: 0, end: 1, text: 'Первое слово.' }, { start: 1, end: 2, text: 'Второе слово.' }], expected: 'Первое слово.\nВторое слово.' },
+        { text: ' Без меток. ', segments: [], expected: 'Без меток.' },
+        { text: ' Ответ без массива. ', expected: 'Ответ без массива.' },
+    ];
+    for (const { expected, ...response } of cases) {
+        const provider = new WhisperProvider(origin, async () => Response.json(response));
+        assert.equal((await provider.transcribe(input())).text, expected);
+    }
+});
+
+test('Whisper rejects unordered, overlapping and out-of-audio timelines', async () => {
+    for (const times of [[[3, 3], [2, 2]], [[0, 3], [2, 4]], [[0, 7.03]], [[8, 8]]]) {
+        const segments = times.map(([start, end]) => ({ start, end, text: 'private' }));
+        const provider = new WhisperProvider(origin, async () => Response.json({ text: 'private', duration: 500, segments }));
+        await assert.rejects(provider.transcribe(input()), (e: Error) =>
+            e instanceof ProviderError && e.code === 'response' && /timing/i.test(e.message) && !e.message.includes('private'));
+    }
 });
 
 test('Whisper rejects invalid segments and oversized server responses with safe errors', async () => {

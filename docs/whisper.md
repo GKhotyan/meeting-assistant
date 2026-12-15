@@ -28,19 +28,41 @@ The model file is 1,624,555,275 bytes. Confirm that the checksum is exactly:
 1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69
 ```
 
-The model revision is `5359861c739e955e79d9a303bcbc70fb988958b1`. Keeping the downloaded source archive and model at the paths above makes the setup independent of temporary directories.
+The model revision is `5359861c739e955e79d9a303bcbc70fb988958b1`. The file is legacy GGML with mostly FP16 weights and no low-bit quantization. Verify the checksum before starting the server and keep a record next to the executable.
+
+```sh
+engine_dir="$HOME/Applications/whisper.cpp-1.8.2"
+model_file="$HOME/Models/whisper.cpp/ggml-large-v3-turbo.bin"
+(
+  set -e
+  cd "$HOME/Models/whisper.cpp"
+  printf '%s  %s\n' \
+    '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69' \
+    'ggml-large-v3-turbo.bin' | shasum -a 256 -c -
+  {
+    printf '%s\n' \
+      'whisper.cpp v1.8.2 / 4979e04f5dcaccb36057e059bbaed8a2f5288315' \
+      'Release, Metal, embedded Metal library' \
+      'multilingual large-v3-turbo / 5359861c739e955e79d9a303bcbc70fb988958b1'
+    shasum -a 256 "$engine_dir/build/bin/whisper-server" "$model_file"
+  } > "$engine_dir/install-manifest.txt"
+)
+```
+
+Keep the complete build directory. The executable loads libraries from its build tree. Keep the weights and manifest outside temporary directories so they can be checked and reused after a restart.
 
 ## Run whisper-server
 
-Start the server on the Mac loopback interface:
+For a new installation alongside a running server, first start the verified executable on an unused loopback port such as 18179. Leave the existing server and the saved Meeting Assistant URL in place during this check. On a first installation, or after verifying a replacement and scheduling the switch, use port 18178.
 
 ```sh
 "$HOME/Applications/whisper.cpp-1.8.2/build/bin/whisper-server" \
   -m "$HOME/Models/whisper.cpp/ggml-large-v3-turbo.bin" \
-  --host 127.0.0.1 --port 18178
+  --host 127.0.0.1 --port 18178 2>&1 | tee -a \
+  "$HOME/Applications/whisper.cpp-1.8.2/whisper-server.log"
 ```
 
-Leave this process running while using local transcription. In its startup output, verify `GPU name: Apple M1 Pro` and `using Metal backend` on the tested M1 Pro. The model identity is supplied by installation configuration because the HTTP response does not identify the loaded weights.
+Leave this process running while using local transcription. Verify `Apple M1 Pro`, `using Metal backend`, `ftype = 1` and `qntvr = 0` in the startup log for this installation. Keep the log private because the server can log request information. Check `/health` and complete a test transcription with anonymous audio before switching Meeting Assistant to a replacement. The app's model label comes from configuration because the HTTP response does not identify the loaded weights.
 
 ## Connect Meeting Assistant
 
@@ -71,3 +93,5 @@ Open a completed meeting in Meeting Assistant and select **Transcription**. Choo
 The implementation was checked with a short anonymous Russian recording containing two known phrases and a pause. The browser/API path was exercised once against a local test HTTP engine and once against the native whisper.cpp v1.8.2 server with the real `large-v3-turbo` weights on an M1 Pro. These checks establish short-file batch transcription for that setup. They do not characterize hour-long meeting throughput, memory use, or recognition quality on varied meeting audio.
 
 Whisper timestamps are the engine's segment boundaries, stored in seconds with fractional values. They are not corrected to estimate the first spoken word after a pause. In the two-phrase test, the second segment starts at 1.88 seconds according to Whisper, while the speech after the pause begins later in the recording.
+
+The adapter sends `split_on_word=true` to avoid splitting segments at subword tokens when possible and `no_context=true` to clear text history at the start of each request. Text context can still accumulate within one recording. The adapter checks segment order and overlap against the uploaded WAV duration, allowing one centisecond of rounding at the end. An invalid timeline fails the new job and preserves any previous successful transcript.

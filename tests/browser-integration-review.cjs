@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
 const { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, existsSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -15,6 +16,8 @@ async function run() {
   const root = mkdtempSync(join(tmpdir(), 'ma-integration-review-'));
   const previousEngine = process.env.SCREEN_OCR_PYTHON;
   const meetingId = 'recording-fixture';
+  const freshId = 'fresh-stt-fixture';
+  const whisperUploads = [], deepgramUploads = [];
   const projectId = 'project-fixture';
   const savedText = 'Last successful review summary.';
   const date = '2026-03-08T10:00:00.000Z';
@@ -24,15 +27,24 @@ async function run() {
   try {
     const dir = join(root, 'recordings', meetingId);
     mkdirSync(dir, { recursive: true });
+    const audio = join(dir, 'audio.webm');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', audio]);
+    const audioBytes = readFileSync(audio);
     const files = [{ id: 'screenshot-000000', name: 'shot.jpg', kind: 'screenshot', status: 'ready', bytes: 4 },
-      { id: 'audio-id', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: 4 }];
-    writeFileSync(join(dir, 'audio.webm'), 'test');
+      { id: 'audio-id', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: audioBytes.length }];
     writeFileSync(join(dir, 'session.json'), JSON.stringify({
       id: meetingId, projectId, meetingName: 'Integration review meeting', botName: 'Fixture',
       status: 'completed', recordingMode: 'screenshots', createdAt: date, files,
     }));
+    const freshDir = join(root, 'recordings', freshId);
+    mkdirSync(freshDir);
+    writeFileSync(join(freshDir, 'audio.webm'), audioBytes);
+    writeFileSync(join(freshDir, 'session.json'), JSON.stringify({
+      id: freshId, meetingName: 'Fresh STT fixture', botName: 'Fixture',
+      status: 'completed', createdAt: date, files: [files[1]],
+    }));
     writeFileSync(join(dir, 'shot.jpg'), Buffer.from([255, 216, 255, 217]));
-    writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+    writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', options: { provider: 'deepgram', audioFileId: 'audio-id', language: 'en', diarize: true }, transcript: {
       audioFileId: 'audio-id', audioFile: 'audio.webm', language: 'en', diarize: false,
       model: 'nova-3', createdAt: date, text: 'Synthetic transcript.', segments: [],
     } }));
@@ -53,13 +65,21 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     receiver = createServer(async (req, res) => {
       let body = '';
       for await (const chunk of req) body += chunk;
+      if (req.url === '/inference') {
+        whisperUploads.push(body);
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ text: 'Recovered local transcript.', segments: [] }));
+      }
       deliveries.push(JSON.parse(body));
       res.writeHead(204).end();
     });
     const receiverUrl = await listen(receiver);
     const start = () => createApp(new Controller(root, () => { throw Error('No live meetings'); }), {
       publicDir: join(__dirname, '../public'),
-      deepgramFetch: async () => assert.fail('Unexpected transcription'),
+      deepgramFetch: async (...args) => {
+        deepgramUploads.push(args);
+        assert.fail('Unexpected Deepgram transcription');
+      },
       aiFetch: async (_url, init) => {
         const input = JSON.parse(init.body);
         if (!input.response_format) {
@@ -158,6 +178,77 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     assert.deepEqual(readFileSync(credentials), damaged);
     writeFileSync(credentials, before);
     assert.equal(failedRegenerations, 1);
+
+    await configure('/settings/whisper', { address: receiverUrl });
+    const provider = page.locator('#transcription-provider');
+    const language = page.locator('#transcription-language');
+    const speakers = page.locator('#transcription-diarize');
+    const submit = page.locator('#transcription-submit');
+    const status = page.locator('#transcription-status');
+    for (const [index, fixture] of [meetingId, freshId].entries()) {
+      await page.goto(base + '/#meeting/' + fixture + '/transcription');
+      await provider.locator('option[value="whisper"]').waitFor({ state: 'attached' });
+      await page.waitForFunction(() => document.querySelector('#transcription-provider').value === 'deepgram');
+      if (fixture === meetingId) {
+        assert.equal(await language.inputValue(), 'en');
+        assert.equal(await speakers.isChecked(), true);
+        await language.selectOption('de');
+        renameSync(key, key + '.backup');
+        await page.evaluate(() => MeetingView.refresh());
+        await status.filter({ hasText: 'master.key' }).waitFor();
+        assert.equal(await submit.isDisabled(), true);
+        assert.equal(await language.inputValue(), 'de');
+        assert.equal(await speakers.isChecked(), true);
+        renameSync(key + '.backup', key);
+        await page.waitForFunction(() => !document.querySelector('#transcription-submit').disabled);
+        assert.equal(await language.inputValue(), 'de');
+        assert.equal(await speakers.isChecked(), true);
+      }
+      await provider.selectOption('whisper');
+      await language.selectOption('ru');
+      renameSync(key, key + '.backup');
+      await page.evaluate(() => MeetingView.refresh());
+      await status.filter({ hasText: 'master.key' }).waitFor();
+      assert.equal(await submit.isDisabled(), true);
+      assert.equal(await language.inputValue(), 'ru');
+      assert.equal(await speakers.isChecked(), false);
+      renameSync(key + '.backup', key);
+      await page.evaluate(() => MeetingView.refresh());
+      await page.waitForFunction(() => !document.querySelector('#transcription-submit').disabled);
+      assert.equal(await provider.inputValue(), 'whisper');
+      assert.equal(whisperUploads.length, index);
+      assert.deepEqual(deepgramUploads, []);
+
+      if (fixture === freshId) {
+        await page.route('**/api/providers', async route => {
+          const response = await route.fetch();
+          const catalog = await response.json();
+          catalog.stt = catalog.stt.filter(item => item.id !== 'whisper');
+          await route.fulfill({ response, json: catalog });
+        });
+        await page.evaluate(() => MeetingView.refresh());
+        await status.filter({ hasText: 'Choose a provider' }).waitFor();
+        assert.equal(await submit.isDisabled(), true);
+        await page.unroute('**/api/providers');
+        await page.evaluate(() => MeetingView.refresh());
+        assert.equal(await submit.isDisabled(), true);
+        assert.equal(whisperUploads.length, index);
+        assert.deepEqual(deepgramUploads, []);
+        await provider.selectOption('whisper');
+      }
+      const path = '/api/sessions/' + fixture + '/transcription';
+      const [submitted] = await Promise.all([
+        page.waitForResponse(response => response.url() === base + path && response.request().method() === 'POST'),
+        submit.click(),
+      ]);
+      assert.equal(submitted.status(), 202);
+      assert.deepEqual(submitted.request().postDataJSON(), {
+        provider: 'whisper', audioFileId: 'audio-id', language: 'ru', diarize: false,
+      });
+      await page.locator('#transcript-result').getByText('Recovered local transcript.', { exact: true }).waitFor();
+      assert.equal(whisperUploads.length, index + 1);
+      assert.deepEqual(deepgramUploads, []);
+    }
     await page.goto('about:blank');
     await close(server);
     writeFileSync(projectFile, '{"projects":');

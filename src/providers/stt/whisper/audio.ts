@@ -59,6 +59,7 @@ export async function convertToWav(audio: Readable, path: string, signal: AbortS
             if (code !== 0 || !pcmBytes)
                 throw new ProviderError('whisper', 'request', 'FFmpeg could not decode the meeting audio for Whisper.');
             await output.write(wavHeader(pcmBytes), 0, headerBytes, 0);
+            return pcmBytes / (2 * sampleRate);
         } finally {
             audio.unpipe(decoder.stdin);
             audio.removeListener('error', stop);
