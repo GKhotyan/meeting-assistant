@@ -1,11 +1,17 @@
 name: CI
 on:
   push:
+    branches: [main]
+    tags: ['**']
   pull_request:
   release:
     types: [published]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -15,6 +21,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: node scripts/ci-image-version.cjs
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
@@ -25,30 +32,60 @@ jobs:
       - run: npm run test:smoke
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
-      - run: docker compose config --quiet
   container-checks:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI_TOOLS_IMAGE: ""
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Determine whether to run OCR checks
-        id: ocr
+      - name: Select base image and OCR checks
+        id: select
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
         run: |
-          # Releases, tag pushes and missing comparison bases always run OCR.
-          if [[ "$GITHUB_EVENT_NAME" != release && "$GITHUB_REF_TYPE" != tag && -n "$BASE_SHA" ]] &&
-            git diff --quiet "$BASE_SHA" HEAD -- Dockerfile .dockerignore compose.yaml compose.ocr.yaml \
-              package.json package-lock.json tsconfig.json browser-entry.ts LICENSE THIRD_PARTY_NOTICES.md \
-              src public third-party deploy tests scripts .github/workflows/ci.yml; then
-            echo 'run=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run=true' >> "$GITHUB_OUTPUT"
+          image=
+          ocr=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ||
+                ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ) ]] &&
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            [[ "$(git cat-file -t "$BASE_SHA" 2>/dev/null)" == commit ]]; then
+            if git diff --quiet "$BASE_SHA" HEAD -- Dockerfile; then
+              image="$CI_TOOLS_IMAGE"
+            fi
+            if git diff --quiet "$BASE_SHA" HEAD -- Dockerfile .dockerignore compose.yaml compose.ocr.yaml \
+                package.json package-lock.json tsconfig.json browser-entry.ts LICENSE THIRD_PARTY_NOTICES.md \
+                src public third-party deploy tests scripts .github/workflows/ci.yml; then
+              ocr=false
+            fi
+          fi
+          printf 'ci_context=%s\nocr=%s\n' "$image" "$ocr" >> "$GITHUB_OUTPUT"
+          if [[ -z "$image" ]]; then
+            version="$(node scripts/ci-image-version.cjs)"
+            image="mcr.microsoft.com/playwright:v${version}-noble"
+          fi
+          echo "base_image=$image" >> "$GITHUB_OUTPUT"
+      - run: docker compose config --quiet
+      - name: Pull base image
+        env:
+          BASE_IMAGE: ${{ steps.select.outputs.base_image }}
+        shell: bash
+        run: |
+          if ! timeout --signal=KILL 3m docker pull "$BASE_IMAGE"; then
+            echo "Base image pull failed. Retrying once."
+            timeout --signal=KILL 3m docker pull "$BASE_IMAGE"
           fi
       - name: Build standard image
-        run: docker build --target standard --tag meeting-assistant:ci-standard .
+        timeout-minutes: 10
+        env:
+          CI_CONTEXT: ${{ steps.select.outputs.ci_context }}
+          TARGET: standard
+        shell: bash
+        run: bash scripts/build-ci-target.sh
       - name: Run standard container browser regressions
         run: |
           docker run --rm --init --network none --shm-size=1g --tmpfs /data \
@@ -56,13 +93,18 @@ jobs:
             --mount "type=bind,source=$PWD/scripts/browser-tests.cjs,target=/app/scripts/browser-tests.cjs,readonly" \
             --entrypoint bash meeting-assistant:ci-standard /app/tests/support/container-checks.sh standard
       - name: Validate OCR Compose configuration
-        if: steps.ocr.outputs.run == 'true'
+        if: steps.select.outputs.ocr == 'true'
         run: docker compose -f compose.yaml -f compose.ocr.yaml config --quiet
       - name: Build OCR image
-        if: steps.ocr.outputs.run == 'true'
-        run: docker build --target ocr --tag meeting-assistant:ci-ocr .
+        if: steps.select.outputs.ocr == 'true'
+        timeout-minutes: 10
+        env:
+          CI_CONTEXT: ${{ steps.select.outputs.ci_context }}
+          TARGET: ocr
+        shell: bash
+        run: bash scripts/build-ci-target.sh
       - name: Run OCR engine smoke test
-        if: steps.ocr.outputs.run == 'true'
+        if: steps.select.outputs.ocr == 'true'
         run: |
           docker run --rm --init --network none --tmpfs /data \
             --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
