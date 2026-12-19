@@ -115,7 +115,9 @@ test('cards follow active, failed and successful replacements without losing the
     });
     services.deepgram.save('fixture-key');
     assert.equal((await card()).transcription.status, 'completed');
-    services.transcriptions.start('one', {});
+    services.transcriptions.start('one', {
+            formVersion: services.transcriptions.form('one', ['deepgram']).destinations[0].formVersion,
+        });
     try {
         assert.equal((await card()).transcription.status, 'processing');
     } finally { release(); }
@@ -127,7 +129,9 @@ test('cards follow active, failed and successful replacements without losing the
     const failed = await finished();
     assert.deepEqual(failed.transcription, { status: 'failed', hasPreviousTranscript: true });
     assert.equal(failed.summary.stale, false);
-    services.transcriptions.start('one', {});
+    services.transcriptions.start('one', {
+            formVersion: services.transcriptions.form('one', ['deepgram']).destinations[0].formVersion,
+        });
     const completed = await finished();
     assert.equal(completed.transcription.status, 'completed');
     assert.equal(completed.summary.stale, true);

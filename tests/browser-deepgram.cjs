@@ -9,7 +9,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   let saved = '', release, delayed = null, failLoad = false;
-  let checks = [];
+  let checks = [], preferences = { language: 'ru', diarize: false };
   await page.route('http://workspace.test/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (path === '/api/settings/zoom') return route.fulfill({json:{status:'not_connected',email:'',browserAvailable:false}});
@@ -24,9 +24,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         checks.push(value.apiKey || saved);
         return route.fulfill({json:{valid:true,message:'Connection verified.'}});
       }
-      if (request.method() === 'PUT') saved = value.apiKey.trim();
+      if (request.method() === 'PUT') {
+        if (value.apiKey !== undefined) saved = value.apiKey.trim();
+        if (value.language !== undefined) preferences = { language: value.language, diarize: value.diarize };
+      }
       if (request.method() === 'DELETE') saved = '';
-      return route.fulfill({json:{configured:!!saved}});
+      return route.fulfill({json:{configured:!!saved,...preferences,languages:['ru','en','de','fr','es','it','pt','uk','multi']}});
     }
     if (path === '/api/settings') return route.fulfill({json:{botName:'Notes',recordingMode:'video'}});
     if (path === '/api/sessions') return route.fulfill({json:{sessions:[]}});
@@ -64,9 +67,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#deepgram-feedback').filter({hasText:'Connection verified.'}).waitFor();
     assert.deepEqual(checks,['first-draft','saved-secret']);
     assert.equal(await page.locator('#deepgram-status').textContent(),'Key saved. Connection verified.');
+    const card = page.locator('#deepgram-form');
+    await card.getByLabel('Transcription language').selectOption({ label: 'English' });
+    await card.getByRole('switch', { name: 'Speaker diarization' }).check();
+    await card.getByRole('button', { name: 'Save settings', exact: true }).click();
+    await page.getByText('Deepgram settings saved.', { exact: true }).waitFor();
+    assert.equal(saved, 'saved-secret');
+    assert.deepEqual(preferences, { language: 'en', diarize: true });
     await page.reload();
     await page.getByText('Key saved. Connection has not been checked.',{exact:true}).waitFor();
     assert.equal(await key.inputValue(),'');
+    assert.equal(await card.getByLabel('Transcription language').inputValue(), 'en');
+    assert.equal(await card.getByRole('switch', { name: 'Speaker diarization' }).isChecked(), true);
     await page.screenshot({path:'/tmp/deepgram-desktop.png',fullPage:true});
     await page.setViewportSize({width:390,height:844});
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

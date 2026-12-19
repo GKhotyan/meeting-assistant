@@ -44,4 +44,4 @@ Open **Settings → GigaAM-v3 (local)**. With Docker Desktop choose **Use Docker
 
 Select **Check connection**, then **Save address**. Deployments can also supply `GIGAAM_SERVER_URL` through the Compose environment. The saved Settings address takes precedence. **Reset address** restores the installation address if provided.
 
-Open a completed meeting and select **Transcription → GigaAM-v3 (local)**. Choose a finalized audio file and **Russian**. GigaAM-v3 produces timed segments and supports batch transcription without speaker identification. Its results can be used to generate a summary through the existing **Summary** tab.
+Open a completed meeting and select **Transcription → GigaAM-v3 (local)**. Choose a finalized audio file. The GigaAM-v3 E2E RNN-T model recognizes Russian, so the provider settings show Russian as a fixed language. Batch transcription includes timed segments. Its results can be used to generate a summary through the existing **Summary** tab.

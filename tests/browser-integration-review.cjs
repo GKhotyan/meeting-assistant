@@ -247,38 +247,35 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     assert.equal(failedRegenerations, 1);
 
     await configure('/settings/whisper', { address: receiverUrl });
+    await configure('/settings/deepgram', { language: 'de', diarize: true });
     const provider = page.locator('#transcription-provider');
-    const language = page.locator('#transcription-language');
-    const speakers = page.locator('#transcription-diarize');
+    const configuration = page.locator('#transcription-configuration');
+    const deepgramConfiguration = 'Language: German · Speaker diarization: Enabled';
     const submit = page.locator('#transcription-submit');
     const status = page.locator('#transcription-status');
     for (const [index, fixture] of [meetingId, freshId].entries()) {
       await page.goto(base + '/#meeting/' + fixture + '/transcription');
       await provider.locator('option[value="whisper"]').waitFor({ state: 'attached' });
-      await page.waitForFunction(() => document.querySelector('#transcription-provider').value === 'deepgram');
+      await page.getByText(deepgramConfiguration, { exact: true }).waitFor();
       if (fixture === meetingId) {
-        assert.equal(await language.inputValue(), 'en');
-        assert.equal(await speakers.isChecked(), true);
-        await language.selectOption('de');
+        await page.locator('#transcript-result').getByText(/Language: English.*Speaker diarization: Disabled/).waitFor();
         renameSync(key, key + '.backup');
         await page.evaluate(() => MeetingView.refresh());
         await status.filter({ hasText: 'master.key' }).waitFor();
         assert.equal(await submit.isDisabled(), true);
-        assert.equal(await language.inputValue(), 'de');
-        assert.equal(await speakers.isChecked(), true);
         renameSync(key + '.backup', key);
-        await page.waitForFunction(() => !document.querySelector('#transcription-submit').disabled);
-        assert.equal(await language.inputValue(), 'de');
-        assert.equal(await speakers.isChecked(), true);
+        await page.evaluate(() => MeetingView.refresh());
+        await provider.selectOption('deepgram');
+        await page.getByText(deepgramConfiguration, { exact: true }).waitFor();
+        assert.equal(await submit.isEnabled(), true);
       }
       await provider.selectOption('whisper');
-      await language.selectOption('ru');
+      await page.getByText('Language: Russian', { exact: true }).waitFor();
       renameSync(key, key + '.backup');
       await page.evaluate(() => MeetingView.refresh());
       await status.filter({ hasText: 'master.key' }).waitFor();
       assert.equal(await submit.isDisabled(), true);
-      assert.equal(await language.inputValue(), 'ru');
-      assert.equal(await speakers.isChecked(), false);
+      assert.equal(await configuration.textContent(), 'Language: Russian');
       renameSync(key + '.backup', key);
       await page.evaluate(() => MeetingView.refresh());
       await page.waitForFunction(() => !document.querySelector('#transcription-submit').disabled);
@@ -294,7 +291,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
           await route.fulfill({ response, json: catalog });
         });
         await page.evaluate(() => MeetingView.refresh());
-        await status.filter({ hasText: 'Choose a provider' }).waitFor();
+        await status.filter({ hasText: 'Choose a transcription provider' }).waitFor();
         assert.equal(await submit.isDisabled(), true);
         await page.unroute('**/api/providers');
         await page.evaluate(() => MeetingView.refresh());
@@ -312,7 +309,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
       assert.match(submitted.request().postDataJSON().formVersion,/^[a-f0-9]{64}$/);
       assert.deepEqual(submitted.request().postDataJSON(), {
         formVersion: submitted.request().postDataJSON().formVersion,
-        provider: 'whisper', audioFileId: 'audio-id', language: 'ru', diarize: false,
+        provider: 'whisper', audioFileId: 'audio-id',
       });
       await page.locator('#transcript-result').getByText('Recovered local transcript.', { exact: true }).waitFor();
       assert.equal(whisperUploads.length, index + 1);

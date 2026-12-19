@@ -2,6 +2,7 @@
   function localServerSettings(id, label, environment, dockerAddress) {
     const el = name => document.getElementById(id + '-' + name);
     const address = el('address');
+    const language = el('language');
     const endpoint = '/api/settings/' + id;
     let saved = null;
     let busy = false;
@@ -14,9 +15,12 @@
       const help = id + '-help';
       address.setAttribute('aria-describedby', loopback ? help + ' ' + id + '-loopback' : help);
       address.disabled = !enabled;
+      if (language) language.disabled = !enabled;
       el('preset').disabled = !enabled;
       el('check').disabled = !enabled || !draft;
-      el('save').disabled = !enabled || !draft || (saved.source === 'saved' && draft === saved.address);
+      const addressChanged = draft && (saved?.source !== 'saved' || draft !== saved.address);
+      const languageChanged = language?.value && language.value !== saved?.language;
+      el('save').disabled = !enabled || !(addressChanged || languageChanged);
       el('reset').hidden = saved?.source !== 'saved';
       el('reset').disabled = !enabled;
     }
@@ -39,6 +43,7 @@
     function showSettings(value) {
       saved = value;
       address.value = value.address ?? '';
+      if (language) setTranscriptionLanguages(language, value.languages ?? [], value.language);
       el('status').textContent = {
         saved: 'Using the saved address.',
         environment: 'Using the installation address from ' + environment + '.',
@@ -48,7 +53,12 @@
     async function action(kind) {
       if (busy || (kind !== 'load' && !saved)) return;
       if ((kind === 'check' || kind === 'save') && !address.reportValidity()) return;
-      const draft = { address: address.value.trim() };
+      const addressDraft = address.value.trim();
+      const draft = { address: addressDraft };
+      if (kind === 'save' && language?.value && language.value !== saved.language) {
+        draft.language = language.value;
+        if (!addressDraft || addressDraft === saved.address) delete draft.address;
+      }
       busy = true;
       controls();
       feedback(kind === 'check' ? 'Checking connection from Meeting Assistant…' : '');
@@ -57,7 +67,7 @@
         else if (kind === 'check') feedback((await request('POST', draft, '/check')).message);
         else if (kind === 'save') {
           showSettings(await request('PUT', draft));
-          feedback('Address saved.');
+          feedback(language ? 'Whisper settings saved.' : 'Address saved.');
         } else {
           showSettings(await request('DELETE', {}));
           feedback('Address reset.');
@@ -77,6 +87,7 @@
     }
 
     address.addEventListener('input', updateDraft);
+    language?.addEventListener('change', updateDraft);
     el('preset').addEventListener('click', () => {
       address.value = dockerAddress;
       updateDraft();

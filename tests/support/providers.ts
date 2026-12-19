@@ -12,7 +12,7 @@ import type { AISettings } from '../../src/infrastructure/settings/ai';
 import type { SummarySchedule } from '../../src/core/summary/instructions';
 export const llms = (transport: typeof fetch = fetch) => new LLMRegistry([new OpenAIProvider(() => true, transport), new ZaiProvider(() => true, transport)]);
 export class Transcriptions extends CoreTranscriptions {
-    constructor(c: Controller, s: DeepgramSettings, t?: typeof fetch) { super(c, new STTRegistry([new DeepgramProvider(s, t)]), 'deepgram'); }
+    constructor(c: Controller, s: DeepgramSettings, t?: typeof fetch) { super(c, new STTRegistry([new DeepgramProvider(() => s.connection(), t)]), 'deepgram'); }
 }
 export class Summaries extends CoreSummaries {
     constructor(c: Controller, t: CoreTranscriptions, a: AISettings, f?: typeof fetch, s: () => SummarySchedule[] = () => []) { super(c, t, a, new LLMRegistry([new OpenAIProvider(() => !!a.key('openai'), f), new ZaiProvider(() => !!a.key('zai'), f)]), s); }

@@ -125,7 +125,9 @@ async function main() {
     }
     if (stage === 'upload' || stage === 'transcription') {
         services.deepgram.save('fixture');
-        return services.transcriptions.start('demo', {});
+        return services.transcriptions.start('demo', {
+            formVersion: services.transcriptions.form('demo', ['deepgram']).destinations[0].formVersion,
+        });
     }
     if (stage === 'save') {
         const rename = fs.renameSync;

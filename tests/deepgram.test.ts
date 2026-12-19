@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, statSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeepgramSettings, checkDeepgram } from "../src/infrastructure/settings/deepgram";
+import { CredentialStore, DeepgramSettings, checkDeepgram } from "../src/infrastructure/settings/deepgram";
 
 const root = () => mkdtempSync(join(tmpdir(), "deepgram-"));
 test("credentials survive restart encrypted with private permissions and can be removed", () => {
   const dir = root(), settings = new DeepgramSettings(dir);
-  assert.deepEqual(settings.metadata(), { configured: false });
+  assert.equal(settings.metadata().configured, false);
   settings.save("  fixture-secret  ");
   assert.equal(new DeepgramSettings(dir).key(), "fixture-secret");
   assert.equal(readFileSync(join(dir, "settings/api-keys.json"), "utf8").includes("fixture-secret"), false);
@@ -17,7 +17,30 @@ test("credentials survive restart encrypted with private permissions and can be 
   for (const path of ["settings", "secrets"])
     assert.equal(statSync(join(dir, path)).mode & 0o777, 0o700);
   settings.remove();
-  assert.deepEqual(new DeepgramSettings(dir).metadata(), { configured: false });
+  assert.equal(new DeepgramSettings(dir).metadata().configured, false);
+});
+test("Deepgram preferences default safely and preserve existing credentials across updates and reload", t => {
+  const dir = root(), settings = new DeepgramSettings(dir), credentials = new CredentialStore(dir);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.deepEqual(settings.connection(), { apiKey: "", language: "ru", diarize: false });
+  credentials.write({ deepgram: "fixture-secret", openai: "other-fixture", ai: { provider: "openai" } });
+  assert.deepEqual(settings.connection(), { apiKey: "fixture-secret", language: "ru", diarize: false });
+  const master = readFileSync(join(dir, "secrets/master.key"));
+  const metadata = settings.update({ language: "multi", diarize: true });
+  assert.equal(metadata.language, "multi");
+  assert.equal(metadata.diarize, true);
+  assert.doesNotMatch(JSON.stringify(metadata), /fixture/);
+  assert.deepEqual(new DeepgramSettings(dir).connection(), { apiKey: "fixture-secret", language: "multi", diarize: true });
+  assert.deepEqual(credentials.read(), {
+    deepgram: "fixture-secret", openai: "other-fixture", ai: { provider: "openai" },
+    deepgramPreferences: { language: "multi", diarize: true },
+  });
+  assert.deepEqual(readFileSync(join(dir, "secrets/master.key")), master);
+  for (const value of [{ language: "auto" }, { language: "ja" }, { diarize: "false" }, { diarize: null }])
+    assert.throws(() => settings.update({ apiKey: "replacement", ...value }), { status: 400 });
+  assert.equal(settings.key(), "fixture-secret");
+  settings.remove();
+  assert.deepEqual(settings.connection(), { apiKey: "", language: "multi", diarize: true });
 });
 test("missing master key and tampered ciphertext fail closed without replacing data", () => {
   for (const kind of ["missing", "tampered"]) {

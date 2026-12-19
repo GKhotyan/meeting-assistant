@@ -18,7 +18,7 @@ import type { STTProvider } from '../../src/providers/stt/types';
 test('batch Deepgram provider preserves language, timing and anonymous speakers with bounded transport', async () => {
     const audio = Readable.from(Buffer.from('fixture'));
     let request: RequestInit | undefined;
-    const provider = new DeepgramProvider({ key: () => 'fixture-secret' }, async (url, options) => {
+    const provider = new DeepgramProvider(() => ({ apiKey: 'fixture-secret', language: 'uk', diarize: true }), async (url, options) => {
         const query = new URL(String(url)).searchParams;
         assert.equal(query.get('model'), 'nova-3');
         assert.equal(query.get('language'), 'uk');
@@ -73,7 +73,7 @@ test('LLM providers own request parameters, normalized usage and supported reaso
 test('registries reject unknown and duplicate providers; failures and cancellation expose typed safe errors', async () => {
     assert.throws(() => new STTRegistry([]).get('unknown'), /Unknown/);
     assert.throws(() => new LLMRegistry([]).get('unknown'), /Unknown/);
-    const p = new DeepgramProvider({ key: () => 'secret' }, async () => { throw new DOMException('secret', 'TimeoutError'); });
+    const p = new DeepgramProvider(() => ({ apiKey: 'secret', language: 'en', diarize: false }), async () => { throw new DOMException('secret', 'TimeoutError'); });
     assert.throws(() => new STTRegistry([p, p]), /Duplicate/);
     const audio = Readable.from('fixture');
     await assert.rejects(p.transcribe({ audio, size: 7, language: 'en', diarize: false }), e => e instanceof ProviderError && e.code === 'timeout' && !e.message.includes('secret'));
@@ -91,7 +91,7 @@ test('core runs fake STT and LLM, publishes readable persisted results, and surv
     const controller = new Controller(root, () => { throw Error('No worker'); });
     const events: string[] = [];
     let transcription!: Transcriptions, summary!: Summaries, calls = 0;
-    const stt: STTProvider = { id: 'fake-stt', name: 'Fake', capabilities: ['batch'], availability: () => ({ configured: true }), transcribe: async (input) => { assert.equal(input.language,'auto'); for await (const _ of input.audio) { } return { provider: 'fake-stt', model: 'arbitrary-model', text: 'All source text', language: 'en', createdAt: '2026-01-01', segments: [] }; } };
+    const stt: STTProvider = { id: 'fake-stt', name: 'Fake', capabilities: ['batch'], availability: () => ({ configured: true }), transcribe: async (input) => { assert.equal(input.language,'ru'); for await (const _ of input.audio) { } return { provider: 'fake-stt', model: 'arbitrary-model', text: 'All source text', language: 'en', createdAt: '2026-01-01', segments: [] }; } };
     const llm: LLMProvider = { id: 'fake-llm', name: 'Fake', availability: () => ({ configured: true }), describe: () => ({ contextTokens: 16000, outputTokens: 4000, contextFallback: false, reasoningEfforts: ['default'] }), generate: async (input) => { calls++; assert.match(input.messages[1].content, /All source text/); return { provider:'fake-llm',model:'fake',text:'Summary',usage: { inputTokens: 1, outputTokens: 1 } }; } };
     const sink = { dispatch: async (event: any) => { events.push(event.type); if (event.type === 'transcript.completed')
             assert.equal(transcription.get('fixture').status, 'completed');
@@ -99,7 +99,7 @@ test('core runs fake STT and LLM, publishes readable persisted results, and surv
             assert.equal(summary.get('fixture').status, 'completed'); } };
     transcription = new Transcriptions(controller, new STTRegistry([stt]), 'fake-stt', sink);
     summary = new Summaries(controller, transcription, { metadata: () => ({ provider: 'fake-llm', providers: { 'fake-llm': { model: 'fake', effort: 'default' } } }) }, new LLMRegistry([llm]), () => [], { ...sink, beforeSummaryGeneration: async () => { throw Error('Optional extension failed'); } });
-    transcription.start('fixture', {language:'auto'});
+    transcription.start('fixture', {});
     for (let i = 0; transcription.isRunning('fixture') && i < 100; i++)
         await new Promise(r => setTimeout(r, 5));
     assert.equal(transcription.get('fixture').status, 'completed');

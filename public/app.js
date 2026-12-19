@@ -758,16 +758,32 @@ $("join").addEventListener("submit", async (event) => {
     await refresh(true);
   }
 });
-let deepgramConfigured = false;
 let deepgramBusy = false;
 let deepgramLoading = true;
+let deepgramSettings;
+function deepgramDraft() {
+  const language = $("deepgram-language").value;
+  const diarize = $("deepgram-diarize").checked;
+  if (deepgramSettings && language && (language !== deepgramSettings.language || diarize !== deepgramSettings.diarize))
+    return { language, diarize };
+}
+function showDeepgramSettings(value) {
+  deepgramSettings = value;
+  setTranscriptionLanguages($("deepgram-language"), value.languages ?? [], value.language);
+  $("deepgram-diarize").checked = value.diarize ?? false;
+  deepgramStatus();
+}
 function deepgramControls() {
   const draft = !!$("deepgram-key").value.trim();
+  const preferencesChanged = !!deepgramDraft();
   $("deepgram-key").disabled = deepgramBusy;
   $("deepgram-toggle").disabled = deepgramBusy;
-  $("deepgram-save").disabled = deepgramBusy || deepgramLoading || !draft;
-  $("deepgram-check").disabled = deepgramBusy || deepgramLoading || (!draft && !deepgramConfigured);
-  $("deepgram-remove").disabled = deepgramBusy || deepgramLoading || !deepgramConfigured;
+  $("deepgram-language").disabled = deepgramBusy || !deepgramSettings;
+  $("deepgram-diarize").disabled = deepgramBusy || !deepgramSettings;
+  $("deepgram-save").disabled = deepgramBusy || deepgramLoading || (!draft && !preferencesChanged);
+  $("deepgram-save").textContent = preferencesChanged ? "Save settings" : "Save key";
+  $("deepgram-check").disabled = deepgramBusy || deepgramLoading || (!draft && !deepgramSettings?.configured);
+  $("deepgram-remove").disabled = deepgramBusy || deepgramLoading || !deepgramSettings?.configured;
 }
 function deepgramMask() {
   $("deepgram-key").type = "password";
@@ -775,7 +791,7 @@ function deepgramMask() {
   $("deepgram-toggle").setAttribute("aria-pressed", "false");
 }
 function deepgramStatus() {
-  $("deepgram-status").textContent = deepgramConfigured ? "Key saved. Connection has not been checked." : "No key saved.";
+  $("deepgram-status").textContent = deepgramSettings?.configured ? "Key saved. Connection has not been checked." : "No key saved.";
 }
 $("deepgram-toggle").addEventListener("click", () => {
   const show = $("deepgram-key").type === "password";
@@ -788,28 +804,36 @@ $("deepgram-key").addEventListener("input", () => {
   if (!deepgramLoading) deepgramStatus();
   deepgramControls();
 });
+for (const id of ["deepgram-language", "deepgram-diarize"]) {
+  $(id).addEventListener("change", () => {
+    $("deepgram-feedback").textContent = "";
+    deepgramControls();
+  });
+}
 async function deepgramAction(action) {
   if (deepgramBusy || deepgramLoading) return;
+  const apiKey = $("deepgram-key").value;
+  const preferences = deepgramDraft();
   deepgramBusy = true;
   deepgramControls();
   deepgramStatus();
   const feedback = $("deepgram-feedback");
   feedback.className = "muted";
-  feedback.textContent = action === "check" ? "Checking connection…" : action === "save" ? "Saving key…" : "Removing key…";
+  feedback.textContent = action === "check" ? "Checking connection…" : action === "save" ? "Saving Deepgram settings…" : "Removing key…";
   try {
     const value = await api("/api/settings/deepgram" + (action === "check" ? "/check" : ""),
       action === "check" ? "POST" : action === "save" ? "PUT" : "DELETE",
-      action === "remove" ? {} : { apiKey: $("deepgram-key").value });
+      action === "remove" ? {} : action === "check" ? { apiKey } :
+        { ...(apiKey.trim() && { apiKey }), ...preferences });
     if (action === "check") {
       feedback.className = value.valid ? "muted" : "error";
       feedback.textContent = ($("deepgram-key").value.trim() ? "Entered key: " : "Saved key: ") + value.message;
       if (value.valid && !$("deepgram-key").value.trim()) $("deepgram-status").textContent = "Key saved. Connection verified.";
     } else {
-      deepgramConfigured = value.configured;
+      showDeepgramSettings(value);
       $("deepgram-key").value = "";
       deepgramMask();
-      deepgramStatus();
-      feedback.textContent = action === "save" ? "API key saved." : "API key removed.";
+      feedback.textContent = action === "remove" ? "API key removed." : preferences ? "Deepgram settings saved." : "API key saved.";
     }
   } catch (error) {
     feedback.className = "error";
@@ -822,10 +846,7 @@ async function deepgramAction(action) {
 $("deepgram-form").addEventListener("submit", event => { event.preventDefault(); deepgramAction("save"); });
 $("deepgram-check").addEventListener("click", () => deepgramAction("check"));
 $("deepgram-remove").addEventListener("click", () => deepgramAction("remove"));
-api("/api/settings/deepgram").then(value => {
-  deepgramConfigured = value.configured;
-  deepgramStatus();
-}).catch(error => {
+api("/api/settings/deepgram").then(showDeepgramSettings).catch(error => {
   $("deepgram-status").textContent = "Key status unavailable.";
   $("deepgram-feedback").className = "error";
   $("deepgram-feedback").textContent = error.message;

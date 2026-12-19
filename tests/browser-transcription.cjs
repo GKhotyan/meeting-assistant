@@ -10,6 +10,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  let state={status:'idle'}, submissions=[], fail=false, delayGet=null, release;
  let gigaamSaved='', gigaamEnvironment='';
  const gigaamChecks=[];
+ const preferences = {
+  deepgram:{language:'en',diarize:true}, whisper:{language:'auto',diarize:false}, gigaam:{language:'ru',diarize:false}
+ };
+ const destinations=()=>session.files.flatMap(file=>Object.entries(preferences).map(([provider, options])=>({
+   provider,audioFileId:file.id,endpoint:'https://fixture.invalid',formVersion:provider, ...options
+ })));
+
  const transcript={audioFileId:'audio',audioFile:'audio.webm',language:'ru',diarize:true,model:'nova-3',createdAt:'2026-11-17T09:00:00Z',text:'Привет <script>команда</script>',segments:[{start:1.2,end:3,text:'Привет <script>команда</script>',speaker:0}]};
  const wav=Buffer.alloc(80044);wav.write('RIFF');wav.writeUInt32LE(80036,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(80000,40);
  await page.route('http://workspace.test/**',async route=>{
@@ -44,9 +51,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
    if(req.method()==='POST'){
     submissions.push(req.postDataJSON());
     if(fail)return route.fulfill({status:409,json:{error:'Another transcription is already in progress.'}});
-    state={status:'processing',options:req.postDataJSON(),...(state.transcript?{transcript:state.transcript}:{})};
+    state={status:'processing',options:{...req.postDataJSON(),...preferences[req.postDataJSON().provider]},...(state.transcript?{transcript:state.transcript}:{})};
    }else if(delayGet){const pending=delayGet;delayGet=null;const snapshot=state;await pending;return route.fulfill({json:snapshot});}
-   return route.fulfill({status:req.method()==='POST'?202:200,json:{...state,destinations:['whisper','gigaam'].map(provider=>({provider,audioFileId:'audio',endpoint:'https://fixture.invalid',formVersion:provider}))}});
+   return route.fulfill({status:req.method()==='POST'?202:200,json:{...state,destinations:destinations()}});
   }
   if(path.includes('/files/'))return route.fulfill({body:wav,contentType:'audio/wav'});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -57,27 +64,25 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.getByRole('tab',{name:'Recording',exact:true}).waitFor();
   assert.equal(submissions.length,0);
   await page.getByRole('tab',{name:'Transcription',exact:true}).click();
-  assert.equal(await page.getByLabel('Audio language',{exact:true}).inputValue(),'ru');
-  assert.equal(await page.getByLabel('Identify speakers').isChecked(),false);
-  await page.getByLabel('Identify speakers').check();
+  await page.locator('#transcription-configuration').filter({hasText:'Language: English · Speaker diarization: Enabled'}).waitFor();
+  assert.equal(await page.locator('#transcription-language, #transcription-diarize').count(),0);
   await page.getByLabel('Provider',{exact:true}).selectOption('whisper');
-  assert.equal(await page.getByLabel('Identify speakers').isChecked(),false);
-  assert.equal(await page.getByLabel('Identify speakers').isDisabled(),true);
-  assert.deepEqual(await page.locator('#transcription-language option').allTextContents(),['Russian']);
+  assert.equal(await page.locator('#transcription-configuration').textContent(),'Language: Auto-detect');
   await page.evaluate(()=>MeetingView.refresh());
   assert.equal(await page.getByLabel('Provider',{exact:true}).inputValue(),'whisper');
   await page.getByLabel('Provider',{exact:true}).selectOption('deepgram');
-  await page.getByLabel('Identify speakers').check();
   await page.getByRole('button',{name:'Get transcription',exact:true}).click();
   await page.getByText('Transcribing audio…',{exact:true}).waitFor();
-  assert.deepEqual(submissions,[{provider:'deepgram',audioFileId:'audio',language:'ru',diarize:true}]);
-  assert.equal(await page.getByLabel('Audio language',{exact:true}).isDisabled(),true);
+  assert.deepEqual(submissions,[{formVersion:'deepgram',provider:'deepgram',audioFileId:'audio'}]);
+  assert.equal(await page.getByLabel('Provider',{exact:true}).isDisabled(),true);
   await page.getByRole('link',{name:'Back to meetings',exact:true}).click();
   state={status:'completed',transcript};
   await page.evaluate(()=>refresh());
   await page.getByRole('link',{name:'Transcript ready',exact:true}).click();
   await page.locator('.transcript-segment').getByText('Привет <script>команда</script>',{exact:true}).waitFor();
   await page.getByText('Speaker 1',{exact:true}).waitFor();
+  assert.match(await page.locator('#transcript-result').innerText(),/Language: Russian · Speaker diarization: Enabled/);
+  assert.match(await page.locator('#transcription-configuration').textContent(),/Language: English/);
   await page.waitForFunction(()=>document.querySelector('#meeting-audio').readyState>=1);
   await page.getByRole('button',{name:'Play from 00:01',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#meeting-audio').currentTime>=1.1);
@@ -168,12 +173,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
   await page.goBack();
   await page.getByLabel('Provider',{exact:true}).selectOption('gigaam');
-  assert.deepEqual(await page.locator('#transcription-language option').allTextContents(),['Russian']);
-  assert.equal(await page.getByLabel('Identify speakers').isDisabled(),true);
-  assert.equal(await page.getByLabel('Identify speakers').isChecked(),false);
+  assert.equal(await page.locator('#transcription-configuration').textContent(),'Language: Russian');
   await page.getByRole('button',{name:'Transcribe again',exact:true}).click();
   await page.getByText('Transcribing audio…',{exact:true}).waitFor();
-  assert.deepEqual(submissions.at(-1),{formVersion:'gigaam',provider:'gigaam',audioFileId:'audio',language:'ru',diarize:false});
+  assert.deepEqual(submissions.at(-1),{formVersion:'gigaam',provider:'gigaam',audioFileId:'audio'});
   state={status:'completed',options:state.options,transcript:{
    ...transcript,provider:'gigaam',model:'gigaam-v3-e2e-rnnt',diarize:false,
    segments:[{start:1.2,end:3,text:transcript.text}],

@@ -20,6 +20,10 @@ function fixture(transport: typeof fetch = async () => response()) {
   const settings = new DeepgramSettings(root); settings.save('fixture-secret');
   return {root,dir,controller,settings,service:new Transcriptions(controller,settings,transport)};
 }
+function start(service: Transcriptions, input = {}) {
+  const { formVersion } = service.form('test-id', ['deepgram']).destinations[0] ?? {};
+  return service.start('test-id', { formVersion, ...input });
+}
 async function finished(service: Transcriptions) {
   for(let i=0;i<100;i++) {
     const state = service.get('test-id');
@@ -46,7 +50,8 @@ test('streams selected finalized audio with chosen options and persists normaliz
     return response();
   });
   assert.equal(f.service.get('test-id').status,'idle');
-  assert.equal(f.service.start('test-id',{audioFileId:'audio',language:'ru',diarize:true}).status,'processing');
+  f.settings.update({ language: 'ru', diarize: true });
+  assert.equal(start(f.service, { audioFileId: 'audio', language: 'en', diarize: false }).status, 'processing');
   const result=await finished(f.service);
   assert.equal(result.status,'completed');
   assert.equal(result.transcript?.text,'Привет, команда.');
@@ -59,8 +64,8 @@ test('rejects duplicate jobs and recovers interrupted state without automatic pa
   let release!:()=>void;
   const gate = new Promise<void>(resolve=>{release=resolve;});
   const f=fixture(async()=>{await gate;return response();});
-  f.service.start('test-id',{});
-  assert.throws(()=>f.service.start('test-id',{}),/already|progress/i);
+  start(f.service,{});
+  assert.throws(()=>start(f.service,{}),/already|progress/i);
   assert.equal(f.service.isRunning('test-id'),true);
   const restored=new Transcriptions(f.controller,f.settings);
   assert.equal(restored.get('test-id').status,'interrupted');
@@ -69,16 +74,44 @@ test('rejects duplicate jobs and recovers interrupted state without automatic pa
   assert.equal(f.service.isRunning('test-id'),false);
 });
 
+test('manual retranscription uses current global preferences and preserves the running snapshot and previous transcript', async t => {
+  const pending = Promise.withResolvers<void>();
+  const requests: (string | null)[][] = [];
+  const f = fixture(async url => {
+    const query = new URL(String(url)).searchParams;
+    requests.push([query.get('language'), query.get('diarize_model')]);
+    if (requests.length === 1) await pending.promise;
+    return response();
+  });
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  const initial = f.service.form('test-id', ['deepgram']).destinations[0];
+  assert.throws(() => f.service.start('test-id', { language: 'en', diarize: true }), { status: 409 });
+  f.service.start('test-id', { formVersion: initial.formVersion, language: 'en', diarize: true });
+  f.settings.update({ language: 'multi', diarize: true });
+  assert.equal(f.service.get('test-id').options?.language, 'ru');
+  pending.resolve();
+  const first = (await finished(f.service)).transcript;
+  assert.equal(first?.language, 'ru');
+  assert.equal(first?.diarize, false);
+  assert.throws(() => f.service.start('test-id', { formVersion: initial.formVersion }), { status: 409 });
+  assert.deepEqual(f.service.get('test-id').transcript, first);
+  start(f.service, { language: 'ru', diarize: false });
+  const second = (await finished(f.service)).transcript;
+  assert.equal(second?.language, 'multi');
+  assert.equal(second?.diarize, true);
+  assert.deepEqual(requests, [['ru', null], ['multi', 'latest']]);
+});
+
 test('rejects unsafe, absent, partial, empty, invalid options and unfinished meeting before transport',()=>{
   let calls=0;
   const f=fixture(async()=>{calls++;return response();});
-  for(const input of [null,[],{language:'invalid'},{diarize:'yes'},{audioFileId:'missing'}]) assert.throws(()=>f.service.start('test-id',input));
+  for(const input of [null,[],{language:42},{diarize:'yes'},{audioFileId:'missing'}]) assert.throws(()=>f.service.start('test-id',input));
   assert.throws(()=>f.service.start('missing',{}));
-  f.settings.remove(); assert.throws(()=>f.service.start('test-id',{}),/key/i); f.settings.save('fixture-secret');
-  writeFileSync(join(f.dir,'audio.webm'),''); assert.throws(()=>f.service.start('test-id',{}));
+  f.settings.remove(); assert.throws(()=>start(f.service,{}),/key/i); f.settings.save('fixture-secret');
+  writeFileSync(join(f.dir,'audio.webm'),''); assert.throws(()=>start(f.service,{}));
   unlinkSync(join(f.dir,'audio.webm'));
   const external=join(f.root,'external.webm');writeFileSync(external,'secret'); symlinkSync(external,join(f.dir,'audio.webm'));
-  assert.throws(()=>f.service.start('test-id',{}));
+  assert.throws(()=>start(f.service,{}));
   for(const change of [{status:'recording'},{files:[{id:'audio',name:'../external.webm',kind:'audio',status:'ready'}]},{files:[{id:'audio',name:'audio.webm',kind:'audio',status:'partial'}]}]){
     const current=JSON.parse(readFileSync(join(f.dir,'session.json'),'utf8'));
     writeFileSync(join(f.dir,'session.json'),JSON.stringify({...current,...change}));
@@ -90,8 +123,8 @@ test('rejects unsafe, absent, partial, empty, invalid options and unfinished mee
 test('failed retries preserve successful transcript and redact service bodies/errors',async()=>{
   let fail=false;
   const f=fixture(async()=> fail ? new Response('fixture-secret',{status:401}) : response());
-  f.service.start('test-id',{}); await finished(f.service); fail=true;
-  f.service.start('test-id',{});
+  start(f.service,{}); await finished(f.service); fail=true;
+  start(f.service,{});
   const state=await finished(f.service);
   assert.equal(state.status,'failed'); assert.match(state.error!,/key/i);
   assert.equal(state.transcript?.text,'Привет, команда.');
@@ -100,7 +133,7 @@ test('failed retries preserve successful transcript and redact service bodies/er
 
 test('a provider returning invalid segments cannot replace a saved transcript', async () => {
   const f = fixture();
-  f.service.start('test-id', {});
+  start(f.service, {});
   const original = await finished(f.service);
   const replacement = new CoreTranscriptions(f.controller, {
     get: () => ({
@@ -119,11 +152,11 @@ test('a provider returning invalid segments cannot replace a saved transcript', 
 
 test('rejects malformed timing and results, handles network failure and empty speech safely',async()=>{
   for(const transport of [async()=>Response.json({}),async()=>Response.json({results:{channels:[{alternatives:[{transcript:'text'}]}],utterances:[{start:-1,end:2,transcript:'bad'}]}}),async()=>{throw Error('fixture-secret');}]) {
-    const f=fixture(transport); f.service.start('test-id',{});
+    const f=fixture(transport); start(f.service,{});
     const state=await finished(f.service); assert.equal(state.status,'failed'); assert.equal(JSON.stringify(state).includes('fixture-secret'),false);
   }
   const f=fixture(async()=>Response.json({results:{channels:[{alternatives:[{transcript:''}]}]}}));
-  f.service.start('test-id',{}); const state=await finished(f.service);
+  start(f.service,{}); const state=await finished(f.service);
   assert.equal(state.status,'completed'); assert.equal(state.transcript?.text,''); assert.deepEqual(state.transcript?.segments,[]);
 });
 
@@ -141,7 +174,7 @@ test('native fetch streams the audio body over HTTP with correct length',async()
   const address=server.address() as any;
   try {
     const f=fixture((_url,options)=>fetch('http://127.0.0.1:'+address.port,options));
-    f.service.start('test-id',{});
+    start(f.service,{});
     assert.equal((await finished(f.service)).transcript?.text,'Native upload');
     assert.equal(received,'audio');
   }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
@@ -150,7 +183,7 @@ test('native fetch streams the audio body over HTTP with correct length',async()
 test('unknown and unsupported provider options cannot reach the default paid transport', () => {
   const f = fixture(async () => { throw Error('Unexpected request'); });
   for (const options of [{provider:'unregistered'}, {provider:null}, {provider:2}, {provider:'deepgram',model:'arbitrary'}, {endpoint:'http://example.invalid'}]) {
-    assert.throws(() => f.service.start('test-id',options), (error: any) => error.status === 400);
+    assert.throws(() => start(f.service,options), (error: any) => error.status === 400);
     assert.equal(f.service.get('test-id').status, 'idle');
   }
 });
@@ -162,7 +195,7 @@ for (const rejectFailed of [false, true]) {
       Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Replacement' }] }] } });
     const f = fixture(transport);
     t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
-    f.service.start('test-id', {});
+    start(f.service, {});
     const original = JSON.stringify((await finished(f.service)).transcript);
     const path = join(f.dir, 'transcription.json');
     const rename = fs.renameSync;
@@ -176,7 +209,8 @@ for (const rejectFailed of [false, true]) {
       }
       rename(from, to);
     });
-    f.service.start('test-id', { language: 'en' });
+    f.settings.update({ language: 'en' });
+    start(f.service, {});
     while (f.service.isRunning('test-id')) await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(attempts, ['processing', 'completed', 'failed']);
     const stored = JSON.parse(readFileSync(path, 'utf8'));
@@ -194,12 +228,12 @@ test('R07 a failed processing sync never reaches STT or changes the saved bytes'
   let calls = 0;
   const f = fixture(async () => { calls++; return response(); });
   t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
-  f.service.start('test-id', {});
+  start(f.service, {});
   await finished(f.service);
   const path = join(f.dir, 'transcription.json');
   const before = readFileSync(path);
   t.mock.method(fs, 'fsyncSync', () => { throw Error('sync failure'); });
-  assert.throws(() => f.service.start('test-id', {}));
+  assert.throws(() => start(f.service, {}));
   assert.equal(calls, 1);
   assert.deepEqual(readFileSync(path), before);
   assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
@@ -210,10 +244,11 @@ test('D04 reads the previous result even if interruption recovery also cannot be
   const transport = async () => { calls++; return response(); };
   const f = fixture(transport);
   t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
-  f.service.start('test-id', {});
+  start(f.service, {});
   const original = (await finished(f.service)).transcript;
   const path = join(f.dir, 'transcription.json');
-  f.service.start('test-id', { language: 'en' });
+  f.settings.update({ language: 'en' });
+  start(f.service, {});
   const marker = readFileSync(path);
   const fault = t.mock.method(fs, 'renameSync', () => { throw Error('unavailable'); });
   while (f.service.isRunning('test-id')) await new Promise(resolve => setImmediate(resolve));

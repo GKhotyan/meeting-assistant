@@ -6,6 +6,7 @@ import { ProviderError } from '../../errors';
 import { normalizeLocalSTTOrigin, readBoundedJSON } from '../local-http';
 import type { STTInput, STTProvider, STTResult, TranscriptSegment } from '../types';
 import { convertToWav } from './audio';
+import { whisperLanguageCode, whisperLanguages } from './languages';
 
 const unreachable = 'Cannot reach local Whisper. Make sure whisper-server is running and reachable at this address.';
 
@@ -49,36 +50,37 @@ export class WhisperProvider implements STTProvider {
     readonly id = 'whisper';
     readonly name = 'Whisper (local)';
     readonly capabilities = ['batch', 'timestamps'] as const;
-    readonly languages = ['ru'] as const;
+    readonly languages = whisperLanguages;
     readonly configurationHint = 'Set the Whisper server URL in Settings to transcribe this meeting.';
     readonly model = 'large-v3-turbo';
     readonly modelSource = 'configuration' as const;
-    private readonly origin: () => string | undefined;
+    private readonly configuration: () => { address?: string; language?: string };
 
-    constructor(origin?: string | (() => string | undefined), private readonly transport: typeof fetch = fetch) {
-        if (typeof origin === 'function') this.origin = origin;
+    constructor(origin?: string | (() => { address: string; language?: string }), private readonly transport: typeof fetch = fetch) {
+        if (typeof origin === 'function') this.configuration = origin;
         else {
-            const fixedOrigin = origin ? normalizeWhisperOrigin(origin) : undefined;
-            this.origin = () => fixedOrigin;
+            const address = origin ? normalizeWhisperOrigin(origin) : undefined;
+            this.configuration = () => ({ address });
         }
     }
 
     snapshot() {
-        const origin = this.origin();
+        const { address: origin, language = 'ru' } = this.configuration();
         if (!origin) throw new ProviderError(this.id, 'configuration', this.configurationHint, 400);
-        return { endpoint: origin + '/inference', provider: new WhisperProvider(origin, this.transport) };
+        return { endpoint: origin + '/inference', provider: new WhisperProvider(origin, this.transport),
+            preferences: { language, diarize: false } };
     }
 
     availability() {
         try {
-            return { configured: !!this.origin() };
+            return { configured: !!this.configuration().address };
         } catch {
             // The Settings endpoint reports storage errors independently of the provider catalog.
             return { configured: false };
         }
     }
 
-    async check(origin = this.origin()) {
+    async check(origin = this.configuration().address) {
         if (!origin) return { configured: false, ready: false, message: 'Enter the Whisper server address in Settings.' };
         try {
             const response = await this.transport(origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(5000) });
@@ -93,10 +95,10 @@ export class WhisperProvider implements STTProvider {
     }
 
     async transcribe(input: STTInput): Promise<STTResult & { modelSource: 'configuration' }> {
-        const origin = this.origin();
+        const origin = this.configuration().address;
         if (!origin) throw new ProviderError(this.id, 'configuration', 'Configure the local Whisper server address first.', 400);
-        if (input.language !== 'ru' || input.diarize)
-            throw new ProviderError(this.id, 'configuration', 'Local Whisper supports Russian audio without speaker identification.', 400);
+        if (!this.languages.includes(input.language) || input.diarize)
+            throw new ProviderError(this.id, 'configuration', 'Choose a supported Whisper language. Speaker diarization is unavailable.', 400);
 
         const timeout = AbortSignal.timeout(11 * 60 * 1000);
         const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
@@ -110,6 +112,9 @@ export class WhisperProvider implements STTProvider {
             const form = new FormData();
             form.set('file', await openAsBlob(path, { type: 'audio/wav' }), 'audio.wav');
             form.set('language', input.language);
+            // In v1.8.2, language=auto detects and transcribes; detect_language=true stops after detection.
+            form.set('detect_language', 'false');
+            form.set('translate', 'false');
             form.set('response_format', 'verbose_json');
             form.set('split_on_word', 'true');
             form.set('no_context', 'true');
@@ -126,7 +131,9 @@ export class WhisperProvider implements STTProvider {
                 const segments: WhisperSegment[] = data.segments ?? [];
                 if (segments.some(segment => !segment || typeof segment.text !== 'string')) throw Error();
                 validateTimeline(segments, duration);
+                const detectedLanguage = input.language === 'auto' ? whisperLanguageCode(data.language) : undefined;
                 return { provider: this.id, model: this.model, modelSource: this.modelSource, language: input.language,
+                    ...(detectedLanguage && { detectedLanguage }),
                     text: transcriptText(data.text, segments),
                     segments: segments.map(({ start, end, text }) => ({ start, end, text: text.trim() })),
                     createdAt: new Date().toISOString() };
