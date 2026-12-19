@@ -46,7 +46,9 @@ export class LocalSTTSettings {
 
     address() { return this.metadata().address; }
 
-    save(value: unknown) {
+    save(address: unknown) { return this.update({ address }); }
+
+    update(value: unknown) {
         if (!value || typeof value !== 'object' || Array.isArray(value))
             throw new AppError(400, 'Invalid transcription provider settings.');
         const { address, language } = value as Record<string, unknown>;

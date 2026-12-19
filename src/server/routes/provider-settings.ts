@@ -49,7 +49,7 @@ export async function providerSettingsRoutes(context: RouteContext): Promise<boo
                     : 'Enter a GigaAM-v3 server URL to check or use the configured address.');
             json(200, await provider.check(Object.hasOwn(value, 'address') ? localSTTAddress(value.address) : undefined));
         } else if (req.method === 'GET') json(200, settings.metadata());
-        else if (req.method === 'PUT') json(200, settings.save(await body()));
+        else if (req.method === 'PUT') json(200, settings.update(await body()));
         else if (req.method === 'DELETE') {
             await body();
             json(200, settings.reset());
