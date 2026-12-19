@@ -52,4 +52,4 @@ docker run -d --name meeting-assistant \
   engineering-assistant:local
 ```
 
-Create the source directories before launch. Set `BIND_ADDRESS` to the host IP used in `-p`. Supply the server access variables described in the [README](../README.md#run-on-a-server) when publishing beyond loopback.
+Create the source directories before launch. Set `BIND_ADDRESS` to the host IP used in `-p`. Supply the server access variables described in the [deployment guide](deployment.md#run-on-a-server) when publishing beyond loopback.

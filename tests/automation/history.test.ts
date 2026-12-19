@@ -25,10 +25,12 @@ async function setup(t: TestContext, hold?: Promise<void>) {
         automation: { enabled: true, steps: [{ id: 'core:deepgram' }, { id: 'core:summary' }] },
     };
     const calls: string[] = [];
+    const sttRequests: URLSearchParams[] = [];
     const services = composeServices(controller, {
         schedules: () => [rule],
-        deepgramFetch: async () => {
+        deepgramFetch: async url => {
             calls.push('stt');
+            sttRequests.push(new URL(String(url)).searchParams);
             await hold;
             return Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Demo.' }] }] } });
         },
@@ -55,7 +57,7 @@ async function setup(t: TestContext, hold?: Promise<void>) {
             worker.emit('exit', 0);
         } };
     }
-    return { ...services, root, controller, rule, calls, record };
+    return { ...services, root, controller, rule, calls, record, sttRequests };
 }
 
 async function restart(t: TestContext, root: string, id: string) {
@@ -89,6 +91,29 @@ test('a completed manifest without a dispatched job retains the launch plan and 
     assert.deepEqual(saved.steps?.map(step => step.status), ['not_started', 'not_started']);
     assert.deepEqual(saved.plannedSteps, ['core:deepgram', 'core:summary']);
     assert.deepEqual(f.calls, []);
+});
+
+test('the same scheduled workflow uses the Deepgram preferences current at execution', async t => {
+    const f = await setup(t);
+    for (const [language, diarize] of [['en', true], ['ru', false], ['multi', true]] as const) {
+        const { id, dir, finish } = await f.record();
+        const planned = JSON.parse(readFileSync(join(dir, 'automation.json'), 'utf8'));
+        assert.equal(planned.steps[0].language, undefined);
+        f.deepgram.update({ language, diarize });
+        finish();
+        for (let n = 0; n < 200 && f.automation.isRunning(id); n++) await delay(10);
+        const run = f.automation.status(id);
+        assert.equal(run?.status, 'completed', run?.error);
+        assert.equal(run.steps?.[0].language, language);
+        assert.equal(run.steps?.[0].diarize, diarize);
+        const request = f.sttRequests.at(-1)!;
+        assert.equal(request.get('language'), language);
+        assert.equal(request.get('diarize_model'), diarize ? 'latest' : null);
+        const { transcript } = f.transcriptions.get(id);
+        assert.equal(transcript?.language, language);
+        assert.equal(transcript?.diarize, diarize);
+    }
+    assert.equal(f.sttRequests.length, 3);
 });
 
 test('schedule edits and a new default provider do not change a planned summary', async t => {

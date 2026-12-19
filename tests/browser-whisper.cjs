@@ -51,7 +51,7 @@ function fixtureEngine() {
         { start: 6.74, end: 6.87, text: ' Ко', tokens: [3] },
         { start: 6.87, end: uploads.length === 1 ? 6.99 : 8, text: 'нец записи.', tokens: [4] },
       ];
-      res.end(JSON.stringify({ text: segments.map(segment => segment.text + '\n').join(''), segments }));
+      res.end(JSON.stringify({ language: 'russian', text: segments.map(segment => segment.text + '\n').join(''), segments }));
     } catch {
       res.writeHead(400);
       res.end('{}');
@@ -108,7 +108,9 @@ async function main() {
     assert.equal((await get(base + '/api/settings/deepgram')).configured, false);
     const settings = base + '/api/settings/whisper';
     const configured = async () => (await get(base + '/api/providers')).stt.find(provider => provider.id === 'whisper').configured;
-    assert.deepEqual(await get(settings), { address: real ? whisperOrigin : '', source: real ? 'environment' : null });
+    const defaults = await get(settings);
+    assert.deepEqual([defaults.address, defaults.source, defaults.language], [real ? whisperOrigin : '', real ? 'environment' : null, 'ru']);
+    assert.equal(defaults.languages.length, 101);
     assert.equal(await configured(), real);
     const check = await request(settings + '/check', 'POST', {});
     assert.equal(check.status, 200);
@@ -125,6 +127,7 @@ async function main() {
     await page.getByRole('link', { name: 'Transcription models', exact: true }).click();
     const card = page.getByRole('form', { name: 'Whisper (local)', exact: true });
     const address = card.getByLabel('Whisper server URL');
+    const language = card.getByLabel('Transcription language');
     await card.getByRole('button', { name: 'Use Docker Desktop address' }).click();
     assert.equal(await address.inputValue(), 'http://host.docker.internal:18178');
     assert.equal(await address.getAttribute('aria-describedby'), 'whisper-help');
@@ -135,24 +138,27 @@ async function main() {
     await card.getByRole('button', { name: 'Check connection' }).click();
     await card.getByText('Local Whisper is ready.', { exact: true }).waitFor();
     assert.equal(await configured(), real, 'Checking the draft must not save it');
-    await card.getByRole('button', { name: 'Save address' }).click();
-    await card.getByText('Address saved.', { exact: true }).waitFor();
-    assert.deepEqual(await get(settings), { address: whisperOrigin, source: 'saved' });
+    if (!real) await language.selectOption({ label: 'Auto-detect' });
+    await card.getByRole('button', { name: 'Save settings' }).click();
+    await card.getByText('Whisper settings saved.', { exact: true }).waitFor();
+    const requestedLanguage = real ? 'ru' : 'auto';
+    assert.deepEqual(await get(settings), { ...defaults, address: whisperOrigin, source: 'saved', language: requestedLanguage });
     assert.equal(await configured(), true);
     await page.reload();
+    await card.getByText('Using the saved address.', { exact: true }).waitFor();
+    assert.equal(await language.inputValue(), requestedLanguage);
     await card.getByRole('button', { name: 'Reset address' }).click();
     await card.getByText('Address reset.', { exact: true }).waitFor();
-    assert.deepEqual(await get(settings), { address: real ? whisperOrigin : '', source: real ? 'environment' : null });
+    assert.deepEqual(await get(settings), { ...defaults, language: requestedLanguage });
     await address.fill(whisperOrigin);
-    await card.getByRole('button', { name: 'Save address' }).click();
-    await card.getByText('Address saved.', { exact: true }).waitFor();
+    await card.getByRole('button', { name: 'Save settings' }).click();
+    await card.getByText('Whisper settings saved.', { exact: true }).waitFor();
     await page.getByRole('tab', { name: 'Meetings', exact: true }).click();
     await page.getByRole('link', { name: title, exact: true }).click();
     await page.getByRole('tab', { name: 'Transcription', exact: true }).click();
     await page.locator('#transcription-provider').selectOption({ label: 'Whisper (local)' });
-    await page.locator('#transcription-language').selectOption('ru');
-    assert.equal(await page.locator('#transcription-diarize').isDisabled(), true);
-    assert.equal(await page.locator('#transcription-diarize').isChecked(), false);
+    assert.equal(await page.locator('#transcription-configuration').textContent(), 'Language: ' + (real ? 'Russian' : 'Auto-detect'));
+    assert.equal(await page.locator('#transcription-language, #transcription-diarize').count(), 0);
     const accepted = page.waitForResponse(res => res.url() === endpoint + '/transcription' && res.request().method() === 'POST');
     await page.locator('#transcription-submit').click();
     const response = await accepted;
@@ -166,7 +172,8 @@ async function main() {
     assert.equal(saved.provider, 'whisper');
     assert.equal(saved.model, 'large-v3-turbo');
     assert.equal(saved.modelSource, 'configuration');
-    assert.equal(saved.language, 'ru');
+    assert.equal(saved.language, requestedLanguage);
+    assert.equal(saved.detectedLanguage, real ? undefined : 'ru');
     assert.equal(saved.diarize, false);
     assert.equal(saved.text.trim().replace(/\s+/g, ' '), real ? phrases.join(' ') : fixtureText);
     assert.deepEqual(saved.segments.map(s => s.text.trim()), real ? phrases : [...phrases, 'Ко', 'нец записи.']);
@@ -185,13 +192,14 @@ async function main() {
     assert.equal(await page.locator('#transcription-provider').inputValue(), 'whisper');
     const result = page.locator('#transcript-result');
     assert.ok((await result.innerText()).includes('large-v3-turbo'));
+    if (!real) assert.match(await result.innerText(), /Language: Auto-detect \(detected: Russian\)/);
     await result.locator('details summary').click();
     assert.ok((await result.locator('details').innerText()).replace(/\s+/g, ' ').includes(saved.text.trim().replace(/\s+/g, ' ')));
 
     if (!real) {
       assert.equal(engine.uploads.length, 1);
       const [{ language, format, bytes, splitOnWord, noContext }] = engine.uploads;
-      assert.equal(language, 'ru');
+      assert.equal(language, 'auto');
       assert.equal(format, 'verbose_json');
       assert.equal(splitOnWord, 'true');
       assert.equal(noContext, 'true');
@@ -213,13 +221,20 @@ async function main() {
     assert.equal(messages.length, 1);
     assert.ok(messages[0].content.includes(saved.text), 'Complete saved transcript must reach the LLM');
     if (!real) {
-      assert.equal((await request(endpoint + '/transcription', 'POST', { provider: 'whisper', audioFileId: 'audio', formVersion: state.destinations.find(item=>item.provider==='whisper').formVersion })).status, 202);
+      const oldVersion = state.destinations.find(item => item.provider === 'whisper').formVersion;
+      assert.equal((await request(settings, 'PUT', { language: 'en' })).status, 200);
+      const submission = { provider: 'whisper', audioFileId: 'audio', formVersion: oldVersion };
+      assert.equal((await request(endpoint + '/transcription', 'POST', submission)).status, 409);
+      const form = await get(endpoint + '/transcription');
+      submission.formVersion = form.destinations.find(item => item.provider === 'whisper').formVersion;
+      assert.equal((await request(endpoint + '/transcription', 'POST', { ...submission, language: 'ru', diarize: true })).status, 202);
       await page.locator('#transcription-status').filter({ hasText: 'invalid segment timing' }).waitFor();
       const failed = await get(endpoint + '/transcription');
       assert.equal(failed.status, 'failed');
       assert.match(failed.error, /invalid segment timing/i);
       assert.deepEqual(failed.transcript, saved);
       assert.equal(engine.uploads.length, 2);
+      assert.equal(engine.uploads[1].language, 'en');
       assert.deepEqual(engine.uploads.map(upload => [upload.splitOnWord, upload.noContext]), [['true', 'true'], ['true', 'true']]);
     }
     console.log('WHISPER_BROWSER_PASS', JSON.stringify({

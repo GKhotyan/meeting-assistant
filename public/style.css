@@ -1059,9 +1059,7 @@ footer {
 .meeting-player audio { display:block; width:100%; margin-top:10px; }
 .meeting-files { display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; }
 .transcription-options { display:flex; flex-wrap:wrap; gap:18px; align-items:end; }
-.transcription-options > label,.transcription-options > .transcription-field { flex:1; min-width:160px; }
-.transcription-options .diarize-option { display:flex; align-items:center; gap:8px; padding-bottom:12px; }
-.diarize-option input { width:auto; margin:0; }
+.transcription-options > .transcription-field { flex:1; min-width:160px; }
 #transcription-form { margin-top:20px; }
 #transcription-settings { display:inline-block; font-size:13px; margin:12px; color:var(--accent); }
 #transcription-settings[hidden] { display:none; }
@@ -1258,8 +1256,8 @@ footer {
 .jira-issues .jira-update-text { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
 
 #automation-controls { border: 0; min-width: 0; }
-#automation-controls .automation-toggle { display: flex; align-items: center; gap: 8px; }
-#automation-enabled { width: auto; margin: 0; }
+.automation-toggle { display: flex; align-items: center; gap: 8px; }
+.automation-toggle input { width: auto; margin: 0; }
 .automation-steps { padding-left: 1.5rem; }
 .automation-steps li { padding: 8px 0; border-top: 1px solid var(--line); }
 .automation-steps li > .muted { display: block; }

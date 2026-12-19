@@ -56,7 +56,7 @@ export function composeAutomation(controller: Controller, transcriptions: Transc
         function settings(step: string): StepSettings {
             switch (step) {
                 case deepgram.id:
-                    return { provider: 'deepgram', model: connections.sttModel, language: 'ru', diarize: false,
+                    return { provider: 'deepgram', model: connections.sttModel,
                         connectionRevision: revision(connections.sttKey()) };
                 case summary.id: {
                     const ai = connections.ai.metadata();
@@ -106,9 +106,15 @@ export function composeAutomation(controller: Controller, transcriptions: Transc
             const stt = step.id === deepgram.id;
             signal.throwIfAborted();
             if (!matches()) throw new AppError(409, changed);
-            const result = stt
-                ? await transcriptions.startAutomated(meetingId, { provider: saved.provider, language: saved.language, diarize: saved.diarize })
-                : await summaries.startAutomated(meetingId, context, instructions);
+            let result;
+            if (stt) {
+                const attempt = await transcriptions.startAutomated(meetingId, { provider: saved.provider });
+                step.language = attempt.language;
+                step.diarize = attempt.diarize;
+                result = attempt;
+            } else {
+                result = await summaries.startAutomated(meetingId, context, instructions);
+            }
             if (result.status !== 'completed')
                 throw new AppError(409, result.error ?? 'The processing job did not complete.');
             return [];

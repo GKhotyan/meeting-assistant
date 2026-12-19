@@ -68,7 +68,7 @@ Leave this process running while using local transcription. Verify `Apple M1 Pro
 
 Open **Settings → Whisper (local)** next to **Deepgram**. Choose **Use Docker Desktop address** to fill in `http://host.docker.internal:18178`. Docker Desktop for Mac uses this hostname to reach the Mac from the app container. For a native Meeting Assistant process on the same Mac, enter `http://127.0.0.1:18178`.
 
-Select **Check connection** to check the entered address from the backend. When the model is ready, select **Save address** to use it for new transcription jobs immediately. **Reset address** restores the installation address if one was supplied. Keep port 18178 on Mac loopback.
+Select **Check connection** to check the entered address from the backend. When the model is ready, select **Save settings** to use its address for new transcription jobs. **Reset address** restores the installation address if one was supplied and keeps your language selection. Keep port 18178 on Mac loopback.
 
 For deployments that supply the initial address through Compose, set this in the existing installation environment file:
 
@@ -88,9 +88,13 @@ HTTP 200 with `{"status":"ok"}` means the model is ready. HTTP 503 with `{"statu
 
 ## Run the first transcription
 
-Open a completed meeting in Meeting Assistant and select **Transcription**. Choose **Whisper (local)**, select a finalized audio file, keep **Russian** selected, and leave **Identify speakers** disabled. Start transcription. The app converts the completed WebM/Opus recording to mono PCM WAV at 16 kHz and sends it to the configured local server. The transcript page shows the saved text, provider and model, timed segments, and the full transcript. A summary can be generated from the saved transcript through the existing Summary tab. The Whisper path does not need a Deepgram key and does not fall back to Deepgram if the local server is unavailable.
+In **Settings → Transcription models → Whisper (local)**, set **Transcription language** and select **Save settings**. Choose an explicit language or **Auto-detect**. The app defaults to **Russian** until you save a different choice.
 
-The implementation was checked with a short anonymous Russian recording containing two known phrases and a pause. The browser/API path was exercised once against a local test HTTP engine and once against the native whisper.cpp v1.8.2 server with the real `large-v3-turbo` weights on an M1 Pro. These checks establish short-file batch transcription for that setup. They do not characterize hour-long meeting throughput, memory use, or recognition quality on varied meeting audio.
+On whisper.cpp v1.8.2, Auto-detect sends `language=auto` with `detect_language=false` so the engine detects the language and continues transcribing. The app saves the requested mode and shows the detected language when the engine reports it. Transcription preserves the spoken language. Choose **English** with English-only `.en` models. Use a multilingual model such as `large-v3-turbo` for Auto-detect and other languages. [whisper.cpp v1.8.2 server](https://github.com/ggml-org/whisper.cpp/blob/v1.8.2/examples/server/server.cpp) · [Inference implementation](https://github.com/ggml-org/whisper.cpp/blob/v1.8.2/src/whisper.cpp)
+
+Open a completed meeting and select **Transcription**. Choose **Whisper (local)**, select a finalized audio file, review the language, and select **Get transcription**. The app converts the completed WebM/Opus recording to mono PCM WAV at 16 kHz and sends it to the configured local server. The transcript page shows the saved text, provider and model, timed segments, and the full transcript. A summary can be generated from the saved transcript through the existing Summary tab. The Whisper path does not need a Deepgram key and does not fall back to Deepgram if the local server is unavailable.
+
+The browser/API tests use a local mock engine. A separate native smoke test sent short synthetic English and Russian samples through the adapter to a running local whisper.cpp server. Explicit language selection and Auto-detect produced timed transcripts in the spoken language. Long recordings, other languages and English-only models were outside this native check.
 
 Whisper timestamps are the engine's segment boundaries, stored in seconds with fractional values. They are not corrected to estimate the first spoken word after a pause. In the two-phrase test, the second segment starts at 1.88 seconds according to Whisper, while the speech after the pause begins later in the recording.
 

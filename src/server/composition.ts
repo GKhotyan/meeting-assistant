@@ -60,14 +60,14 @@ export function composeServices(controller: Controller, options: {
         (provider, model, effort) => llm.get(provider).describe(model, effort));
     const deepgram = new DeepgramSettings(controller.root);
     const whisperSettings = new LocalSTTSettings(controller.root, 'whisper', options.whisperOrigin);
-    const whisper = new WhisperProvider(() => whisperSettings.address());
+    const whisper = new WhisperProvider(() => whisperSettings.metadata());
     const gigaamSettings = new LocalSTTSettings(controller.root, 'gigaam', options.gigaamOrigin);
     const gigaam = new GigaAMProvider(() => gigaamSettings.address());
     const localSTT = {
         whisper: { provider: whisper, settings: whisperSettings },
         gigaam: { provider: gigaam, settings: gigaamSettings },
     };
-    const deepgramProvider = new DeepgramProvider(deepgram, options.deepgramFetch);
+    const deepgramProvider = new DeepgramProvider(() => deepgram.connection(), options.deepgramFetch);
     const stt = new STTRegistry([deepgramProvider, whisper, gigaam]);
     const storage = new ScopedStore(controller.root);
     const pluginSettings = { read: (parts: string[]) => readPluginStorage(storage, parts) };

@@ -23,7 +23,7 @@ export interface AutomationRun {
     currentStep?: string;
     error?: string;
 }
-export type RunStep = (step: SelectedStep, meetingId: string, context: readonly ContextFragment[], signal: AbortSignal) =>
+export type RunStep = (step: StepHistory, meetingId: string, context: readonly ContextFragment[], signal: AbortSignal) =>
     Promise<readonly ContextFragment[]>;
 
 function object(value: unknown): value is Record<string, unknown> {

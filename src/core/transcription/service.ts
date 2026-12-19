@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { readJsonFile } from '../read-file';
 import { writeJsonAtomic } from '../write-json';
 import type { MeetingReader } from '../meetings/types';
-import type { STTProviders } from '../../providers/stt/types';
+import type { STTProvider, STTProviders } from '../../providers/stt/types';
 import { AppError } from '../meetings/types';
 import { openReadyFile } from '../recording/access';
 import { validTranscript, type Options, type Transcript, type TranscriptionState } from './state';
@@ -114,10 +114,20 @@ export class Transcriptions {
             return { status: 'failed' as const };
         }
     }
-    private audioVersion(id: string, audio: ReturnType<typeof openReadyFile>, endpoint: string, provider: string, model?: string) {
+    private configuration(provider: STTProvider) {
+        const snapshot = provider.snapshot?.();
+        return {
+            provider: snapshot?.provider ?? provider, endpoint: snapshot?.endpoint,
+            preferences: snapshot?.preferences ?? { language: 'ru', diarize: false },
+            connectionRevision: snapshot?.connectionRevision,
+        };
+    }
+    private audioVersion(id: string, audio: ReturnType<typeof openReadyFile>, target: ReturnType<Transcriptions['configuration']>) {
         const { dev, ino, size, mtimeMs, ctimeMs } = fstatSync(audio.fd);
+        const { endpoint, provider, preferences, connectionRevision } = target;
         return createHash('sha256').update(JSON.stringify([
-            id, audio.file.id, audio.file.name, dev, ino, size, mtimeMs, ctimeMs, endpoint, provider, model,
+            id, audio.file.id, audio.file.name, dev, ino, size, mtimeMs, ctimeMs, endpoint, provider.id, provider.model,
+            preferences.language, preferences.diarize, connectionRevision,
         ])).digest('hex');
     }
     form(id: string, providers: string[]) {
@@ -125,19 +135,19 @@ export class Transcriptions {
         const files = this.controller.getSession(id)!.files.filter(file => file.kind === 'audio' && file.status === 'ready');
         const destinations = providers.flatMap(name => {
             try {
-                const target = this.providers.get(name).snapshot?.();
-                if (!target) return [];
-                const { endpoint, provider } = target;
+                const target = this.configuration(this.providers.get(name));
+                const { endpoint, provider, preferences } = target;
+                if (!endpoint || !provider.availability().configured) return [];
                 return files.flatMap(file => {
                     try {
                         const audio = openReadyFile(this.controller, id, file.id);
                         try {
-                            const formVersion = this.audioVersion(id, audio, endpoint, provider.id, provider.model);
-                            return [{ provider: name, audioFileId: file.id, endpoint, formVersion }];
+                            const formVersion = this.audioVersion(id, audio, target);
+                            return [{ provider: name, audioFileId: file.id, endpoint, formVersion, ...preferences }];
                         } finally { closeSync(audio.fd); }
                     } catch { return []; }
                 });
-            } catch { return []; } // History stays readable with unavailable local profiles.
+            } catch { return []; } // History stays readable with unavailable providers.
         });
         return { ...this.details(state), destinations };
     }
@@ -145,13 +155,14 @@ export class Transcriptions {
         return structuredClone(this.launch(id, raw).state);
     }
 
-    async startAutomated(id: string, raw: unknown) {
-        const { state, done } = this.launch(id, raw);
+    async startAutomated(id: string, input: { provider?: string; audioFileId?: string }) {
+        const { state, done } = this.launch(id, input, true);
         await done;
-        return { status: state.status, error: state.error };
+        const { language, diarize } = state.options;
+        return { status: state.status, error: state.error, language, diarize };
     }
 
-    private launch(id: string, raw: unknown) {
+    private launch(id: string, raw: unknown, automated = false) {
         this.work.assertOpen();
         const session = this.controller.getSession(id);
         if (!session)
@@ -164,21 +175,24 @@ export class Transcriptions {
             throw new AppError(409, 'Wait for the meeting recording to complete before transcribing it.');
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
             throw new AppError(400, 'Invalid transcription options.');
-        const input = raw as Partial<Options>;
+        const input = raw as Partial<Options> & { formVersion?: unknown };
+        // Legacy clients may still send these fields. They never select job preferences.
         if (Object.keys(raw).some(key => !['provider', 'audioFileId', 'language', 'diarize', 'formVersion'].includes(key)) ||
-            (input.provider !== undefined && typeof input.provider !== 'string'))
+            (input.provider !== undefined && typeof input.provider !== 'string') ||
+            (input.language !== undefined && typeof input.language !== 'string') ||
+            (input.diarize !== undefined && typeof input.diarize !== 'boolean'))
             throw new AppError(400, 'Invalid transcription options.');
-        let provider = this.providers.get(input.provider ?? this.defaultProvider);
-        const refresh = () => new AppError(409, 'Refresh the meeting and select the audio and transcription destination again.');
-        let endpoint: string | undefined;
-        if (provider.snapshot) {
-            try { ({ provider, endpoint } = provider.snapshot()); }
-            catch { throw refresh(); }
-        } else if ('formVersion' in raw) throw refresh();
+        const selected = this.providers.get(input.provider ?? this.defaultProvider);
+        const refresh = () => new AppError(409, 'Refresh the meeting and review the audio and transcription settings again.');
+        let target: ReturnType<Transcriptions['configuration']>;
+        try { target = this.configuration(selected); }
+        catch (error) {
+            if (!automated && 'formVersion' in raw) throw refresh();
+            throw error;
+        }
+        const { provider, endpoint, preferences } = target;
         const audioFiles = session.files.filter(file => file.kind === 'audio' && file.status === 'ready');
-        const options = { provider: provider.id, model: provider.model, audioFileId: input.audioFileId ?? (audioFiles.length === 1 ? audioFiles[0].id : ''), language: input.language ?? 'ru', diarize: input.diarize ?? false };
-        if (typeof options.language !== 'string' || (!/^[a-zA-Z][a-zA-Z0-9-]{0,31}$/.test(options.language) || (provider.languages && !provider.languages.includes(options.language))) || typeof options.diarize !== 'boolean' || (options.diarize && !provider.capabilities.includes('diarization')) || typeof options.audioFileId !== 'string')
-            throw new AppError(400, 'Choose a supported language, audio file and diarization setting.');
+        const options = { provider: provider.id, model: provider.model, audioFileId: input.audioFileId ?? (audioFiles.length === 1 ? audioFiles[0].id : ''), ...preferences };
         if (!audioFiles.some(file => file.id === options.audioFileId))
             throw new AppError(400, 'Choose a finalized audio file.');
         if (!provider.availability().configured)
@@ -187,9 +201,9 @@ export class Transcriptions {
         if (previous.status === 'completed' && !previous.transcript)
             throw new AppError(409, 'The saved transcript is invalid. Check the meeting files.');
         const audio = openReadyFile(this.controller, id, options.audioFileId);
-        if (endpoint) {
+        if (!automated && (endpoint || 'formVersion' in raw)) {
             try {
-                if (!('formVersion' in raw) || raw.formVersion !== this.audioVersion(id, audio, endpoint, provider.id, provider.model))
+                if (!endpoint || input.formVersion !== this.audioVersion(id, audio, target))
                     throw refresh();
             } catch (error) {
                 closeSync(audio.fd);
@@ -200,7 +214,8 @@ export class Transcriptions {
             closeSync(audio.fd);
             throw new AppError(400, 'Audio must be nonempty and at most 2 GB.');
         }
-        const state: TranscriptionState = { status: 'processing', options, mayIncurCharges: provider.mayIncurCharges ?? false, startedAt: new Date().toISOString() };
+        const state: TranscriptionState & { options: Options } = { status: 'processing', options,
+            mayIncurCharges: provider.mayIncurCharges ?? false, startedAt: new Date().toISOString() };
         if (previous.status !== 'idle' && previous.transcript)
             state.transcript = previous.transcript;
         try {
@@ -213,7 +228,7 @@ export class Transcriptions {
         this.active.set(id, state);
         return { state, done: this.work.track(this.run(id, audio, provider, options, state)) };
     }
-    private async run(id: string, audio: ReturnType<typeof openReadyFile>, provider: import('../../providers/stt/types').STTProvider, options: Options, state: TranscriptionState) {
+    private async run(id: string, audio: ReturnType<typeof openReadyFile>, provider: STTProvider, options: Options, state: TranscriptionState) {
         const stream = createReadStream('', { fd: audio.fd, autoClose: true });
         stream.on('error', () => { });
         try {

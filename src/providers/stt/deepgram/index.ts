@@ -1,5 +1,10 @@
-import type { STTProvider, STTInput, STTResult } from '../types';
+import { createHmac, randomBytes } from 'node:crypto';
+import type { STTProvider, STTInput, STTPreferences, STTResult } from '../types';
 import { ProviderError } from '../../errors';
+
+const endpoint = 'https://api.deepgram.com/v1/listen';
+export const deepgramLanguages: readonly string[] = ['ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'uk', 'multi'];
+
 export class DeepgramProvider implements STTProvider {
     readonly id = 'deepgram';
     readonly name = 'Deepgram';
@@ -7,13 +12,26 @@ export class DeepgramProvider implements STTProvider {
     readonly mayIncurCharges = true;
     readonly configurationHint = 'Save a Deepgram API key in Settings first.';
     readonly capabilities = ['batch', 'diarization', 'timestamps'] as const;
-    readonly languages = ['ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'uk', 'multi'] as const;
-    constructor(private settings: {
-        key(): string;
-    }, private transport: typeof fetch = fetch) { }
-    availability() { return { configured: !!this.settings.key() }; }
+    readonly languages = deepgramLanguages;
+    private readonly versionKey = randomBytes(32);
+
+    constructor(private readonly connection: () => STTPreferences & { apiKey: string },
+        private readonly transport: typeof fetch = fetch) { }
+    availability() {
+        try { return { configured: !!this.connection().apiKey }; }
+        catch { return { configured: false }; }
+    }
+    snapshot() {
+        const connection = this.connection();
+        const { apiKey, language, diarize } = connection;
+        return { endpoint, provider: new DeepgramProvider(() => connection, this.transport),
+            preferences: { language, diarize },
+            connectionRevision: createHmac('sha256', this.versionKey).update(apiKey).digest('hex') };
+    }
     async transcribe(input: STTInput): Promise<STTResult> {
-        const key = this.settings.key();
+        if (!this.languages.includes(input.language))
+            throw new ProviderError(this.id, 'configuration', 'Choose a supported Deepgram language.', 400);
+        const key = this.connection().apiKey;
         if (!key)
             throw new ProviderError(this.id, 'configuration', 'Save a Deepgram API key in Settings first.', 400);
         const stream = input.audio;
@@ -21,7 +39,7 @@ export class DeepgramProvider implements STTProvider {
             const query = new URLSearchParams({ model: this.model, language: input.language, smart_format: 'true', utterances: 'true' });
             if (input.diarize)
                 query.set('diarize_model', 'latest');
-            const response = await this.transport('https://api.deepgram.com/v1/listen?' + query, {
+            const response = await this.transport(endpoint + '?' + query, {
                 method: 'POST', headers: { Authorization: 'Token ' + key, 'Content-Type': 'audio/webm', 'Content-Length': String(input.size) },
                 body: stream as unknown as BodyInit, duplex: 'half', redirect: 'error', signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(660000)]) : AbortSignal.timeout(660000),
             } as RequestInit & {

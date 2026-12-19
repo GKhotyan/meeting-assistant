@@ -165,7 +165,9 @@ test("Deepgram API keeps secrets private and checks drafts without saving them",
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
   try {
-    assert.deepEqual(await (await fetch(a.base + "/api/settings/deepgram")).json(), { configured: false });
+    const defaults = await (await fetch(a.base + "/api/settings/deepgram")).json();
+    assert.deepEqual(defaults, { configured: false, language: "ru", diarize: false,
+      languages: ["ru", "en", "de", "fr", "es", "it", "pt", "uk", "multi"] });
     assert.equal((await send("POST", {}, "/check")).status, 400);
     assert.equal((await send("PUT", { apiKey: "saved-secret" })).status, 200);
     assert.equal((await (await send("POST", { apiKey: "draft-secret" }, "/check")).json()).valid, true);
@@ -176,12 +178,18 @@ test("Deepgram API keeps secrets private and checks drafts without saving them",
       assert.equal((await send("PUT", invalid)).status, 400);
     const restored = await app(undefined, a.root, undefined, transport);
     try {
-      assert.deepEqual(await (await fetch(restored.base + "/api/settings/deepgram")).json(), { configured: true });
+      assert.deepEqual(await (await fetch(restored.base + "/api/settings/deepgram")).json(), { ...defaults, configured: true });
       const preferences = await fetch(a.base + "/api/settings", {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({botName: "Changed"})});
       assert.equal(preferences.status, 200);
-      assert.deepEqual(await (await fetch(a.base + "/api/settings/deepgram")).json(), { configured: true });
-      assert.deepEqual(await (await send("DELETE", {})).json(), { configured: false });
-      assert.deepEqual(await (await fetch(restored.base + "/api/settings/deepgram")).json(), { configured: false });
+      assert.equal((await send("PUT", { language: "auto" })).status, 400);
+      assert.equal((await send("PUT", { diarize: "true" })).status, 400);
+      assert.equal((await send("PUT", { language: "en", diarize: true })).status, 200);
+      const updated = { ...defaults, configured: true, language: "en", diarize: true };
+      assert.deepEqual(await (await fetch(restored.base + "/api/settings/deepgram")).json(), updated);
+      await send("POST", {}, "/check");
+      assert.equal(checked.at(-1), "Token saved-secret");
+      assert.deepEqual(await (await send("DELETE", {})).json(), { ...updated, configured: false });
+      assert.deepEqual(await (await fetch(restored.base + "/api/settings/deepgram")).json(), { ...updated, configured: false });
     } finally { await restored.close(); }
   } finally { await a.close(); }
 });
@@ -216,6 +224,34 @@ test("Damaged Whisper settings stay isolated from the transcription provider cat
     rmSync(a.root, { recursive: true, force: true });
   }
 });
+test("Whisper preferences accept a legacy address and persist independently of Deepgram and address reset", async t => {
+  const a = await app();
+  t.after(() => rmSync(a.root, { recursive: true, force: true }));
+  const path = "/api/settings/whisper";
+  const request = (base: string, method = "GET", data?: object) => fetch(base + path, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
+  try {
+    const defaults = await (await request(a.base)).json();
+    assert.equal(defaults.language, "ru");
+    const address = "http://127.0.0.1:18178";
+    const file = join(a.root, "settings", "whisper.json");
+    mkdirSync(join(a.root, "settings"), { recursive: true });
+    writeFileSync(file, JSON.stringify(address));
+    assert.deepEqual(await (await request(a.base)).json(), { ...defaults, address, source: "saved" });
+    assert.equal(readFileSync(file, "utf8"), JSON.stringify(address));
+    for (const data of [{ language: "multi" }, { language: "xx" }, { language: null }, { diarize: true }])
+      assert.equal((await request(a.base, "PUT", data)).status, 400);
+    assert.deepEqual(await (await request(a.base, "PUT", { language: "ja" })).json(),
+      { ...defaults, address, source: "saved", language: "ja" });
+    const restored = await app(undefined, a.root);
+    try {
+      assert.deepEqual(await (await request(restored.base)).json(), { ...defaults, address, source: "saved", language: "ja" });
+      assert.equal((await (await fetch(restored.base + "/api/settings/deepgram")).json()).language, "ru");
+      assert.deepEqual(await (await request(restored.base, "DELETE", {})).json(), { ...defaults, language: "ja" });
+    } finally { await restored.close(); }
+  } finally { await a.close(); }
+});
 test("GigaAM settings check drafts, persist independently of Whisper, and reset to the deployment address", async () => {
   const engine = createServer((req, res) => {
     const body = req.url === "/health" ? { status: "ok", model: "gigaam-v3-e2e-rnnt" } : { status: "ready" };
@@ -241,8 +277,13 @@ test("GigaAM settings check drafts, persist independently of Whisper, and reset 
     assert.deepEqual(await (await request(path)).json(), expectedFallback);
     assert.equal((await (await request(path + "/check", "POST", { address })).json()).ready, true);
     assert.deepEqual(await (await request(path)).json(), expectedFallback);
-    const whisper = { address: "http://127.0.0.1:18178", source: "saved" };
-    assert.deepEqual(await (await request("/api/settings/whisper", "PUT", { address: whisper.address })).json(), whisper);
+    const whisperAddress = "http://127.0.0.1:18178";
+    const whisper = await (await request("/api/settings/whisper", "PUT", { address: whisperAddress })).json();
+    assert.equal(whisper.address, whisperAddress);
+    assert.equal(whisper.source, "saved");
+    assert.equal(whisper.language, "ru");
+    assert.ok(whisper.languages.includes("auto"));
+    assert.equal((await request(path, "PUT", { language: "en" })).status, 400);
     assert.deepEqual(await (await request(path, "PUT", { address })).json(), { address, source: "saved" });
     assert.equal(JSON.parse(readFileSync(join(a.root, "settings", "gigaam.json"), "utf8")), address);
     const restored = await app(undefined, a.root, undefined, undefined, undefined, "invalid origin");
@@ -550,7 +591,8 @@ test('transcription API runs in background, protects uploads/deletion and suppor
     const headers={'Content-Type':'application/json'};
     await fetch(a.base+'/api/settings/deepgram',{method:'PUT',headers,body:JSON.stringify({apiKey:'fixture-key'})});
     assert.equal((await fetch(base+'/transcription',{method:'POST',headers:{...headers,Origin:'https://evil.test'},body:'{}'})).status,403);
-    const start=await fetch(base+'/transcription',{method:'POST',headers,body:'{}'});
+    const form = await (await fetch(base+'/transcription')).json();
+    const start=await fetch(base+'/transcription',{method:'POST',headers,body:JSON.stringify({formVersion:form.destinations[0].formVersion})});
     assert.equal(start.status,202); assert.equal((await start.json()).status,'processing');
     assert.equal((await fetch(base+'/transcription',{method:'POST',headers,body:'{}'})).status,409);
     assert.equal((await fetch(base,{method:'DELETE',headers})).status,409);
@@ -720,12 +762,13 @@ test('a failed transcription replacement survives restart and protected cleanup 
   const stt = 'sessions/fixture/transcription', summary = 'sessions/fixture/summary';
   await request('settings/deepgram', 'PUT', { apiKey: 'fixture-key' });
   await request('settings/ai', 'PUT', { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' });
-  await request(stt, 'POST', {}, 202);
+  await request(stt, 'POST', { formVersion: (await request(stt)).destinations[0].formVersion }, 202);
   const first = await finish(stt, 'completed');
   await request(summary, 'POST', { formVersion: (await request(summary)).formVersion }, 202);
   const original = await finish(summary, 'completed');
   const rule = { days: 1, types: ['audio'], protectAudio: true };
-  await request(stt, 'POST', { language: 'en' }, 202);
+  await request('settings/deepgram', 'PUT', { language: 'en' });
+  await request(stt, 'POST', { formVersion: (await request(stt)).destinations[0].formVersion }, 202);
   try {
     assert.equal((await request(stt)).status, 'processing');
     assert.equal((await request(summary)).stale, false);

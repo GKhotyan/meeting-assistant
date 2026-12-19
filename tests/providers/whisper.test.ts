@@ -13,7 +13,7 @@ const origin = 'http://127.0.0.1:8178';
 const sample = spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i',
     'sine=frequency=440:duration=7', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']);
 assert.equal(sample.status, 0);
-const input = () => ({ audio: Readable.from([sample.stdout]), size: sample.stdout.length, language: 'ru', diarize: false });
+const input = (language = 'ru') => ({ audio: Readable.from([sample.stdout]), size: sample.stdout.length, language, diarize: false });
 
 test('Whisper checks only the configured backend and never treats a loading model as ready', async () => {
     let requests = 0;
@@ -35,7 +35,9 @@ test('Whisper uploads PCM WAV and preserves full text, fractional segment bounda
         const form = options?.body as FormData;
         assert.equal(form.get('language'), 'ru');
         assert.equal(form.get('response_format'), 'verbose_json');
-        assert.deepEqual([...form.keys()].sort(), ['file', 'language', 'no_context', 'response_format', 'split_on_word']);
+        assert.deepEqual([...form.keys()].sort(), ['detect_language', 'file', 'language', 'no_context', 'response_format', 'split_on_word', 'translate']);
+        assert.equal(form.get('detect_language'), 'false');
+        assert.equal(form.get('translate'), 'false');
         assert.equal(form.get('split_on_word'), 'true');
         assert.equal(form.get('no_context'), 'true');
         const wav = Buffer.from(await (form.get('file') as Blob).arrayBuffer());
@@ -55,6 +57,26 @@ test('Whisper uploads PCM WAV and preserves full text, fractional segment bounda
     assert.equal(result.modelSource, 'configuration');
 });
 
+test('Whisper transcribes explicit languages and records only reported automatic detections', async () => {
+    for (const [language, reported, expected] of [
+        ['en', 'english'], ['ja', 'japanese'], ['auto', 'ukrainian', 'uk'],
+        ['auto', 'en', 'en'], ['auto'], ['auto', 'not-a-language'],
+    ]) {
+        const provider = new WhisperProvider(origin, async (_url, options) => {
+            const form = options?.body as FormData;
+            assert.equal(form.get('language'), language);
+            assert.equal(form.get('detect_language'), 'false');
+            assert.equal(form.get('translate'), 'false');
+            return Response.json({ text: 'Example transcription', language: reported });
+        });
+        const result = await provider.transcribe(input(language));
+        assert.equal(result.language, language);
+        assert.equal(result.detectedLanguage, expected);
+    }
+    const provider = new WhisperProvider(origin, async () => assert.fail('Unexpected upload'));
+    await assert.rejects(provider.transcribe(input('multi')), { status: 400 });
+    await assert.rejects(provider.transcribe({ ...input(), diarize: true }), { status: 400 });
+});
 test('Whisper rejoins native segment text before trimming display segments', async () => {
     const pieces = ['  Расп', 'ознавание', ' речи', ', Whisper', ' —', ' не', ' ошибка.  '];
     const raw = pieces.map((text, i) => ({ start: i / 2, end: (i + 1) / 2, text, tokens: [i + 1] }));

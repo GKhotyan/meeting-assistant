@@ -2,6 +2,7 @@ export interface Transcript {
     audioFileId?: string;
     audioFile: string;
     language: string;
+    detectedLanguage?: string;
     diarize: boolean;
     provider?: string;
     model: string;
@@ -39,7 +40,7 @@ function nonempty(value: unknown): value is string {
 export function validTranscript(t: Transcript) {
     return nonempty(t.audioFile) && (t.audioFileId === undefined || nonempty(t.audioFileId)) &&
         nonempty(t.model) && (t.provider === undefined || nonempty(t.provider)) &&
-        nonempty(t.language) && typeof t.diarize === 'boolean' &&
+        nonempty(t.language) && (t.detectedLanguage === undefined || nonempty(t.detectedLanguage)) && typeof t.diarize === 'boolean' &&
         nonempty(t.createdAt) && Number.isFinite(Date.parse(t.createdAt)) &&
         typeof t.text === 'string' && Array.isArray(t.segments) &&
         t.segments.every(s => s && Number.isFinite(s.start) && s.start >= 0 &&

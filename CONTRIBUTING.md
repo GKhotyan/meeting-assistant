@@ -2,7 +2,13 @@
 
 Meeting Assistant is a self-hosted modular monolith for recording, transcription and meeting summaries. Keep installation and development simple: one repository, one mandatory Compose service and explicit TypeScript contracts.
 
-Use Node.js 22+, npm and FFmpeg/ffprobe. Install dependencies with `npm ci`. Run:
+## Report an issue or suggest an improvement
+
+Search [open issues](https://github.com/GKhotyan/meeting-assistant/issues) before opening a new one. For a bug, include the commit or version, OS, deployment method, steps to reproduce, and expected and actual behavior. Use synthetic data and redact credentials, meeting links, recordings and transcripts from any logs or screenshots. For a feature request, describe the workflow and the outcome you need. For a code or documentation contribution, open a focused pull request with the relevant checks.
+
+## Local development
+
+Use Node.js 22+, Python 3 with Unix `fcntl`, npm and FFmpeg/ffprobe. Install dependencies with `npm ci`. Run:
 
 ```sh
 npm run typecheck

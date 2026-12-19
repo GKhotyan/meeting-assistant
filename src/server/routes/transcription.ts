@@ -5,7 +5,7 @@ export async function transcriptionRoutes(context: RouteContext): Promise<boolea
     const transcription = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/transcription$/);
     if (transcription) {
         if (req.method === "GET")
-            json(200, transcriptions.form(transcription[1], context.controller.readOnly ? [] : Object.keys(context.localSTT)));
+            json(200, transcriptions.form(transcription[1], context.controller.readOnly ? [] : ['deepgram', ...Object.keys(context.localSTT)]));
         else if (req.method === "POST") {
             const value = await body();
             if (context.automation.isRunning(transcription[1]))

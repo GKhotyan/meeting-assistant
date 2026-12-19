@@ -137,9 +137,8 @@
         <div class="transcription-options">
           <div class="transcription-field"><label for="transcription-provider">Provider</label><select id="transcription-provider"></select></div>
           <div class="transcription-field"><label for="transcription-file">Audio file</label><select id="transcription-file" required></select></div>
-          <div class="transcription-field"><label for="transcription-language">Audio language</label><select id="transcription-language"><option value="ru">Russian</option><option value="en">English</option><option value="de">German</option><option value="fr">French</option><option value="es">Spanish</option><option value="it">Italian</option><option value="pt">Portuguese</option><option value="uk">Ukrainian</option><option value="multi">Multilingual</option></select></div>
-          <label class="diarize-option"><input id="transcription-diarize" type="checkbox" />Identify speakers</label>
         </div>
+        <p id="transcription-configuration" class="muted" hidden></p>
         <p id="transcription-provider-note" class="muted">Choose a transcription provider. Processing continues when you leave this page.</p>
         <button id="transcription-submit" type="submit" disabled>Get transcription</button>
         <a id="transcription-settings" href="#settings" hidden>Configure Deepgram in Settings</a>
@@ -259,11 +258,15 @@
     </form>
     <form id="deepgram-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="deepgram-title" hidden>
       <h2 id="deepgram-title">Deepgram</h2>
-      <p class="muted">Configure your API key for meeting transcription.</p>
+      <p class="muted">Configure Deepgram Nova-3 for manual and scheduled transcription.</p>
       <p id="deepgram-status" class="muted" role="status">Loading key status…</p>
       <label for="deepgram-key">Deepgram API key</label>
       <div class="key-entry"><input id="deepgram-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="deepgram-help" /><button id="deepgram-toggle" class="secondary" type="button" aria-controls="deepgram-key" aria-pressed="false">Show key</button></div>
       <p id="deepgram-help" class="muted">Keys are encrypted on this server. Leave the field empty to check the saved key. Checking a new key does not save it or send recordings.</p>
+      <label for="deepgram-language">Transcription language</label>
+      <select id="deepgram-language" disabled></select>
+      <label class="automation-toggle"><input id="deepgram-diarize" type="checkbox" role="switch" aria-describedby="deepgram-diarize-help" disabled /> Speaker diarization</label>
+      <p id="deepgram-diarize-help" class="muted">Identify different speakers in the transcript.</p>
       <div class="actions"><button id="deepgram-save" type="submit" disabled>Save key</button><button id="deepgram-check" class="secondary" type="button" disabled>Check connection</button><button id="deepgram-remove" class="secondary" type="button" disabled>Remove key</button></div>
       <p id="deepgram-feedback" role="status" aria-live="polite"></p>
     </form>
@@ -271,13 +274,16 @@
       <h2 id="whisper-title">Whisper (local)</h2>
       <p class="muted">Transcribe completed recordings through your own whisper.cpp server.</p>
       <label for="whisper-address">Whisper server URL</label>
-      <input id="whisper-address" type="url" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://host.docker.internal:18178" aria-describedby="whisper-help" required disabled />
+      <input id="whisper-address" type="url" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://host.docker.internal:18178" aria-describedby="whisper-help" disabled />
       <p id="whisper-help" class="muted">Enter the address Meeting Assistant can use to reach whisper.cpp. If Meeting Assistant runs in Docker Desktop and Whisper runs directly on the same computer, use the Docker Desktop address.</p>
       <p id="whisper-loopback" class="muted" role="status" hidden>If Meeting Assistant runs in Docker, this address points to the app container itself. Use the Docker Desktop address to reach Whisper on the host computer.</p>
+      <label for="whisper-language">Transcription language</label>
+      <select id="whisper-language" aria-describedby="whisper-language-help" disabled></select>
+      <p id="whisper-language-help" class="muted">Select the expected language or let Whisper detect it automatically.</p>
       <div class="actions">
         <button id="whisper-preset" class="secondary" type="button" disabled>Use Docker Desktop address</button>
         <button id="whisper-check" class="secondary" type="button" disabled>Check connection</button>
-        <button id="whisper-save" type="submit" disabled>Save address</button>
+        <button id="whisper-save" type="submit" disabled>Save settings</button>
         <button id="whisper-reset" class="secondary" type="button" hidden>Reset address</button>
       </div>
       <p id="whisper-status" class="muted" role="status">Loading Whisper settings…</p>
@@ -285,7 +291,8 @@
     </form>
     <form id="gigaam-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="gigaam-title" hidden>
       <h2 id="gigaam-title">GigaAM-v3 (local)</h2>
-      <p class="muted">Transcribe completed Russian-language recordings through your own gigastt server.</p>
+      <p class="muted">Transcribe completed recordings through your own gigastt server.</p>
+      <p class="muted">Transcription language: Russian</p>
       <label for="gigaam-address">GigaAM-v3 server URL</label>
       <input id="gigaam-address" type="url" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://localhost:9876" aria-describedby="gigaam-help" required disabled />
       <p id="gigaam-help" class="muted">Enter the address Meeting Assistant can use to reach gigastt. If both run directly on the same computer, use http://localhost:9876. If Meeting Assistant runs in Docker Desktop and gigastt runs on the host computer, use the Docker Desktop address.</p>
