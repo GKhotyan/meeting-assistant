@@ -6,5 +6,6 @@ export class ProviderError extends AppError {
         message: string,
         status = 502,
         readonly upstreamStatus?: number,
+        readonly outcomeUnknown = false,
     ) { super(status, message); }
 }

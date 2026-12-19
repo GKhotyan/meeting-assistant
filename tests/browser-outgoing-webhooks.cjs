@@ -21,7 +21,7 @@ async function run() {
   const defaultMapping = [{ field: 'meeting_key', key: 'meeting_key' }, { field: 'summary', key: 'summary' }, { field: 'model', key: 'model' }];
   const defaultBody = { meeting_key: 'еженедельный-синк:2026-12-01', summary: text, model: 'glm-5.4' };
   const expectedMarkdown = readFileSync(join(__dirname, 'fixtures/outgoing-webhook-summary.md'), 'utf8');
-  let app, receiver, browser, release, notify;
+  let app, receiver, browser, context, release, notify;
   try {
     const savedResult = {
       text, createdAt: date, provider: 'zai', model: 'glm-5.4', prompt: '', transcriptHash: 'fixture',
@@ -60,20 +60,23 @@ async function run() {
     app = startApp();
     let origin = await listen(app);
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
-    const page = await browser.newPage({ httpCredentials: { username: 'assistant', password: 'app-fixture' } });
+    context = await browser.newContext({ httpCredentials: { username: 'assistant', password: 'app-fixture' } });
+    const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const request = (method, path, data, headers) =>
       page.request.fetch(origin + '/api/plugins/outgoing-webhooks/' + path, { method, data, headers });
-    const send = id => request('POST', 'send?meetingId=' + id, {});
+    const send = async id => request('POST', 'send?meetingId=' + id, {
+      formVersion: (await (await request('GET','status?meetingId='+id)).json()).formVersion,
+    });
     const deliveryStatus = async () => {
       const status = await request('GET', 'status?meetingId=with-summary');
       assert.equal(status.status(), 200);
       return status.json();
     };
-    const sendAgain = confirmation => request('POST', 'send-again?meetingId=with-summary', {
-      confirmRetry: true, confirmation,
+    const sendAgain = async confirmation => request('POST', 'send-again?meetingId=with-summary', {
+      confirmRetry: true, confirmation, formVersion: (await deliveryStatus()).formVersion,
     });
     const open = id => page.goto(origin + '/#meeting/' + id + '/summary');
     const card = page.locator('#plugin-settings-outgoing-webhooks');
@@ -111,7 +114,7 @@ async function run() {
     assert.doesNotMatch(await (await request('GET', 'connection')).text(), /webhook-fixture-token/);
     assert.doesNotMatch(readFileSync(join(root, 'settings/api-keys.json'), 'utf8'), /webhook-fixture-token/);
     await open('without-summary');
-    assert.equal((await (await send('without-summary')).json()).sent, false);
+    assert.equal((await send('without-summary')).status(), 409);
     await webhookTab.waitFor();
     assert.ok(await webhookTab.isDisabled());
     const summaryTab = page.getByRole('tab', { name: 'Summary', exact: true });
@@ -133,7 +136,7 @@ async function run() {
     await page.waitForFunction(() => document.getElementById('meeting-tab-plugin-outgoing-webhooks-delivery')?.disabled === false);
     await webhookTab.click();
     await sendButton.waitFor();
-    assert.equal((await request('POST', 'send?meetingId=with-summary', { summary: 'Injected' })).status(), 400);
+    assert.equal((await request('POST', 'send?meetingId=with-summary', { summary: 'Injected' })).status(), 409);
     assert.equal((await request('POST', 'send?meetingId=with-summary', {}, { Origin: 'https://other.invalid' })).status(), 403);
     const expectedRequest = { path: '/webhook/fixture', method: 'POST',
       contentType: 'application/json', apiKey: token, body: defaultBody };
@@ -271,10 +274,13 @@ async function run() {
     assert.deepEqual(calls.slice(beforeTimeout), [expectedRequest]);
 
     hold = new Promise(resolve => { release = resolve; });
+    const retryVersion = (await deliveryStatus()).formVersion;
     const retryStarted = new Promise(resolve => { notify = resolve; });
     const acceptDialog = page.waitForEvent('dialog').then(dialog => dialog.accept());
     await Promise.all([acceptDialog, retryButton.click(), retryStarted]);
-    const parallelRetry = await sendAgain(confirmation);
+    const parallelRetry = await request('POST', 'send-again?meetingId=with-summary', {
+      confirmation, confirmRetry: true, formVersion: retryVersion,
+    });
     assert.equal(parallelRetry.status(), 409);
     assert.match((await parallelRetry.json()).error, /already being sent/i);
     assert.deepEqual(calls.slice(beforeTimeout), [expectedRequest, expectedRequest]);
@@ -338,11 +344,18 @@ async function run() {
     assert.deepEqual(errors, []);
     console.log('Outgoing Webhooks browser smoke passed: payloads, persistent unconfirmed delivery, confirmed retry, concurrency and cancellation.');
   } finally {
+    const trace = message => console.log('[Webhook teardown]', Math.round(performance.now()), message);
     release?.();
+    trace('closing browser context');
+    await context?.close();
+    trace('closing browser');
     await browser?.close();
+    trace('closing app server');
     if (app?.listening) await close(app);
+    trace('closing receiver');
     if (receiver?.listening) await close(receiver);
     rmSync(root, { recursive: true, force: true });
+    trace('resources closed');
   }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

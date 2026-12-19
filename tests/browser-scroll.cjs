@@ -9,16 +9,30 @@ const { chromium } = require("playwright");
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
     const sessions = Array.from({ length: 12 }, (_, i) => ({
       id: `meeting-${i}`, meetingName: `Meeting ${i}`, botName: "Assistant",
-      createdAt: "2026-10-27T12:00:00Z", status: "completed",
+      createdAt: "2026-10-27T12:00:00Z", status: "completed", detailVersion: 1,
       files: [{ id: "audio", kind: "audio", bytes: 1048576 },
         ...Array.from({ length: 30 }, (_, n) => ({ id: `shot-${n}`, kind: "screenshot", bytes: 1024, startedAtMs: 1793103679684 + n * 5000 }))],
     }));
+    const addScreenshot = (session, id) => {
+      session.files.push({ id, kind: "screenshot", bytes: 1024, startedAtMs: Date.now() });
+      session.detailVersion++;
+    };
     let sessionRequests = 0;
+    const detailRequests = [];
     await page.route("http://scroll.test/**", async route => {
-      const path = new URL(route.request().url()).pathname;
-      if (path === "/api/sessions") {
+      const { pathname: path, searchParams } = new URL(route.request().url());
+      if (path === "/api/sessions" && searchParams.get("view") === "cards") {
         sessionRequests++;
-        return route.fulfill({ json: { sessions } });
+        const cards = sessions.map(({ files, ...card }) => card);
+        const tag = '"' + cards.map(card => card.detailVersion).join('-') + '"';
+        const headers = { ETag: tag };
+        if (route.request().headers()["if-none-match"] === tag) return route.fulfill({ status: 304, headers });
+        return route.fulfill({ headers, json: { sessions: cards } });
+      }
+      const session = sessions.find(meeting => path === "/api/sessions/" + meeting.id);
+      if (session) {
+        detailRequests.push(session.id);
+        return route.fulfill({ json: session });
       }
       if (path === "/api/plugins") return route.fulfill({ json: { plugins: [] } });
       if (path === "/api/projects") return route.fulfill({ json: { projects: [] } });
@@ -28,10 +42,17 @@ const { chromium } = require("playwright");
       return route.fulfill({ body: readFileSync(join(__dirname, "../public", file)), contentType: file.endsWith("js") ? "text/javascript" : file.endsWith("css") ? "text/css" : "text/html" });
     });
     for (const width of [1100, 390]) {
+      detailRequests.length = 0;
       await page.setViewportSize({ width, height: 800 });
       await page.goto("http://scroll.test/");
       const cards = page.locator("#sessions article");
       await cards.first().waitFor();
+      assert.deepEqual(detailRequests, [], "collapsed cards should not load manifests");
+      const first = cards.first();
+      await first.getByRole("button", { name: /^Details/ }).click();
+      const firstShots = first.locator(".screenshot-list");
+      await firstShots.locator("a").first().waitFor({ state: "attached" });
+      assert.deepEqual(detailRequests, [sessions[0].id]);
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight - 1000));
       const requestsBeforeScroll = sessionRequests;
       for (let i = 0; i < 28; i++) {
@@ -42,9 +63,12 @@ const { chromium } = require("playwright");
       assert.ok(sessionRequests > requestsBeforeScroll, "no session poll occurred during slow scrolling");
       // Force a changed response too: a new screenshot should not jump the page.
       const before = await page.evaluate(() => scrollY);
-      sessions[0].files.push({ id: `new-${width}`, kind: "screenshot", bytes: 1024, startedAtMs: Date.now() });
+      const newShot = `new-${width}`;
+      addScreenshot(sessions[0], newShot);
       await page.evaluate(() => refresh());
-      assert.equal(await cards.first().locator(".screenshot-list a").count(), sessions[0].files.length - 1);
+      await firstShots.locator(`a[href$="/files/${newShot}"]`).waitFor({ state: "attached" });
+      assert.equal(await firstShots.locator("a").count(), sessions[0].files.length - 1);
+      assert.deepEqual(detailRequests, [sessions[0].id, sessions[0].id]);
       assert.ok(Math.abs(await page.evaluate(() => scrollY) - before) <= 1, "changed meeting data moved the page");
 
       const meeting = sessions[9];
@@ -57,10 +81,12 @@ const { chromium } = require("playwright");
       await list.waitFor({ state: "visible" });
       const scrollTop = await list.evaluate(el => { el.scrollTop = 160; return el.scrollTop; });
       assert.equal(scrollTop, 160, `fixture must scroll at width ${width}`);
-      const files = meeting.files;
-      files.push({ id: `nested-${width}`, kind: "screenshot", bytes: 1024, startedAtMs: Date.now() });
+      const nestedShot = `nested-${width}`;
+      addScreenshot(meeting, nestedShot);
       await page.evaluate(() => refresh());
-      assert.equal(await list.locator("a").count(), files.length - 1);
+      await list.locator(`a[href$="/files/${nestedShot}"]`).waitFor({ state: "attached" });
+      assert.equal(await list.locator("a").count(), meeting.files.length - 1);
+      assert.deepEqual(detailRequests, [sessions[0].id, sessions[0].id, meeting.id, meeting.id]);
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
       assert.equal(await card.locator("details.screenshots").evaluate(el => el.open), true);
       assert.equal(await list.evaluate(el => el.scrollTop), scrollTop, `nested scroll changed at width ${width}`);

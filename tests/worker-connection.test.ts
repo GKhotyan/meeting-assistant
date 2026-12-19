@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,7 +41,9 @@ async function run(scenario: string, action: (message: any, child: ReturnType<ty
       if(scenario==='auth-expired')settings.markExpired();
       zoomInput={zoomRoot,zoomState:scenario==='auth-expired'?undefined:state};
     }
-    child.send({ type: "start", input: { meetingUrl: "https://zoom.us/j/12345678901", botName: "Bot", recordingMode: "audio" }, sessionDir, ...zoomInput });
+    const diskScenario = scenario.startsWith('disk-');
+    const spacePolicy = diskScenario ? { minimumFreeBytes: 64 * 1024 ** 2, finalizationReserveBytes: 32 * 1024 ** 2 } : undefined;
+    child.send({ type: "start", sessionId: 'fixture', spacePolicy, input: { meetingUrl: "https://zoom.us/j/12345678901", botName: "Bot", recordingMode: "audio" }, sessionDir, ...zoomInput });
     await exit;
     if(scenario==='auth-challenge')assert.equal(stderr, 'Zoom automatic sign-in failed: stage=verifying reason=action_required\n');
     else assert.equal(stderr, "");
@@ -56,6 +58,17 @@ async function run(scenario: string, action: (message: any, child: ReturnType<ty
       const path = join(sessionDir, scenario === 'fault-recording' ? 'recording-error.png' : 'connection-attempt-1-error.png');
       assert.equal(existsSync(path), scenario !== 'screenshot-failure');
       if (scenario !== 'screenshot-failure') assert.equal(readFileSync(path, 'utf8'), 'meeting screenshot');
+    }
+    if (diskScenario) {
+      const audio = join(sessionDir, 'audio.webm');
+      const chunk = join(sessionDir, 'audio-parts', '000000.webm');
+      assert.equal(statSync(chunk).mode & 0o777, 0o600);
+      if (scenario === 'disk-unreadable-persistent') assert.equal(existsSync(audio), false);
+      else {
+        assert.equal(statSync(audio).mode & 0o777, 0o600);
+        const decoded = spawnSync('ffmpeg', ['-v', 'error', '-xerror', '-i', audio, '-f', 'null', '-']);
+        assert.equal(decoded.status, 0, decoded.stderr.toString());
+      }
     }
     return messages;
   } finally { clearTimeout(watchdog); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); rmSync(sessionDir,{recursive:true,force:true}); }
@@ -121,3 +134,22 @@ test("real worker never rejoins after a browser crash during recording", async (
   assert.match(messages.at(-1).error, /closed unexpectedly/);
   assert.equal(messages.filter(m => m.event === "audio-stopped").length, 1);
 });
+
+test("real worker stops a recording when space drops below its growing audio reserve", async () => {
+  const messages = await run("disk-low-recording", () => {});
+  assert.ok(messages.some(m => m.status === "recording"));
+  assert.equal(messages.filter(m => m.event === "audio-stopped").length, 1);
+  assert.equal(messages.some(m => m.event === "diagnostic-screenshot"), false);
+  assert.match(messages.at(-1).error, /90 MiB available, 97 MiB required/);
+  assert.equal(messages.at(-1).files[0]?.name, "audio.webm");
+});
+
+for (const scenario of ['disk-unreadable-once', 'disk-unreadable-persistent']) {
+  test(`real worker stops through normal finalization after ${scenario}`, async () => {
+    const messages = await run(scenario, () => {});
+    assert.ok(messages.some(m => m.status === 'recording'));
+    assert.equal(messages.filter(m => m.event === 'audio-stopped').length, 1);
+    assert.match(messages.at(-1).error, /Could not check free space/);
+    assert.equal(messages.at(-1).files.length, scenario === 'disk-unreadable-once' ? 1 : 0);
+  });
+}

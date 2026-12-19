@@ -1,5 +1,6 @@
-import { statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonAtomic } from "../write-json";
 import type { RecordingFile } from "../meetings/types";
 export async function recordScreenshots(dir: string, capture: (path: string) => Promise<unknown>, options: {
     intervalMs?: number;
@@ -14,10 +15,15 @@ export async function recordScreenshots(dir: string, capture: (path: string) => 
         const startedAtMs = Date.now();
         const id = `screenshot-${String(files.length).padStart(6, "0")}`;
         const name = `${id}-${startedAtMs}.jpg`;
+        const path = join(dir, name);
+        const partial = path + ".partial";
+        closeSync(openSync(partial, "wx", 0o600));
         try {
-            await capture(join(dir, name));
+            await capture(partial);
         }
         catch (error) {
+            // We own this unfinished screenshot, and it has no audio recovery data.
+            try { unlinkSync(partial); } catch { /* Preserve the capture error. */ }
             // Font loading can stall while Zoom itself and audio remain healthy.
             // Skip only this capture; the normal interval will retry without overlap.
             if (error instanceof Error && error.name === "TimeoutError" &&
@@ -30,14 +36,15 @@ export async function recordScreenshots(dir: string, capture: (path: string) => 
         }
         const endedAtMs = Date.now();
         const audioOffsetMs = options.audioStartedAtMs === undefined ? undefined : startedAtMs - options.audioStartedAtMs;
-        writeFileSync(join(dir, name + ".json"), JSON.stringify({
+        writeJsonAtomic(path + ".json", {
             screenshot: name,
             capturedAt: new Date(startedAtMs).toISOString(),
             capturedAtMs: startedAtMs,
             captureCompletedAtMs: endedAtMs,
             audioStartedAtMs: options.audioStartedAtMs,
             audioOffsetMs,
-        }, null, 2), { flag: "wx", mode: 0o600 });
+        });
+        renameSync(partial, path);
         files.push({ id, name, kind: "screenshot", status: "ready", startedAtMs,
             endedAtMs, audioOffsetMs, bytes: statSync(join(dir, name)).size });
     }

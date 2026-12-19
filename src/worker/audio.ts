@@ -1,16 +1,22 @@
 import type { Page } from "playwright";
 import { join } from "node:path";
+import { ffmpegEnvironment } from "../infrastructure/recording-environment";
+import type { RecordingSpacePolicy } from "../core/recording/space";
 import { AudioWriter } from "../core/recording/writer";
 export async function createAudioRecorder(
   page: Page,
   dir: string,
   onFault: (e: Error) => void,
+  sessionId?: string,
+  policy?: RecordingSpacePolicy,
+  storageLocks?: number[],
 ) {
-  const writer = new AudioWriter(dir);
+  const writer = new AudioWriter(dir, { sessionId, policy, storageLocks, env: ffmpegEnvironment(false) });
   let writeError: Error | undefined;
   await page.exposeFunction(
     "__eaChunk",
     (chunk: { chunkSeq: number; base64: string }) => {
+      if (writeError) return false;
       try {
         writer.append(chunk.chunkSeq, Buffer.from(chunk.base64, "base64"));
         return true;
@@ -70,7 +76,8 @@ export async function createAudioRecorder(
   writer.startedAtMs = Date.now();
   return {
     startedAtMs: writer.startedAtMs,
-    async stop() {
+    get chunkBytes() { return writer.chunkBytes; },
+    async stop(otherCapturesStopped?: Promise<unknown>) {
       if (!page.isClosed())
         await page.evaluate(async () => {
           const w = window as any;
@@ -80,6 +87,7 @@ export async function createAudioRecorder(
           await w.__eaAudioContext?.close();
         });
       if (writeError) throw writeError;
+      await otherCapturesStopped;
       return writer.finalize();
     },
   };

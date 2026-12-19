@@ -4,6 +4,7 @@
  * Upstream file: core/meetings/modules/remote-browser/src/browser.ts
  * Modified for Meeting Assistant, 2026-10-26:
  * Remove the session-store dependency and require a caller-owned browser profile directory.
+ * The caller also supplies the Chromium process environment.
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
 /**
@@ -30,7 +31,7 @@ chromium.use(StealthPlugin());
 export interface LaunchPersistentOptions {
   /** Chromium profile directory owned by the caller. */
   dataDir: string;
-  display?: string;
+  env: Record<string, string>;
   viewport?: {width:number;height:number};
   /** Launch flags — getBrowserSessionArgs() (VNC) or getAuthenticatedBrowserArgs() (bot). */
   args: string[];
@@ -52,7 +53,7 @@ export async function launchPersistentBrowser(
     ignoreDefaultArgs: ['--enable-automation'],
     args: opts.args,
     viewport: opts.viewport ?? null,
-    ...(opts.display ? {env:{...process.env, DISPLAY:opts.display}} : {}),
+    env: opts.env,
     locale,
   });
   // Anti-detection the stealth plugin misses under playwright-extra. Measured live (with stealth

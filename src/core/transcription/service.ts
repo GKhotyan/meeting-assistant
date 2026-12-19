@@ -1,7 +1,10 @@
+import { WorkLifecycle, untilCancelled } from '../work-lifecycle';
 import type { EventSink } from '../../plugin-sdk/events';
-import { constants, createReadStream, closeSync, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, closeSync, fstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { readJsonFile } from '../read-file';
+import { writeJsonAtomic } from '../write-json';
 import type { MeetingReader } from '../meetings/types';
 import type { STTProviders } from '../../providers/stt/types';
 import { AppError } from '../meetings/types';
@@ -10,18 +13,32 @@ import { validTranscript, type Options, type Transcript, type TranscriptionState
 import { assessTranscript, transcriptFingerprint } from '../summary/source';
 export type { Transcript, TranscriptionState } from './state';
 
+// Allow normalized timed segments and attempt metadata beyond the 64 MiB wire limit.
+const maxBytes = 128 * 1024 * 1024;
+
+function validAttempt(state: TranscriptionState) {
+    if (!state || !['idle', 'processing', 'completed', 'failed', 'interrupted'].includes(state.status)) return false;
+    const { options, startedAt, error, mayIncurCharges } = state;
+    return (error === undefined || typeof error === 'string') &&
+        (startedAt === undefined || (typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)))) &&
+        (mayIncurCharges === undefined || typeof mayIncurCharges === 'boolean') &&
+        (options === undefined || (options && typeof options === 'object' && !Array.isArray(options) &&
+            (options.provider === undefined || typeof options.provider === 'string') &&
+            (options.model === undefined || typeof options.model === 'string') &&
+            (options.audioFileId === undefined || typeof options.audioFileId === 'string') &&
+            typeof options.language === 'string' && typeof options.diarize === 'boolean'));
+}
+
 export class Transcriptions {
     private active = new Map<string, TranscriptionState>();
-    constructor(private controller: MeetingReader, private providers: STTProviders, private defaultProvider: string, private events?: EventSink) { }
+    constructor(private controller: MeetingReader, private providers: STTProviders, private defaultProvider: string, private events?: EventSink, private work = new WorkLifecycle()) { }
     private path(id: string) {
         if (!(this.controller.hasSession?.(id) ?? this.controller.getSession(id)))
             throw new AppError(404, 'Session not found');
         return join(this.controller.getSessionDirectory(id), 'transcription.json');
     }
     private save(id: string, state: TranscriptionState) {
-        const path = this.path(id), temporary = path + '.' + randomUUID() + '.tmp';
-        writeFileSync(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
-        renameSync(temporary, path);
+        writeJsonAtomic(this.path(id), state, { compact: true, maxBytes, durable: state.status === 'processing' });
     }
     isRunning(id: string) { return this.active.has(id); }
     isBusy() { return this.active.size > 0; }
@@ -41,25 +58,21 @@ export class Transcriptions {
         const active = this.active.get(id);
         if (active)
             return structuredClone(active);
-        let fd: number | undefined;
-        let state: TranscriptionState;
         try {
-            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-            if (!fstatSync(fd).isFile()) throw Error();
-            state = JSON.parse(readFileSync(fd, 'utf8'));
-            if (!state || !['idle', 'processing', 'completed', 'failed', 'interrupted'].includes(state.status))
+            const state: TranscriptionState = readJsonFile(path, maxBytes);
+            if (!validAttempt(state) || (state.status === 'idle' && state.transcript !== undefined)) throw Error();
+            if (state.transcript !== undefined && (!state.transcript || !validTranscript(state.transcript))) {
+                // Keep the existing unavailable card without exposing malformed data to plugins.
+                if (state.status === 'completed') return { status: 'completed' };
                 throw Error();
+            }
+            return state;
         }
         catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT')
                 return { status: 'idle' };
             throw new AppError(409, 'Cannot read the saved transcription. Check the meeting files.');
         }
-        finally {
-            if (fd !== undefined)
-                closeSync(fd);
-        }
-        return state;
     }
     get(id: string): TranscriptionState {
         const state = this.read(id);
@@ -68,7 +81,10 @@ export class Transcriptions {
             state.error = state.mayIncurCharges === false
                 ? 'The server restarted during transcription. Start a new transcription to try again.'
                 : 'The server restarted during transcription. The provider may have processed and charged for this audio. Check before submitting again; no automatic retry was made.';
-            this.save(id, state);
+            if (!this.controller.recoveryPending?.(id)) {
+                try { this.save(id, state); }
+                catch { state.error += ' Could not save the interrupted status. Check storage before retrying.'; }
+            }
         }
         return state;
     }
@@ -80,7 +96,7 @@ export class Transcriptions {
             return { ...state, transcript: input.displayTranscript, summaryUnavailable: input.error };
         if (state.status === 'failed' || state.status === 'interrupted')
             return { ...state, previousTranscriptHash: transcriptFingerprint(input.transcript) };
-        return state;
+        return { ...state, sourceHash: transcriptFingerprint(input.transcript) };
     }
     displayStatus(state: TranscriptionState) {
         if (state.status === 'completed' && (!state.transcript || !validTranscript(state.transcript)))
@@ -98,10 +114,50 @@ export class Transcriptions {
             return { status: 'failed' as const };
         }
     }
+    private audioVersion(id: string, audio: ReturnType<typeof openReadyFile>, endpoint: string, provider: string, model?: string) {
+        const { dev, ino, size, mtimeMs, ctimeMs } = fstatSync(audio.fd);
+        return createHash('sha256').update(JSON.stringify([
+            id, audio.file.id, audio.file.name, dev, ino, size, mtimeMs, ctimeMs, endpoint, provider, model,
+        ])).digest('hex');
+    }
+    form(id: string, providers: string[]) {
+        const state = this.get(id);
+        const files = this.controller.getSession(id)!.files.filter(file => file.kind === 'audio' && file.status === 'ready');
+        const destinations = providers.flatMap(name => {
+            try {
+                const target = this.providers.get(name).snapshot?.();
+                if (!target) return [];
+                const { endpoint, provider } = target;
+                return files.flatMap(file => {
+                    try {
+                        const audio = openReadyFile(this.controller, id, file.id);
+                        try {
+                            const formVersion = this.audioVersion(id, audio, endpoint, provider.id, provider.model);
+                            return [{ provider: name, audioFileId: file.id, endpoint, formVersion }];
+                        } finally { closeSync(audio.fd); }
+                    } catch { return []; }
+                });
+            } catch { return []; } // History stays readable with unavailable local profiles.
+        });
+        return { ...this.details(state), destinations };
+    }
     start(id: string, raw: unknown): TranscriptionState {
+        return structuredClone(this.launch(id, raw).state);
+    }
+
+    async startAutomated(id: string, raw: unknown) {
+        const { state, done } = this.launch(id, raw);
+        await done;
+        return { status: state.status, error: state.error };
+    }
+
+    private launch(id: string, raw: unknown) {
+        this.work.assertOpen();
         const session = this.controller.getSession(id);
         if (!session)
             throw new AppError(404, 'Session not found');
+        if (this.controller.recoveryPending?.(id))
+            throw new AppError(409, 'Meeting recovery is pending. Check storage and restart the server.');
         if (this.active.size)
             throw new AppError(409, 'A transcription is already in progress. Wait for it to finish.');
         if (session.status !== 'completed')
@@ -109,10 +165,16 @@ export class Transcriptions {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
             throw new AppError(400, 'Invalid transcription options.');
         const input = raw as Partial<Options>;
-        if (Object.keys(raw).some(key => !['provider', 'audioFileId', 'language', 'diarize'].includes(key)) ||
+        if (Object.keys(raw).some(key => !['provider', 'audioFileId', 'language', 'diarize', 'formVersion'].includes(key)) ||
             (input.provider !== undefined && typeof input.provider !== 'string'))
             throw new AppError(400, 'Invalid transcription options.');
-        const provider = this.providers.get(input.provider ?? this.defaultProvider);
+        let provider = this.providers.get(input.provider ?? this.defaultProvider);
+        const refresh = () => new AppError(409, 'Refresh the meeting and select the audio and transcription destination again.');
+        let endpoint: string | undefined;
+        if (provider.snapshot) {
+            try { ({ provider, endpoint } = provider.snapshot()); }
+            catch { throw refresh(); }
+        } else if ('formVersion' in raw) throw refresh();
         const audioFiles = session.files.filter(file => file.kind === 'audio' && file.status === 'ready');
         const options = { provider: provider.id, model: provider.model, audioFileId: input.audioFileId ?? (audioFiles.length === 1 ? audioFiles[0].id : ''), language: input.language ?? 'ru', diarize: input.diarize ?? false };
         if (typeof options.language !== 'string' || (!/^[a-zA-Z][a-zA-Z0-9-]{0,31}$/.test(options.language) || (provider.languages && !provider.languages.includes(options.language))) || typeof options.diarize !== 'boolean' || (options.diarize && !provider.capabilities.includes('diarization')) || typeof options.audioFileId !== 'string')
@@ -122,7 +184,18 @@ export class Transcriptions {
         if (!provider.availability().configured)
             throw new AppError(400, provider.configurationHint ?? 'Configure the selected transcription provider in the installation settings first.');
         const previous = this.get(id);
+        if (previous.status === 'completed' && !previous.transcript)
+            throw new AppError(409, 'The saved transcript is invalid. Check the meeting files.');
         const audio = openReadyFile(this.controller, id, options.audioFileId);
+        if (endpoint) {
+            try {
+                if (!('formVersion' in raw) || raw.formVersion !== this.audioVersion(id, audio, endpoint, provider.id, provider.model))
+                    throw refresh();
+            } catch (error) {
+                closeSync(audio.fd);
+                throw error;
+            }
+        }
         if (audio.size <= 0 || audio.size > 2000000000) {
             closeSync(audio.fd);
             throw new AppError(400, 'Audio must be nonempty and at most 2 GB.');
@@ -138,20 +211,27 @@ export class Transcriptions {
             throw error;
         }
         this.active.set(id, state);
-        void this.run(id, audio, provider, options, state);
-        return structuredClone(state);
+        return { state, done: this.work.track(this.run(id, audio, provider, options, state)) };
     }
     private async run(id: string, audio: ReturnType<typeof openReadyFile>, provider: import('../../providers/stt/types').STTProvider, options: Options, state: TranscriptionState) {
         const stream = createReadStream('', { fd: audio.fd, autoClose: true });
         stream.on('error', () => { });
         try {
-            const result = await provider.transcribe({ audio: stream, size: audio.size, language: options.language, diarize: options.diarize });
+            const signal = this.work.cancellation;
+            // Abort releases the audio stream and records interruption immediately.
+            // Keep the transport tracked until its own decoder and temporary files are closed.
+            const request = this.work.track(provider.transcribe({
+                audio: stream, size: audio.size, language: options.language, diarize: options.diarize,
+                signal, stopping: this.work.stopping,
+            }));
+            const result = await untilCancelled(request, signal);
             const transcript: Transcript = { ...options, audioFile: audio.file.name, ...result, modelSource: (result as typeof result & {modelSource?: 'configuration' | 'response'}).modelSource };
             if (!validTranscript(transcript))
                 throw new AppError(400, 'The provider returned an invalid transcript. Check the transcription service before trying again.');
             // Preserve the previous result if writing the replacement fails.
             const completed: TranscriptionState = { ...state, status: 'completed', transcript };
-            this.save(id, completed);
+            try { this.save(id, completed); }
+            catch { throw new AppError(409, 'Could not save the new transcript. Check storage before retrying. Provider charges may apply.'); }
             Object.assign(state, completed);
             try {
                 void this.events?.dispatch({ type: 'transcript.completed', meetingId: id, occurredAt: new Date().toISOString() }).catch(() => { });
@@ -159,7 +239,13 @@ export class Transcriptions {
             catch { }
         }
         catch (error) {
-            const failed: TranscriptionState = { ...state, status: 'failed', error: error instanceof AppError ? error.message : 'Transcription failed. Check the provider connection and the audio file.' };
+            const interrupted = this.work.stopping.aborted;
+            const message = interrupted
+                ? 'Transcription was interrupted during shutdown. No automatic retry was made.' +
+                    (state.mayIncurCharges ? ' The provider may have processed and charged for this audio.' : '')
+                : error instanceof AppError ? error.message : 'Transcription failed. Check the provider connection and the audio file.';
+            const failed: TranscriptionState = { ...state, status: interrupted ? 'interrupted' : 'failed', error: message };
+            Object.assign(state, failed);
             try {
                 this.save(id, failed);
             }

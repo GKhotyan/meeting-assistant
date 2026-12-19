@@ -156,7 +156,7 @@ async function run() {
     await scenario.selectOption('jira-issue-timeline');
     await add('core:summary');
     await add('jira:issues');
-    await block.getByRole('button', { name: 'Move Fetch Jira issues up' }).click();
+    await block.getByRole('button', { name: 'Move Fetch Jira issues from screenshots up' }).click();
     await add('outgoing-webhooks:send');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -164,7 +164,7 @@ async function run() {
     const workflow = scheduler.list()[0].automation;
     assert.deepEqual(workflow.steps, [{ id: 'core:deepgram' }, { id: 'screen-ocr:analyze', choice: 'jira-issue-timeline' },
       { id: 'jira:issues' }, { id: 'core:summary' }, { id: 'outgoing-webhooks:send' }]);
-    const overview = card.getByText('Automation: Deepgram transcription → Screen OCR (Jira issue timeline) → Fetch Jira issues → Generate summary → Send summary to n8n', { exact: true });
+    const overview = card.getByText('Automation: Deepgram transcription → Screen OCR (Jira issue timeline) → Fetch Jira issues from screenshots → Generate summary → Send summary to n8n', { exact: true });
     await overview.waitFor();
     assert.equal(await overview.evaluate(line => getComputedStyle(line).whiteSpace), 'nowrap');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -283,7 +283,7 @@ async function run() {
     await card.getByText('Automation: Off', { exact: true }).waitFor();
     await card.getByRole('button', { name: 'Edit', exact: true }).click();
     if (!(await picker.isVisible())) await block.locator('summary').click();
-    for (const step of ['Screen OCR', 'Fetch Jira issues', 'Send summary to n8n'])
+    for (const step of ['Screen OCR', 'Fetch Jira issues from screenshots', 'Send summary to n8n'])
       await block.getByRole('button', { name: 'Remove ' + step, exact: true }).click();
     await add('ai-screen-analysis:analyze');
     assert.equal(await scenario.inputValue(), 'jira-issue-keys');
@@ -317,6 +317,13 @@ async function run() {
     const finishedStatus = automationStatus.filter({ hasText: /^Automation · (Completed|Failed|Interrupted)(?: · |$)/ });
     await finishedStatus.waitFor();
     assert.equal(await finishedStatus.textContent(), 'Automation · Completed');
+    const history = page.locator('#automation-history');
+    await history.locator('summary').click();
+    const rows = await history.locator('li').allTextContents();
+    assert.equal(rows.length, 3);
+    assert.match(rows[0], /Completed.*deepgram.*nova-3/);
+    assert.match(rows[1], /jira-issue-keys.*Completed.*zai.*glm-5.3-flash.*Instructions/);
+    assert.match(rows[2], /Completed.*zai.*glm-5.3-flashx.*low/);
     const weights = new Map(await tabWeights());
     assert.equal(weights.get('AI Screen Analysis'), 750);
     assert.equal(weights.get('OCR'), 400);

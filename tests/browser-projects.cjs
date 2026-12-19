@@ -376,7 +376,8 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await page.locator('#overview-feedback').filter({ hasText: /try again|failed|could not/i }).waitFor();
     const success = await generateAndWait();
     assert.ok(success.ok());
-    assert.deepEqual(success.request().postDataJSON(), { start: startInstant, end: endInstant, question: statusQuestion });
+    assert.match(success.request().postDataJSON().formVersion,/^[a-f0-9]{64}$/);
+    assert.deepEqual(success.request().postDataJSON(), { formVersion:success.request().postDataJSON().formVersion, start: startInstant, end: endInstant, question: statusQuestion });
     const firstSaved=(await success.json()).historyEntry;
     const historyList=page.locator('#overview-history-list');
     const rows=historyList.locator('.overview-history-entry');
@@ -413,7 +414,8 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     assert.equal(await row(secondSaved.id).locator('.overview-history-toggle').getAttribute('aria-expanded'),'true');
     assert.equal(await active().locator('.overview-answer').innerText(),blockersAnswer);
     checkPrompt(prompts[2],[weekly,adHoc,next],blockersQuestion);
-    assert.deepEqual(overviewRequests.at(-1),{start:startInstant,end:'2026-03-10T04:00:00.000Z',question:blockersQuestion});
+    assert.match(overviewRequests.at(-1).formVersion,/^[a-f0-9]{64}$/);
+    assert.deepEqual(overviewRequests.at(-1),{formVersion:overviewRequests.at(-1).formVersion,start:startInstant,end:'2026-03-10T04:00:00.000Z',question:blockersQuestion});
     const period1=row(firstSaved.id).locator('.overview-history-period'), period2=row(secondSaved.id).locator('.overview-history-period');
     assert.equal(await period1.getAttribute('data-start'),startInstant);
     assert.equal(await period1.getAttribute('data-end'),endInstant);

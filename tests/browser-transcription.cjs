@@ -46,7 +46,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     if(fail)return route.fulfill({status:409,json:{error:'Another transcription is already in progress.'}});
     state={status:'processing',options:req.postDataJSON(),...(state.transcript?{transcript:state.transcript}:{})};
    }else if(delayGet){const pending=delayGet;delayGet=null;const snapshot=state;await pending;return route.fulfill({json:snapshot});}
-   return route.fulfill({status:req.method()==='POST'?202:200,json:state});
+   return route.fulfill({status:req.method()==='POST'?202:200,json:{...state,destinations:['whisper','gigaam'].map(provider=>({provider,audioFileId:'audio',endpoint:'https://fixture.invalid',formVersion:provider}))}});
   }
   if(path.includes('/files/'))return route.fulfill({body:wav,contentType:'audio/wav'});
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -173,7 +173,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   assert.equal(await page.getByLabel('Identify speakers').isChecked(),false);
   await page.getByRole('button',{name:'Transcribe again',exact:true}).click();
   await page.getByText('Transcribing audio…',{exact:true}).waitFor();
-  assert.deepEqual(submissions.at(-1),{provider:'gigaam',audioFileId:'audio',language:'ru',diarize:false});
+  assert.deepEqual(submissions.at(-1),{formVersion:'gigaam',provider:'gigaam',audioFileId:'audio',language:'ru',diarize:false});
   state={status:'completed',options:state.options,transcript:{
    ...transcript,provider:'gigaam',model:'gigaam-v3-e2e-rnnt',diarize:false,
    segments:[{start:1.2,end:3,text:transcript.text}],

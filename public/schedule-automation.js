@@ -132,13 +132,28 @@ const ScheduleAutomation = (() => {
     setBusy(busy) { element('automation-controls').disabled = busy; },
     renderRun(run) {
       const status = element('meeting-automation');
+      const history = element('automation-history');
+      history.hidden = !run?.steps;
+      if (history.hidden) history.open = false;
       status.hidden = !run;
       if (!run) return;
-      const labels = { queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted' };
+      const labels = { planned: 'Planned', not_started: 'Not started', queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted' };
       const message = 'Automation · ' + labels[run.status] + (run.currentStep ? ' · ' + label(run.currentStep) : '') +
         (run.error ? ' · ' + run.error : '');
       if (status.textContent !== message) status.textContent = message;
-      status.classList.toggle('error', ['failed', 'interrupted'].includes(run.status));
+      status.classList.toggle('error', ['failed', 'interrupted', 'not_started'].includes(run.status));
+      if (run.steps) {
+        history.querySelector('p').textContent = ['Planned ' + new Date(run.plannedAt).toLocaleString(),
+          run.scheduleRevision && 'Schedule version ' + run.scheduleRevision.slice(0, 12)].filter(Boolean).join(' · ');
+        history.querySelector('ol').replaceChildren(...run.steps.map(step => {
+          const item = document.createElement('li');
+          item.textContent = [label(step.id), step.choice, labels[step.status], step.provider, step.model,
+            step.effort, step.language, step.instructionsRevision && 'Instructions ' + step.instructionsRevision.slice(0, 12),
+            step.startedAt && new Date(step.startedAt).toLocaleString(),
+            step.endedAt && new Date(step.endedAt).toLocaleString()].filter(Boolean).join(' · ');
+          return item;
+        }));
+      }
     },
   };
 })();

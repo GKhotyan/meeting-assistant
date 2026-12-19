@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmdirSync, readFileSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Scheduler, nextOccurrence } from "../src/core/scheduling/schedules";
@@ -116,17 +116,17 @@ test("paused rules never launch and failed starts do not leak private links in s
   assert.equal(JSON.stringify(rows.map(r => r.lastRun)).includes("private"), false);
 });
 
-test("a failed occurrence claim does not launch or advance the rule and the next tick can retry", async () => {
+test("a failed occurrence claim does not launch or advance the rule and the next tick can retry", async t => {
   const a = setup();
   a.scheduler.create(rule);
   a.setTime("2026-10-26T07:00:10Z");
-  const blocked = join(a.root, "schedules.json.tmp");
-  mkdirSync(blocked);
+  const fault = t.mock.method(fs, 'renameSync', () => { throw Error('disk full'); });
   await assert.rejects(a.scheduler.tick());
   assert.equal(a.calls.length, 0);
   assert.equal(a.scheduler.list()[0].nextRunAt, "2026-10-26T07:00:00.000Z");
   assert.equal(a.scheduler.list()[0].lastRun, undefined);
-  rmdirSync(blocked);
+  assert.deepEqual(fs.readdirSync(a.root), ['schedules.json']);
+  fault.mock.restore();
   await a.scheduler.tick();
   assert.equal(a.calls.length, 1);
   assert.equal(a.scheduler.list()[0].lastRun?.status, "started");
@@ -219,4 +219,42 @@ test("D11 a sign-in conflict fails the scheduled launch safely without retry", a
   assert.match(run.reason!, /Zoom.*credentials/i);
   assert.doesNotMatch(run.reason!, /private|another meeting/i);
   assert.equal(a.calls.length, 1);
+});
+
+test('R07 a pre-existing fixed temporary link is never followed or replaced', () => {
+  const a = setup();
+  const target = join(a.root, 'sentinel');
+  writeFileSync(target, 'protected');
+  fs.symlinkSync(target, join(a.root, 'schedules.json.tmp'));
+  a.scheduler.create(rule);
+  assert.equal(readFileSync(target, 'utf8'), 'protected');
+  assert.ok(fs.lstatSync(join(a.root, 'schedules.json.tmp')).isSymbolicLink());
+});
+
+test('R07 after rename a failed directory sync prevents launch and keeps the advanced claim', async t => {
+  const a = setup();
+  a.scheduler.create(rule);
+  a.setTime('2026-10-26T07:00:10Z');
+  const sync = fs.fsyncSync;
+  const fault = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+    if (fs.fstatSync(fd).isDirectory()) throw Error('sync failure');
+    sync(fd);
+  });
+  await assert.rejects(a.scheduler.tick());
+  fault.mock.restore();
+  await a.scheduler.tick();
+  await new Scheduler(a.root, a.controller, a.now).tick();
+  assert.equal(a.calls.length, 0);
+  assert.equal(a.scheduler.list()[0].nextRunAt, JSON.parse(readFileSync(join(a.root, 'schedules.json'), 'utf8'))[0].nextRunAt);
+});
+
+test('R07 corrupt nextRunAt cannot turn into an immediately due meeting', async () => {
+  const a = setup();
+  const saved = a.scheduler.create(rule);
+  const bytes = JSON.stringify([{ ...saved, nextRunAt: 'not a date' }]);
+  const path = join(a.root, 'schedules.json');
+  writeFileSync(path, bytes);
+  await new Scheduler(a.root, a.controller, a.now).tick();
+  assert.equal(a.calls.length, 0);
+  assert.equal(readFileSync(path, 'utf8'), bytes);
 });

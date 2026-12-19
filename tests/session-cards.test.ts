@@ -61,7 +61,7 @@ test('unchanged cards and prompt edits reuse derived file data, including legacy
     const { controller, schedules, card } = await fixture(t);
     const first = await card();
     assert.equal(first.summary.stale, false);
-    const reads = t.mock.method(fs, 'readFileSync');
+    const reads = t.mock.method(fs, 'readSync');
     assert.deepEqual(await card(), first);
     assert.equal(reads.mock.callCount(), 0);
     controller.associateSchedule('one', 'rule', 'legacy-summary');
@@ -80,7 +80,7 @@ test('unchanged cards and prompt edits reuse derived file data, including legacy
 test('cards invalidate only the changed file, reject symlinks, recover and remove deleted meetings', async t => {
     const { dir, controller, card, write, result, transcript, url } = await fixture(t);
     assert.equal((await card()).summary.stale, false);
-    const reads = t.mock.method(fs, 'readFileSync');
+    const reads = t.mock.method(fs, 'readSync');
     const changed = { ...transcript, text: 'other' };
     write('transcription', { status: 'completed', transcript: changed });
     assert.equal((await card()).summary.stale, true);

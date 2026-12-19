@@ -1,3 +1,4 @@
+import { ConfigurationLoadError } from '../core/configuration-load';
 import { parsePublicOrigin } from './access';
 import { storageRoutes } from './routes/storage';
 import { projectsRoutes } from './routes/projects';
@@ -26,6 +27,9 @@ export function createApp(
   const services = options.services ?? composeServices(controller, {...options,schedules:()=>options.scheduler?.list()??[]});
   const {ai,deepgram,localSTT,transcriptions,summaries,overviews,plugins,zoom} = services;
 
+  const checkAdmission = () => {
+    if (services.stopping.aborted) throw new AppError(503, 'The server is shutting down.');
+  };
   const publicUrl = parsePublicOrigin(options.publicOrigin);
   const server=createServer(async (req, res) => {
     try {
@@ -44,6 +48,7 @@ export function createApp(
         });
         res.end(JSON.stringify(data));
       };
+      checkAdmission();
       if (path === "/health" && req.method === "GET") {
         json(200, { status: "ok" });
         return;
@@ -95,6 +100,7 @@ export function createApp(
           if (bytes > limit) throw new AppError(413, "Request body is too large");
           chunks.push(chunk);
         }
+        checkAdmission();
         try {
           return JSON.parse(Buffer.concat(chunks).toString() || "{}");
         } catch {
@@ -102,9 +108,21 @@ export function createApp(
         }
       };
       await services.ready;
+      checkAdmission();
+      if (controller.readOnly) {
+        const readOnly = controller.readOnly;
+        if (req.method !== 'GET') throw new AppError(503, readOnly);
+        if (path === '/api/schedules') return json(200, { schedules: [], readOnly });
+        if (path === '/api/plugins') return json(200, { plugins: [], readOnly });
+        // Only archive reads reach the regular handlers. In particular no plugin
+        // callbacks, credential metadata, cleanup previews or provider discovery.
+        if (path.startsWith('/api/') &&
+            !/^\/api\/sessions(?:\/[a-zA-Z0-9-]+(?:\/(?:transcription|summary(?:\/download)?|storage|files\/[a-zA-Z0-9-]+))?)?$/.test(path))
+          throw new AppError(503, readOnly);
+      }
       if (await pluginRoutes({path,method:req.method??'',url,body,json,plugins,automation:services.automation})) return;
       if (path === '/api/providers' && req.method === 'GET') {json(200,{stt:services.stt.list(),llm:services.llm.list()});return;}
-      const context={sessionCards:services.sessionCards,path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,llm:services.llm,compatibleModels:services.compatibleModels,llmUsage:services.llmUsage,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,storageSettings:services.storageSettings,deleteMeeting:services.deleteMeeting};
+      const context={imageProvider:services.imageProvider,sessionCards:services.sessionCards,path,req,res,url,publicUrl,body,json,controller,zoom,options,ai,llm:services.llm,compatibleModels:services.compatibleModels,llmUsage:services.llmUsage,deepgram,localSTT,transcriptions,summaries,overviews,plugins,automation:services.automation,cleanup:services.cleanup,measureStorage:services.measureStorage,storageSettings:services.storageSettings,deleteMeeting:services.deleteMeeting};
       if (await storageRoutes(context)) return;
       if (await settingsRoutes(context)) return;
       if (await projectsRoutes(context)) return;
@@ -163,15 +181,17 @@ export function createApp(
       res.end(
         JSON.stringify({
           error:
-            status === 500
+            status === 500 && !(e instanceof ConfigurationLoadError)
               ? "Internal error. Check the server logs."
               : (e as Error).message,
         }),
       );
       if (status === 500)
-        console.error("HTTP request failed:", (e as Error).name);
+        console.error(e instanceof ConfigurationLoadError ? e.message : "HTTP request failed.");
     }
   });
-  server.on('close',()=>{void services.close();});
+  server.on('close', () => {
+    if (!services.stopping.aborted) void services.close().catch(() => console.error('Service shutdown failed'));
+  });
   return server;
 }

@@ -1,5 +1,7 @@
-import { createHash } from 'node:crypto';
-import { PluginRouteConflict, type JiraCloudConnection, type PluginContext } from '../../plugin-sdk';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { PluginRouteConflict, type JiraCloudConnection, type JiraIssueSource, type PluginContext } from '../../plugin-sdk';
+import { meetingProjectKey } from './project';
+import { transcriptKeys, transcriptSourceId } from './transcript';
 import { jiraClient, savedConnection } from './client';
 
 export type Issue = NonNullable<Awaited<ReturnType<ReturnType<typeof jiraClient>['issue']>>>;
@@ -19,9 +21,33 @@ export const ocrSourceId = 'screen-ocr';
 export const issuesKey = (meetingId: string, source: string) => 'meeting-issues-' +
     digest(source === ocrSourceId ? meetingId : JSON.stringify([meetingId, source]));
 export function issueSources(context: PluginContext, meetingId: string) {
-    if (context.jira?.issueSources) return context.jira.issueSources(meetingId);
-    const keys = context.jira?.issueKeys(meetingId) ?? [];
-    return keys.length ? [{ id: ocrSourceId, title: 'Screen OCR', keys }] : [];
+    const sources: (JiraIssueSource & { hint?: string })[] = [];
+    if (context.jira?.issueSources) sources.push(...context.jira.issueSources(meetingId));
+    else {
+        const keys = context.jira?.issueKeys(meetingId) ?? [];
+        if (keys.length) sources.push({ id: ocrSourceId, title: 'Screen OCR', keys });
+    }
+    try {
+        const text = context.transcripts.get(meetingId)?.text;
+        if (text?.trim()) {
+            const project = meetingProjectKey(context, meetingId);
+            const keys = transcriptKeys(text, project);
+            const hint = project ? 'No Jira issue references found in the transcript.' :
+                'No full issue keys found. Link the meeting project to Jira to recognize spoken numbers.';
+            sources.push({ id: transcriptSourceId, title: 'Fetch Jira issues from transcript', keys, hint });
+        }
+    } catch {
+        // A damaged transcript or project link must not block screen sources.
+        context.log('operation-failed');
+    }
+    return sources;
+}
+const processKey = randomBytes(32);
+function fetchForm(meetingId: string, source: string, connection: JiraCloudConnection | undefined, keys: readonly string[]) {
+    if (!connection || !keys.length) return;
+    return createHmac('sha256', processKey).update(JSON.stringify([
+        meetingId, source, connection.baseUrl, connection.email, connection.apiToken, keys,
+    ])).digest('hex');
 }
 const scopeFor = (connection: JiraCloudConnection, keys: readonly string[]) =>
     digest(JSON.stringify([connection.baseUrl, connection.email, keys]));
@@ -62,15 +88,17 @@ export function publicResult<T extends { issues: Issue[] }>(result: T) {
 
 function readSources(context: PluginContext, meetingId: string) {
     const connection = savedConnection(context);
-    const sources = issueSources(context, meetingId).map(({ id, title, keys }) => {
+    const sources = issueSources(context, meetingId).map(({ id, title, keys, hint }) => {
+        const formVersion = fetchForm(meetingId, id, connection, keys);
         try {
+            if (!keys.length) return { id, title, hint };
             const snapshot = connection && readSnapshot(context, issuesKey(meetingId, id), connection, keys);
-            return { id, title, result: snapshot && { issues: snapshot.issues, unavailable: snapshot.unavailable } };
+            return { id, title, formVersion, result: snapshot && { issues: snapshot.issues, unavailable: snapshot.unavailable } };
         } catch {
-            return { id, title, error: 'Could not read the saved Jira issues for this source.' };
+            return { id, title, formVersion, error: 'Could not read the saved Jira issues for this source.' };
         }
     });
-    return { configured: Boolean(connection), sources };
+    return { configured: Boolean(connection), destination: connection?.baseUrl, sources };
 }
 
 export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: string, busy: boolean) => void) {
@@ -81,8 +109,8 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             return readSources(context, meetingId).sources;
         },
         sources(context: PluginContext, meetingId: string) {
-            const { configured, sources } = readSources(context, meetingId);
-            return { configured, running: running.has(meetingId), sources: sources.map(source => ({
+            const { configured, sources, destination } = readSources(context, meetingId);
+            return { configured, destination, running: running.has(meetingId), sources: sources.map(source => ({
                 ...source, result: source.result && publicResult(source.result),
             })) };
         },
@@ -95,13 +123,14 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             const keys = context.jira?.issueKeys(meetingId) ?? [];
             const snapshot = connection && readSnapshot(context, issuesKey(meetingId, ocrSourceId), connection, keys);
             return {
-                configured: Boolean(connection),
+                configured: Boolean(connection), destination: connection?.baseUrl,
+                formVersion: fetchForm(meetingId, ocrSourceId, connection, keys),
                 running: running.has(meetingId),
                 result: snapshot && publicResult({ issues: snapshot.issues, unavailable: snapshot.unavailable }),
             };
         },
         async fetch(context: PluginContext, meetingId: string, signal: AbortSignal,
-            { source, automated = false }: { source?: string; automated?: boolean } = {}): Promise<Result> {
+            { source, formVersion, automated = false }: { source?: string; formVersion?: unknown; automated?: boolean } = {}): Promise<Result> {
             if (running.has(meetingId)) throw new PluginRouteConflict('Jira issues are already being fetched.');
             const readKeys = () => source === undefined ? context.jira?.issueKeys(meetingId) ?? [] :
                 issueSources(context, meetingId).find(item => item.id === source)?.keys ?? [];
@@ -109,6 +138,8 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             if (source !== undefined && !keys.length)
                 throw new PluginRouteConflict('This source has no saved Jira issue keys for this meeting.');
             const connection = savedConnection(context);
+            if (!automated && formVersion !== fetchForm(meetingId, source ?? ocrSourceId, connection, keys))
+                throw new PluginRouteConflict('Refresh the Jira tab and review the issue source and destination again.');
             if (!connection || !keys.length)
                 return { configured: Boolean(connection), issues: [], unavailable: [] };
 
@@ -122,6 +153,7 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
                 let next = 0;
                 async function loadIssues() {
                     while (next < keys.length && !client.expired) {
+                        context.stopping?.throwIfAborted();
                         const index = next++;
                         results[index] = await client.issue(keys[index]);
                     }

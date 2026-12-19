@@ -1,6 +1,7 @@
 import type { BrowserContext } from 'playwright';
 import { CredentialStore } from '../security/credential-store';
 import { AppError } from '../../core/meetings/types';
+import { ConfigurationLoadError, loadConfiguration } from '../../core/configuration-load';
 import { randomUUID } from 'node:crypto';
 export type ZoomState = Awaited<ReturnType<BrowserContext['storageState']>>;
 export const zoomHost = (hostname: string) => hostname === 'zoom.us' || hostname.endsWith('.zoom.us');
@@ -38,10 +39,26 @@ type SavedAccount = {
 export type RecoveryAccount = SavedAccount & {
     password: string;
 };
+const zoomSource = {
+    file: 'settings/api-keys.json', subsystem: 'Zoom account', status: 400,
+    recovery: 'Restore settings/api-keys.json and secrets/master.key from backup.',
+};
+
 export class ZoomSettings {
     private store: CredentialStore;
     constructor(root: string) { this.store = new CredentialStore(root); }
-    private account() { return this.store.read().zoom as SavedAccount | undefined; }
+    private account() {
+        return loadConfiguration(zoomSource, () => this.store.read().zoom, value => {
+            if (value === undefined) return;
+            const account = value as SavedAccount | null;
+            if (!account || typeof account.email !== 'string' || account.email.length > 254 || !/^\S+@\S+\.\S+$/.test(account.email) ||
+                (account.expired !== undefined && typeof account.expired !== 'boolean') ||
+                (account.password !== undefined && typeof account.password !== 'string') ||
+                (account.revision !== undefined && typeof account.revision !== 'string'))
+                throw Error();
+            return account;
+        });
+    }
     metadata() {
         const a = this.account();
         return { status: !a ? 'not_connected' : a.expired ? 'sign_in_required' : 'connected', email: a?.email || '' };
@@ -52,7 +69,8 @@ export class ZoomSettings {
             return;
         if (a.expired)
             throw new AppError(409, 'Zoom sign-in required. Reconnect your account in Settings.');
-        return validateZoomState(a.state);
+        try { return validateZoomState(a.state); }
+        catch { throw new ConfigurationLoadError(zoomSource, 'Invalid configuration'); }
     }
     connectionSession(): ZoomState | undefined {
         if (this.account()?.expired && this.recoveryAccount())

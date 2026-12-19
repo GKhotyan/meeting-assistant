@@ -47,9 +47,11 @@ async function run() {
     }
     let responseMode = 'complete';
     let completedRequests = 0;
+    const authorizations = [];
     const aiFetch = async (target, options) => {
       assert.equal(target, 'https://api.openai.com/v1/chat/completions');
       assert.equal(JSON.parse(options.body).model, 'gpt-4.1');
+      authorizations.push(new Headers(options.headers).get('authorization'));
       const mode = responseMode;
       await delay(mode === 'pending' ? 6000 : 150, undefined, { signal: options.signal });
       const content = mode === 'invalid'
@@ -83,7 +85,7 @@ async function run() {
     const model = settings.getByRole('combobox', { name: 'Model', exact: true });
     const saveModel = settings.getByRole('button', { name: 'Save model', exact: true });
     const configure = page.getByRole('link', { name: 'Configure model in Settings', exact: true });
-    const configuredModel = page.getByText('Vision model · OpenAI · gpt-4.1', { exact: true });
+    const configuredModel = page.getByText('Vision model · OpenAI · gpt-4.1 · https://api.openai.com/v1/chat/completions', { exact: true });
     const start = page.getByRole('button', { name: 'Run analysis', exact: true });
     const continueAnalysis = page.getByRole('button', { name: 'Continue', exact: true });
     const cancel = page.getByRole('button', { name: 'Cancel analysis', exact: true });
@@ -135,13 +137,33 @@ async function run() {
     assert.equal(await providerPicker.inputValue(), 'openai');
     assert.equal(await model.inputValue(), 'gpt-4.1');
 
+    await settings.getByLabel('Maximum network attempts per operation').fill('4');
+    await settings.getByLabel('Automatic retries').selectOption('timeouts');
+    await settings.getByRole('button', { name: 'Save request policy' }).click();
+    await status('Request policy saved.');
     await page.goto(url + '/' + analysisLink);
     await status('Ready to analyze.');
     await configuredModel.waitFor();
     assert.equal(await settings.getByRole('combobox', { name: 'Model', exact: true }).count(), 0);
     await page.getByText('3 ready screenshots', { exact: true }).waitFor();
     await page.getByText(/upper 30% of screenshots is sent to the configured model.*provider may charge/).waitFor();
+    await page.getByText(/Up to 4 network requests.*Up to two retries per image/).waitFor();
     assert.deepEqual(actions, [], 'Opening the tab must never start analysis');
+    const rotated = await page.request.put(url + '/api/settings/ai', {
+      data: { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-rotated-key', activate: false },
+    });
+    assert.equal(rotated.status(), 200);
+    const rejected = page.waitForResponse(response => new URL(response.url()).pathname === endpoint + '-run');
+    await start.click();
+    assert.equal((await rejected).status(), 409);
+    await status('credentials have changed');
+    assert.ok(await start.isDisabled());
+    await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
+    await configuredModel.waitFor();
+    await status('Ready to analyze.');
+    assert.deepEqual(authorizations, []);
+    actions.length = 0;
+
     let interruptedStatusReads = 0;
     await page.route('**/jira-issue-keys?meetingId=with-frames', async route => {
       interruptedStatusReads++;
@@ -151,6 +173,7 @@ async function run() {
     await status('Analyzing screenshots… 0 / 3');
     assert.ok(await start.isDisabled());
     await status('Analysis complete.');
+    assert.deepEqual(authorizations, ['Bearer fixture-rotated-key', 'Bearer fixture-rotated-key']);
     assert.equal(interruptedStatusReads, 1, 'The browser recovers from a lost status response');
     assert.equal(actions.length, 1, 'Recovering status does not start another analysis');
     const issue = page.getByRole('listitem').filter({ hasText: 'FIX-123' });
@@ -159,7 +182,8 @@ async function run() {
     const screenshotEvidence = issue.getByRole('link', { name: 'Screenshot 2', exact: true });
     await range.waitFor();
     await nextIssue.getByText('· 00:00:30 UTC', { exact: true }).waitFor();
-    await page.getByText(/3 screenshots · 2 model requests · 1 duplicate reused/).waitFor();
+    await page.getByText(/3 selected screenshots · 2 unique images seen · 1 cache hit · 0 checkpoint hits/).waitFor();
+    await page.getByText(/2 network attempts · 0 retries · 2 successful · 0 failed · 0 unknown/).waitFor();
     assert.equal(await screenshotEvidence.isVisible(), false);
     await issue.getByText('2 screenshots', { exact: true }).click();
     assert.deepEqual(await issue.getByRole('link').allTextContents(), ['Screenshot 1', 'Screenshot 2']);
@@ -182,9 +206,11 @@ async function run() {
     await range.waitFor();
     const selected = actions[0]?.[1].selection;
     assert.match(selected, /^[a-f0-9]{64}$/);
-    assert.deepEqual(actions, [
-      [endpoint + '-run', { provider: 'openai', selection: selected }],
-      [endpoint + '-run', { provider: 'openai', selection: selected }],
+    const preview = { selectedFrames: 3, maxAttempts: 4, retryPolicy: 'timeouts', maxRetriesPerImage: 2, maximumRequests: 4, selection: selected };
+    for (const [,body] of actions.slice(0,2)) assert.match(body.formVersion, /^[a-f0-9]{64}$/);
+    assert.deepEqual(actions.map(([path,{formVersion,...body}]) => [path,body]), [
+      [endpoint + '-run', { provider: 'openai', selection: selected, preview }],
+      [endpoint + '-run', { provider: 'openai', selection: selected, preview }],
       [endpoint + '-cancel', {}],
     ]);
 
@@ -224,14 +250,15 @@ async function run() {
     await page.getByText('FIX-123', { exact: true }).waitFor();
     const reportFile = join(root, 'plugins', pluginId, scenarioStorageKey('jira-issue-keys', 'with-frames') + '.json');
     const saved = JSON.parse(readFileSync(reportFile, 'utf8'));
-    delete saved.result.duplicates;
+    delete saved.result.statistics;
+    delete saved.statistics;
     for (const detection of saved.result.detections) {
       for (const frame of detection.frames) delete frame.fileId;
     }
     const legacyReport = JSON.stringify(saved);
     writeFileSync(reportFile, legacyReport);
     await page.reload();
-    await page.getByText(/3 screenshots · 2 model requests$/).waitFor();
+    await page.getByText(/3 screenshots · 2 unique images · 1 duplicate reused · Network attempt history unavailable$/).waitFor();
     await issue.getByText('2 screenshots', { exact: true }).click();
     assert.equal(await screenshotEvidence.getAttribute('href'), '/api/sessions/with-frames/files/screenshot-2');
     assert.equal(readFileSync(reportFile, 'utf8'), legacyReport, 'opening a legacy report must not rewrite it');

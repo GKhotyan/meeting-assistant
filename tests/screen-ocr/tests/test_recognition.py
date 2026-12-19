@@ -1,7 +1,4 @@
-from tests.fixture_directory import fixture_directory
 import unittest
-import json
-from pathlib import Path
 from jira_ocr.recognition import Word, classify, parse_tsv
 
 
@@ -20,11 +17,16 @@ def card(key='ABC-123', x=300, y=170):
 
 
 class RecognitionTests(unittest.TestCase):
-    def test_real_jira_headers(self):
-        for name, expected in [('000006', 'HRM-1206'), ('000013', 'HRM-1216'), ('000025', 'HRM-1172')]:
-            with self.subTest(frame=name):
-                data = json.loads((fixture_directory() / (name+'.json')).read_text())
-                self.assertEqual(classify([Word(**{**w, 'line': tuple(w['line'])}) for w in data['words']], data['width'], data['height'])['issueKey'], expected)
+    def test_jira_headers_with_shifted_layouts_and_background_issues(self):
+        for width, height, x, y, key, header, address in [
+            (1826, 1028, 538, 147, 'DEMO-1206', 'DEMO-1061 / DEMO-1206', 'board?selectedIssue=DEMO-1206'),
+            (1582, 1028, 483, 238, 'DEMO-1216', 'DEMO-1216', 'browse/DEMO-1216'),
+            (1400, 1000, 300, 170, 'DEMO-1172', 'unreadable', 'browse/DEMO-1172'),
+        ]:
+            with self.subTest(key=key):
+                words = card(header, x, y) + line(f'jira.test/{address}', 174, 60, 6)
+                words += line('DEMO-999', 30, 230, 7) + line('relates to DEMO-888', x, y+450, 8)
+                self.assertEqual(classify(words, width, height)['issueKey'], key)
 
     def test_parent_breadcrumb_without_url(self):
         words = card('HRM-1061 / HRM-1206')

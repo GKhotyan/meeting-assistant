@@ -11,6 +11,19 @@ function substitute(path, exports) {
 const timers = require("node:timers/promises");
 const originalDelay = timers.setTimeout;
 timers.setTimeout = (ms, value, options) => originalDelay(ms >= 10000 ? 30 : ms, value, options);
+const diskScenario = scenario.startsWith("disk-");
+if (diskScenario) {
+  const fs = require("node:fs");
+  let checks = 0;
+  fs.statfsSync = () => {
+    checks++;
+    if (checks === 2 && scenario === 'disk-unreadable-once' ||
+        checks >= 2 && scenario === 'disk-unreadable-persistent') throw Error('statfs unavailable');
+    return { bavail: checks === 1 ? 512 : 90, blocks: 1024, bsize: 1024 ** 2 };
+  };
+  const space = require(join(root, "src/core/recording/space.ts"));
+  substitute("src/core/recording/space.ts", { ...space, recordingSpaceInterval: 100 });
+}
 let count = 0;
 let current;
 substitute("src/worker/browser.ts", {
@@ -65,10 +78,30 @@ substitute("third-party/vexa/join/zoom/leave.ts", {
 });
 substitute("src/worker/window.ts", { maximizeZoomWindow: async () => {} });
 substitute("src/providers/meeting/zoom/meeting-name.ts", { applyMeetingName: async () => { probe('name-checked'); return 'applied'; } });
-substitute("src/worker/audio.ts", { createAudioRecorder: async (_page,_dir,onFault) => {
+const { createAudioRecorder } = require(join(root, "src/worker/audio.ts"));
+substitute("src/worker/audio.ts", { createAudioRecorder: async (page, dir, onFault, sessionId, policy) => {
+  if (diskScenario) {
+    const { spawnSync } = require('node:child_process');
+    const fixture = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440',
+      '-t', '0.2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']);
+    if (fixture.status !== 0) throw Error(fixture.stderr.toString());
+    page.exposeFunction = async (_name, append) => { page.appendAudio = append; };
+    page.addScriptTag = async () => {};
+    let started = false;
+    page.evaluate = async () => {
+      if (started) return;
+      started = true;
+      page.appendAudio({ chunkSeq: 0, base64: fixture.stdout.toString('base64') });
+    };
+    const recorder = await createAudioRecorder(page, dir, onFault, sessionId, policy);
+    return {
+      get chunkBytes() { return recorder.chunkBytes; },
+      async stop(other) { probe('audio-stopped'); return recorder.stop(other); },
+    };
+  }
   if (scenario === "fault-recording") setImmediate(() => onFault(Error("recording failure")));
   return {
-  startedAtMs: Date.now(), stop: async () => { probe("audio-stopped"); return { id: "audio", kind: "audio" }; },
+    startedAtMs: Date.now(), chunkBytes: 8 * 1024 ** 2, stop: async () => { probe("audio-stopped"); return { id: "audio", kind: "audio" }; },
   };
 } });
 // Use real browser lifecycle and empty-meeting watcher; Zoom removal is an external event source.

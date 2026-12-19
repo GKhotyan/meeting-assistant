@@ -36,14 +36,14 @@ function seed(root, count) {
 }
 
 async function measure(url, count, previousTag) {
-  const original = fs.readFileSync;
+  const original = fs.readSync;
   let reads = 0, readBytes = 0, readMs = 0, lag = 0;
-  fs.readFileSync = function (...args) {
+  fs.readSync = function (...args) {
     const start = performance.now();
     const data = original.apply(this, args);
     readMs += performance.now() - start;
     reads++;
-    readBytes += Buffer.byteLength(data);
+    readBytes += data;
     return data;
   };
   let last = performance.now();
@@ -71,7 +71,7 @@ async function measure(url, count, previousTag) {
       reads, readBytes, readMs: +readMs.toFixed(2), lagMs: +lag.toFixed(2) } };
   } finally {
     clearInterval(timer);
-    fs.readFileSync = original;
+    fs.readSync = original;
   }
 }
 

@@ -41,7 +41,6 @@ export async function mountSettings({ element, api, signal }) {
   const form = node('form');
   form.className = 'settings-form';
   const url = field('Webhook URL', 'url', 2048, 'url');
-  url.input.required = true;
   const token = field('X-API-Key token', 'password', 4096, 'new-password');
   const tokenStatus = node('p');
   tokenStatus.className = 'muted';
@@ -67,6 +66,8 @@ export async function mountSettings({ element, api, signal }) {
 
   function update() {
     const valid = parseMapping(mapping());
+    url.input.required = !saved.hasToken;
+    url.input.placeholder = saved.destination || '';
     const unchangedUrl = url.input.value === saved.url;
     tokenStatus.textContent = saved.hasToken ? 'Token saved.' : 'No token saved.';
     token.input.required = !saved.hasToken || !unchangedUrl;
@@ -117,7 +118,7 @@ export async function mountSettings({ element, api, signal }) {
     feedback.textContent = '';
     try {
       const result = await api(endpoint + 'connection', 'PUT', {
-        url: url.input.value, token: token.input.value, mapping: mapping(),
+        url: url.input.value, connectionVersion: saved.connectionVersion, token: token.input.value, mapping: mapping(),
       }, signal);
       if (signal.aborted) return;
       feedback.className = result.valid ? 'muted' : 'error';
@@ -148,7 +149,7 @@ export async function mountSettings({ element, api, signal }) {
   const tableContainer = node('div');
   tableContainer.style.overflowX = 'auto';
   tableContainer.append(table);
-  form.append(node('h4', 'Meeting Analyzer → n8n'), url.label, token.label, tokenStatus, tableContainer, actions,
+  form.append(node('h4', 'Meeting summary → n8n'), url.label, token.label, tokenStatus, tableContainer, actions,
     node('h4', 'JSON preview with sample data'), preview, save, feedback);
   element.append(form);
 }
@@ -158,10 +159,13 @@ export function mount({ element, meetingId, api, signal }) {
   const retry = button('Send again');
   const feedback = status();
   const query = '?meetingId=' + encodeURIComponent(meetingId);
-  let confirmation, timer;
+  const destination = node('p');
+  destination.className = 'muted';
+  let formVersion, confirmation, timer, reading = false;
+  let poll = () => void refresh();
   send.disabled = true;
   retry.hidden = true;
-  element.append(send, ' ', retry, feedback);
+  element.append(destination, send, ' ', retry, feedback);
 
   function report(message = '', error = false) {
     feedback.className = error ? 'error' : 'muted';
@@ -169,23 +173,31 @@ export function mount({ element, meetingId, api, signal }) {
   }
 
   async function refresh(message, error, outcome) {
+    reading = true;
+    clearTimeout(timer);
     try {
       const delivery = await api(endpoint + 'status' + query, 'GET', undefined, signal);
       if (signal.aborted) return;
+      formVersion = delivery.formVersion;
+      destination.textContent = delivery.destination ? 'Destination: ' + delivery.destination : '';
       confirmation = delivery.status === 'unconfirmed' ? delivery.confirmation : undefined;
       send.hidden = Boolean(confirmation);
       retry.hidden = !confirmation;
-      retry.disabled = !confirmation;
-      send.disabled = delivery.status !== 'ready';
+      retry.disabled = !confirmation || !formVersion;
+      send.disabled = !formVersion || delivery.status !== 'ready';
       if (delivery.status === 'sending') {
         report('Sending summary…');
-        timer = setTimeout(() => void refresh(message, error), 1000);
+        poll = () => void refresh(message, error, outcome);
+        if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) poll(); }, 1000);
       } else {
+        poll = () => void refresh();
         const detail = outcome === 'unconfirmed' && confirmation ? message : delivery.message || message;
         report(detail, Boolean(delivery.message) || error);
       }
     } catch (failure) {
       if (!signal.aborted) report(failure.message, true);
+    } finally {
+      reading = false;
     }
   }
 
@@ -211,13 +223,17 @@ export function mount({ element, meetingId, api, signal }) {
     void show(delivery);
   }
 
-  send.addEventListener('click', () => start('send', {}), { signal });
+  send.addEventListener('click', () => start('send', { formVersion }), { signal });
   retry.addEventListener('click', () => {
     if (confirmation && window.confirm('The previous request may have started the n8n workflow. Sending again may publish this summary twice. Send again?'))
-      start('send-again', { confirmRetry: true, confirmation });
+      start('send-again', { formVersion, confirmRetry: true, confirmation });
   }, { signal });
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (!reading && !deliveries.has(meetingId)) poll();
+  }, { signal });
   const pending = deliveries.get(meetingId);
   if (pending) void show(pending);
-  else void refresh();
+  else if (!document.hidden) poll();
 }

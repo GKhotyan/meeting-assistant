@@ -22,7 +22,7 @@ async function run() {
   const savedText = 'Last successful review summary.';
   const date = '2026-03-08T10:00:00.000Z';
   const projectFile = join(root, 'projects.json');
-  const overviewInputs = [], jiraPaths = [], deliveries = [];
+  const overviewInputs = [], jiraPaths = [], deliveries = [], destinations = [], webhookPaths = [];
   let server, receiver, browser, failedRegenerations = 0;
   try {
     const dir = join(root, 'recordings', meetingId);
@@ -70,6 +70,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
         res.setHeader('Content-Type', 'application/json');
         return res.end(JSON.stringify({ text: 'Recovered local transcript.', segments: [] }));
       }
+      webhookPaths.push(req.url);
       deliveries.push(JSON.parse(body));
       res.writeHead(204).end();
     });
@@ -83,6 +84,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
       aiFetch: async (_url, init) => {
         const input = JSON.parse(init.body);
         if (!input.response_format) {
+          destinations.push(String(_url));
           failedRegenerations++;
           return new Response(null, { status: 503 });
         }
@@ -99,7 +101,7 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     server = start();
     const base = await listen(server);
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
-    const page = await browser.newPage();
+    const page = await (await browser.newContext()).newPage();
     page.setDefaultTimeout(10000);
     const request = (path, method, data) => page.request.fetch(base + '/api' + path, { method, data });
     const configure = async (path, data) => assert.equal((await request(path, 'PUT', data)).status(), 200);
@@ -129,18 +131,61 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     await page.locator('#project-history').getByRole('link', { name: 'Integration review meeting' }).waitFor();
 
     const summaryPath = '/sessions/' + meetingId + '/summary';
-    assert.equal((await request(summaryPath, 'POST', { regenerate: true })).status(), 202);
+    const editor = await page.context().newPage();
+    await editor.goto(base + '/#settings/ai');
+    const local = await (await request('/settings/ai/compatible-models','POST',{
+      name:'Office', model:'local-model', baseUrl:'http://office.invalid/v1',
+    })).json();
+    await configure('/settings/ai/provider',{provider:local.id});
+    await page.goto(base + '/#meeting/' + meetingId + '/summary');
+    await page.locator('#summary-provider').filter({hasText:'http://office.invalid/v1/chat/completions'}).waitFor();
+    const generate = page.locator('#summary-submit');
+    const posted = suffix => page.waitForResponse(r => r.request().method()==='POST' && r.url().endsWith(suffix));
+    const switchProvider = page.waitForEvent('dialog').then(async dialog => {
+      assert.match(dialog.message(), /Office · local-model/);
+      const changed = await editor.request.put(base+'/api/settings/ai/provider',{data:{provider:'openai'}});
+      assert.equal(changed.status(),200);
+      await dialog.accept();
+    });
+    const [stale] = await Promise.all([posted(summaryPath),generate.click(),switchProvider]);
+    assert.equal(stale.status(),409);
+    assert.deepEqual(destinations,[]);
+    await page.locator('#summary-provider').filter({hasText:'api.openai.com'}).waitFor();
+    page.once('dialog',dialog=>dialog.accept());
+    const [accepted] = await Promise.all([posted(summaryPath),generate.click()]);
+    assert.equal(accepted.status(),202);
     await page.waitForFunction(async path => (await (await fetch('/api' + path)).json()).status === 'failed', summaryPath);
     assert.equal(failedRegenerations, 1);
     assert.equal((await (await request(summaryPath, 'GET')).json()).result.text, savedText);
-    const overview = await request('/projects/' + projectId + '/overview', 'POST', {
+    assert.deepEqual(destinations,['https://api.openai.com/v1/chat/completions']);
+    const overviewPath = '/projects/' + projectId + '/overview';
+    const overview = await request(overviewPath, 'POST', {
+      formVersion: (await (await request(overviewPath+'?start=2026-03-08T00:00:00Z&end=2026-03-09T00:00:00Z','GET')).json()).formVersion,
       start: '2026-03-08T00:00:00Z', end: '2026-03-09T00:00:00Z', question: 'What did we discuss?',
     });
     assert.equal(overview.status(), 200);
     assert.deepEqual(overviewInputs[0].meetings, [{ id: meetingId, summary: savedText }]);
     assert.deepEqual((await overview.json()).historyEntry.meetingIds, [meetingId]);
-    const webhook = await request('/plugins/outgoing-webhooks/send?meetingId=' + meetingId, 'POST', {});
-    assert.equal((await webhook.json()).sent, true);
+    await page.getByRole('tab',{name:'Webhook',exact:true}).click();
+    const send = page.getByRole('button',{name:'Send to n8n'});
+    await page.getByText('Destination: '+receiverUrl,{exact:false}).waitFor();
+    const changed = await editor.request.put(base+'/api/plugins/outgoing-webhooks/connection',{data:{
+      url: receiverUrl+'/new-workflow?secret=hidden-value',token:'new-fixture-token',
+      mapping:[{field:'meeting_key',key:'meeting_key'},{field:'summary',key:'summary'}],
+    }});
+    assert.equal(changed.status(),200);
+    assert.doesNotMatch(await changed.text(),/hidden-value|new-workflow|new-fixture-token/);
+    const sendPath = '/send?meetingId='+meetingId;
+    const [staleSend] = await Promise.all([posted(sendPath),send.click()]);
+    assert.equal(staleSend.status(),409);
+    assert.deepEqual(deliveries,[]);
+    await page.getByText(/Refresh the webhook tab/).waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(),/hidden-value|new-workflow|new-fixture-token/);
+    const [freshSend] = await Promise.all([posted(sendPath),send.click()]);
+    assert.equal(freshSend.status(),200);
+    assert.deepEqual(webhookPaths,['/new-workflow?secret=hidden-value']);
+    await editor.close();
+    await page.goto(base + '/' + projectHash);
     assert.deepEqual(deliveries, [{ meeting_key: 'integration-review-meeting:2026-03-08', summary: savedText }]);
 
     // D13: only move the synthetic key, leaving the encrypted store intact.
@@ -166,13 +211,35 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
     assert.equal(failedRegenerations, 1);
     assert.equal(existsSync(key), false);
     assert.deepEqual(readFileSync(credentials), before);
-    renameSync(key + '.backup', key);
-    await page.waitForFunction(() => !document.querySelector('#summary-submit').disabled &&
-      !document.querySelector('#transcription-submit').disabled);
-    const damaged = Buffer.from('{"version":1}');
+    const responses = [];
+    const keyRestoredAt = performance.now();
+    const recordRecoveryResponse = response => {
+      const path = new URL(response.url()).pathname;
+      const label = path === '/api/providers' ? 'provider catalog'
+        : path === '/api/sessions/' + meetingId + '/summary' ? 'summary'
+        : path === '/api/sessions/' + meetingId + '/transcription' ? 'transcription'
+        : undefined;
+      if (!label || response.request().method() !== 'GET') return;
+      if (responses.length === 16) responses.shift();
+      responses.push(`${Math.round(performance.now() - keyRestoredAt)}ms ${label} HTTP ${response.status()}`);
+    };
+    page.on('response', recordRecoveryResponse);
+    try {
+      renameSync(key + '.backup', key);
+      await page.waitForFunction(() => !document.querySelector('#summary-submit').disabled &&
+        !document.querySelector('#transcription-submit').disabled);
+    } finally {
+      page.off('response', recordRecoveryResponse);
+      console.log('[Integration key recovery]', responses.join(', '));
+    }
+    const configMarkers = ['f05-ui-synthetic-password', 'f05-ui-synthetic-token', 'https://config.invalid/f05-ui-destination'];
+    const damaged = Buffer.from(`{"password":"${configMarkers[0]}",\n"token":"${configMarkers[1]}","url":"${configMarkers[2]}",`);
     writeFileSync(credentials, damaged);
     await page.reload();
     await page.locator('#summary-status').filter({hasText:'Cannot decrypt credentials'}).waitFor();
+    const visibleText = await page.locator('body').innerText();
+    for (const marker of configMarkers) assert.equal(visibleText.includes(marker), false);
+    assert.doesNotMatch(visibleText, /SyntaxError/);
     assert.match(await page.locator('#summary-result').innerText(), /Last successful review/);
     assert.equal(await page.locator('#summary-submit').isDisabled(), true);
     assert.deepEqual(readFileSync(credentials), damaged);
@@ -242,7 +309,9 @@ if (process.argv.at(-1) !== '--check') console.log(JSON.stringify({
         submit.click(),
       ]);
       assert.equal(submitted.status(), 202);
+      assert.match(submitted.request().postDataJSON().formVersion,/^[a-f0-9]{64}$/);
       assert.deepEqual(submitted.request().postDataJSON(), {
+        formVersion: submitted.request().postDataJSON().formVersion,
         provider: 'whisper', audioFileId: 'audio-id', language: 'ru', diarize: false,
       });
       await page.locator('#transcript-result').getByText('Recovered local transcript.', { exact: true }).waitFor();

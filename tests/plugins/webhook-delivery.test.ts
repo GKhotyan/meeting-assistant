@@ -67,8 +67,12 @@ test('unconfirmed webhook deliveries block ordinary and stale retries across res
     const configure = async (url: string, apiKey = token) => assert.equal((await request('connection', 'PUT', {
         url, token: apiKey, mapping: [{ field: 'meeting_key', key: 'meeting_key' }, { field: 'summary', key: 'summary' }],
     })).status, 200);
-    const send = (id = 'one') => request('send?meetingId=' + id, 'POST', {});
-    const retry = (body: object) => request('send-again?meetingId=one', 'POST', body);
+    const send = async (id = 'one') => request('send?meetingId=' + id, 'POST', {
+        formVersion: (await (await request('status?meetingId=' + id)).json()).formVersion,
+    });
+    const retry = async (body: object) => request('send-again?meetingId=one', 'POST', {
+        formVersion: (await status()).formVersion, ...body,
+    });
     const status = async () => {
         const response = await request('status?meetingId=one');
         assert.equal(response.status, 200);
@@ -123,9 +127,10 @@ test('unconfirmed webhook deliveries block ordinary and stale retries across res
 
     hold = new Promise(resolve => { release = resolve; });
     const atReceiver = new Promise<void>(resolve => { started = resolve; });
-    const first = retry(confirmed);
+    const rotated = { ...confirmed, formVersion: (await status()).formVersion };
+    const first = retry(rotated);
     await atReceiver;
-    const duplicate = await retry(confirmed);
+    const duplicate = await retry(rotated);
     assert.equal(duplicate.status, 409);
     assert.match((await duplicate.json()).error, /already being sent/i);
     assert.equal(received.length, 5);

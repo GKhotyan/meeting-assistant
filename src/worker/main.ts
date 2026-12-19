@@ -19,11 +19,17 @@ import { setHooks } from "../../third-party/vexa/join/_host";
 import { createAudioRecorder } from "./audio";
 import { captureMeetingScreenshot } from "./share-capture";
 import { recordScreenshots } from "../core/recording/screenshots";
+import { checkRecordingSpace, recordingSpaceInterval, recordingStorageFault, type RecordingSpacePolicy } from "../core/recording/space";
 import { recordScreen } from "../core/recording/writer";
 import { RecordingFile, StartInput } from "../core/meetings/types";
+import { ffmpegEnvironment } from "../infrastructure/recording-environment";
 import { redact } from "../infrastructure/security/redact";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+process.umask(0o077);
+// IPC occupies fd 3. Preserve both directory locks in every media writer.
+const storageLocks = process.argv[2] === '--storage-locks' ? [4, 5] : [];
+
 let page: Page | undefined,
   context: BrowserContext | undefined,
   audio: Awaited<ReturnType<typeof createAudioRecorder>> | undefined,
@@ -34,6 +40,8 @@ let stopping: Promise<void> | undefined,
   stopRequested = false,
   removeMonitor: (() => void) | undefined,
   popupTimer: ReturnType<typeof setInterval> | undefined;
+let spaceTimer: ReturnType<typeof setInterval> | undefined;
+let captureTask: Promise<void> | undefined;
 let detachBrowser: (() => void) | undefined;
 let emptyMeetingMonitor: ReturnType<typeof watchEmptyMeeting> | undefined;
 let closeBrowser: (() => Promise<void>) | undefined;
@@ -41,6 +49,7 @@ const connectionAbort = new AbortController();
 let connectionTask: Promise<Awaited<ReturnType<typeof launchZoomBrowser>>> | undefined;
 let config: any;
 let sessionDir: string;
+let spacePolicy: RecordingSpacePolicy | undefined;
 let fault: string | undefined;
 let files: RecordingFile[] = [];
 const send = (m: unknown) => {
@@ -75,7 +84,7 @@ function persistRecovery(account: RecoveryAccount, zoomState?: ZoomState): Promi
 async function stop(error?: string) {
   stopRequested = true;
   connectionAbort.abort();
-  if (error) fault = redact(error);
+  if (error) fault ??= redact(error);
   if (stopping) return stopping;
   return (stopping = (async () => {
     send({ type: "status", status: "stopping" });
@@ -83,22 +92,28 @@ async function stop(error?: string) {
     removeMonitor?.();
     emptyMeetingMonitor?.stop();
     clearInterval(popupTimer);
+    clearInterval(spaceTimer);
     const watchdog = setTimeout(() => process.exit(1), 45000);
     watchdog.unref();
     // Await launch/admission cleanup before finalizing or exiting the worker.
     await connectionTask?.catch(() => {});
-    try {
-      if (audio) files.push(await audio.stop());
-    } catch (e) {
-      fault ??= redact(String(e));
+    await captureTask?.catch(() => {});
+    const retainFault = (error: unknown) => { fault ??= redact(recordingStorageFault(error)); };
+    // Finish incoming writes before allocating the audio remux workspace.
+    const otherCapturesStopped = Promise.all([
+      screen?.stop().then(file => { files.push(file); }).catch(retainFault),
+      screenshots?.stop().then(images => { files.push(...images); }).catch(retainFault),
+    ]);
+    await Promise.all([
+      otherCapturesStopped,
+      audio?.stop(otherCapturesStopped).then(file => { files.unshift(file); }).catch(retainFault),
+    ]);
+    if (fault && page) {
+      try {
+        checkRecordingSpace(sessionDir, audio?.chunkBytes, false, undefined, spacePolicy);
+        await captureDiagnostic(page, "recording-error.png");
+      } catch { /* Leave the remaining space for recovery. */ }
     }
-    try {
-      if (screen) files.push(await screen.stop());
-      if (screenshots) files.push(...await screenshots.stop());
-    } catch (e) {
-      fault ??= redact(String(e));
-    }
-    if (fault && page) await captureDiagnostic(page, "recording-error.png");
     try {
       if (page && !page.isClosed())
         await leaveZoomMeeting(page, config, "manual_leave");
@@ -126,6 +141,7 @@ process.on("message", async (m: any) => {
   if (m.type !== "start" || started) return;
   started = true;
   sessionDir = m.sessionDir;
+  spacePolicy = m.spacePolicy;
   let zoomState = m.zoomState;
   try {
     const input = m.input as StartInput;
@@ -227,33 +243,32 @@ process.on("message", async (m: any) => {
       .getByRole("button", { name: /Join (?:with )?Computer Audio/i })
       .first();
     if (await computer.isVisible()) await computer.click({ timeout: 3000 });
+    if (stopRequested) return;
     popupTimer = setInterval(
       () => void dismissZoomPopups(page!).catch(() => {}),
       5000,
     );
-    audio = await createAudioRecorder(
-      page!,
-      m.sessionDir,
-      (e) => void stop(e.message),
-    );
-    if (stopRequested) {
-      await audio.stop().catch(() => {});
-      return;
-    }
-    if (input.recordingMode === "screenshots") {
-      screenshots = await recordScreenshots(m.sessionDir,
-        (path) => captureMeetingScreenshot(page!, path),
-        { audioStartedAtMs: audio.startedAtMs, onFault: (e) => void stop(e.message) });
-    } else if (input.recordingMode !== "audio") {
-      screen = await recordScreen(m.sessionDir, {
-        onFault: (e) => void stop(e.message),
-      });
-    }
-    if (stopRequested) {
-      await screen?.stop().catch(() => {});
-      await screenshots?.stop().catch(() => {});
-      return;
-    }
+    captureTask = (async () => {
+      checkRecordingSpace(sessionDir, 0, false, undefined, spacePolicy);
+      const onFault = (error: Error) => void stop(recordingStorageFault(error));
+      audio = await createAudioRecorder(page!, sessionDir, onFault, m.sessionId, spacePolicy, storageLocks);
+      if (stopRequested) return;
+      // A single statfs query per tick, independent of the number of saved chunks.
+      spaceTimer = setInterval(() => {
+        try { checkRecordingSpace(sessionDir, audio!.chunkBytes, false, undefined, spacePolicy); }
+        catch (error) { void stop(recordingStorageFault(error)); }
+      }, recordingSpaceInterval);
+      spaceTimer.unref();
+      if (input.recordingMode === "screenshots") {
+        screenshots = await recordScreenshots(sessionDir,
+          (path) => captureMeetingScreenshot(page!, path),
+          { audioStartedAtMs: audio.startedAtMs, onFault });
+      } else if (input.recordingMode !== "audio") {
+        screen = await recordScreen(sessionDir, { storageLocks, onFault, env: ffmpegEnvironment(true) });
+      }
+    })();
+    await captureTask;
+    if (stopRequested) return;
     removeMonitor = startZoomRemovalMonitor(page!, (error) => stop(error));
     emptyMeetingMonitor = watchEmptyMeeting(
       () => readZoomParticipantCount(page!),
@@ -266,6 +281,6 @@ process.on("message", async (m: any) => {
     send({ type: "status", status: "recording" });
   } catch (e) {
     if (/auth_session_missing|auth_required|Zoom sign-in required/.test(String(e))) send({type:"zoom_auth_expired", zoomState});
-    if (!stopRequested) await stop(String(e));
+    if (!stopRequested) await stop(recordingStorageFault(e));
   }
 });

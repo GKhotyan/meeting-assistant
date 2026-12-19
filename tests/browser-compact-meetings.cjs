@@ -47,6 +47,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await done.getByRole('link', { name: 'Completed review' }).getAttribute('href'), '#meeting/done/recording');
     assert.equal(await done.getByRole('link', { name: 'Transcript ready' }).getAttribute('href'), '#meeting/done/transcription');
     assert.equal(await done.getByRole('link', { name: 'Summary ready' }).getAttribute('href'), '#meeting/done/summary');
+    const recoveryWarning = 'Could not save meeting recovery. This meeting is read-only.';
+    Object.assign(sessions[0], { status: 'interrupted', recoveryWarning });
+    await page.evaluate(() => refresh());
+    assert.match(await done.innerText(), /read-only/);
+    assert.ok(await done.getByRole('button', { name: 'Delete recording' }).isDisabled());
+    await done.getByRole('link', { name: 'Completed review' }).click();
+    await page.locator('#meeting-meta').filter({ hasText: 'Assistant' }).waitFor();
+    assert.equal(await page.locator('#meeting-error').textContent(), recoveryWarning);
+    await page.getByRole('link', { name: 'Back to meetings', exact: true }).click();
+    sessions[0].status = 'completed';
+    delete sessions[0].recoveryWarning;
     sessions[0].transcription = { status: 'completed', invalidTranscript: true };
     await page.evaluate(() => refresh());
     assert.equal(await done.getByRole('link', { name: 'Transcript unavailable' }).isVisible(), true);
@@ -84,7 +95,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     page.once('dialog', dialog => { confirmation = dialog.message(); return dialog.dismiss(); });
     await done.getByRole('button', { name: 'Delete recording' }).click();
     assert.equal(deletes, 0);
-    assert.match(confirmation, /recording folder.*Meeting Analyzer/);
+    assert.match(confirmation, /recording folder.*all other files/);
     assert.match(confirmation, /OCR.*Jira.*drafts/);
     assert.match(confirmation, /Project answer history, webhook delivery records and external copies will remain/);
     page.once('dialog', dialog => dialog.accept());
@@ -97,6 +108,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const archive = await browser.newPage();
     archive.on('pageerror', e => errors.push(e.message));
     let requests = 0, concurrent = 0, peak = 0, details = 0, unchanged = 0, version = 1, view;
+    let refusal = 0, return304 = true, removed = false;
+    let active = false, heldDetails;
     const meeting = { id: 'one', meetingName: 'Archive', botName: 'Bot', createdAt: '2026-10-27T12:21:08Z', status: 'completed' };
     await archive.route('http://archive.test/**', async route => {
       const url = new URL(route.request().url());
@@ -106,15 +119,24 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         view = url.searchParams.get('view');
         await new Promise(resolve => setTimeout(resolve, 120));
         concurrent--;
-        const tag = '"version-' + version + '"';
-        if (route.request().headers()['if-none-match'] === tag) {
+        const tag = '"version-' + version + '-' + active + '"';
+        if (removed) return route.fulfill({ json: { sessions: [] } });
+        if (return304 && route.request().headers()['if-none-match'] === tag) {
           unchanged++;
           return route.fulfill({ status: 304, headers: { ETag: tag } });
         }
-        return route.fulfill({ headers: { ETag: tag }, json: { sessions: [{ ...meeting, detailVersion: version }] } });
+        const sessions = [{ ...meeting, detailVersion: version }];
+        if (active) sessions.push({ ...meeting, id: 'active', meetingName: 'New recording', status: 'recording' });
+        return route.fulfill({ headers: { ETag: tag }, json: { sessions } });
       }
       if (url.pathname === '/api/sessions/one') {
+        if (route.request().method() === 'DELETE') {
+          if (refusal) return route.fulfill({ status: refusal, json: { error: 'Rejected ' + refusal } });
+          removed = true;
+          return route.fulfill({ json: { status: 'deleted' } });
+        }
         details++;
+        if (heldDetails) await heldDetails.promise;
         return route.fulfill({ json: { ...meeting, files: [{ id: 'audio-' + version, kind: 'audio', bytes: 42 }] } });
       }
       if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { plugins: [], schedules: [], projects: [] } });
@@ -134,9 +156,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.ok(unchanged > 0);
     assert.equal(await archive.locator('#connection').textContent(), 'Connected');
     assert.equal(await archive.locator('a[href$="/files/audio-1"]').isVisible(), true);
+    heldDetails = Promise.withResolvers();
     version++;
-    await archive.evaluate(() => refresh());
+    try {
+      await archive.waitForRequest(req => new URL(req.url()).pathname === '/api/sessions/one');
+      active = true;
+      await archive.waitForFunction(() => !document.querySelector('#stop').disabled, null, { timeout: 5000 });
+      assert.equal(await archive.locator('#active-name').textContent(), 'New recording');
+      assert.equal(await archive.locator('a[href$="/files/audio-1"]').isVisible(), true);
+    } finally {
+      heldDetails.resolve();
+      heldDetails = undefined;
+      active = false;
+    }
     await archive.locator('a[href$="/files/audio-2"]').waitFor();
+    await archive.evaluate(() => refresh());
     assert.equal(details, 2);
     await expand.click();
     version++;
@@ -159,6 +193,23 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(peak, 1);
     await expand.click();
     await archive.locator('a[href$="/files/audio-3"]').waitFor();
+    const remove = archive.getByRole('button', { name: 'Delete recording' });
+    archive.on('dialog', dialog => dialog.accept());
+    for (const status of [200, 304]) {
+      return304 = status === 304;
+      for (refusal of [409, 503]) {
+        await remove.click();
+        await archive.locator('#notice').filter({ hasText: 'Rejected ' + refusal }).waitFor();
+        const previous = unchanged;
+        await archive.evaluate(() => refresh(true));
+        assert.equal(unchanged > previous, return304);
+        assert.equal(await remove.isEnabled(), true, 'retry after ' + refusal + ' and ' + status);
+      }
+    }
+    refusal = 0;
+    await remove.click();
+    await remove.waitFor({ state: 'detached' });
+    assert(removed);
     assert.deepEqual(errors, []);
     console.log('PASS compact meetings: results, saving, independent details, keyboard, poll/focus persistence, links, delete confirmation, narrow screens');
   } finally { await browser.close(); }

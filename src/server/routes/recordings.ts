@@ -1,9 +1,25 @@
+import { recordingUsage } from '../../core/recording/usage';
 import { AppError } from '../../core/meetings/types';
 import { openReadyFile } from '../../core/recording/access';
 import { closeSync, createReadStream } from 'node:fs';
 import type { RouteContext } from './context';
 export async function recordingsRoutes(context: RouteContext): Promise<boolean> {
-    const { path, req, res, url, controller } = context;
+    const { path, req, res, url, controller, json } = context;
+    if (path === '/api/recording-space' && req.method === 'GET') {
+        json(200, controller.recordingCapacity());
+        return true;
+    }
+    const usage = /^\/api\/sessions\/([a-zA-Z0-9-]+)\/storage$/.exec(path);
+    if (usage && req.method === 'GET') {
+        const session = controller.getRecordedSession(usage[1]);
+        if (!session) throw new AppError(404, 'Session not found');
+        const directory = controller.getSessionDirectory(session.id);
+        const snapshot = await recordingUsage(directory, session.files).catch(() => {
+            throw new AppError(503, 'Could not read recording storage. Check disk and folder permissions.');
+        });
+        json(200, snapshot);
+        return true;
+    }
     const download = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/files\/([a-zA-Z0-9-]+)$/);
     if (download && req.method === "GET") {
         const [_, sid, fid] = download;

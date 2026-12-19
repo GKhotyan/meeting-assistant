@@ -1,3 +1,4 @@
+import { untilCancelled } from '../core/work-lifecycle';
 import { PluginRouteConflict, type SummaryTextAnalysis } from '../plugin-sdk';
 import { createHash } from 'node:crypto';
 import { summaryConnectionRevision, type Summaries } from '../core/summary/service';
@@ -48,10 +49,10 @@ export function createPluginSummaryAnalysis(
             const budget = Math.min(256 * 1024, contextTokens - outputTokens - 2048);
             if (Buffer.byteLength(instructions) + Buffer.byteLength(input) > budget)
                 throw new PluginRouteConflict('The saved summary and Jira issue descriptions exceed this model’s input limit.');
-            const result = await provider.generate({
+            const result = await untilCancelled(provider.generate({
                 model, effort, apiKey: settings.key(provider.id), signal,
                 messages: [{ role: 'system', content: instructions }, { role: 'user', content: input }],
-            });
+            }), signal);
             return result.text;
         } catch (error) {
             signal.throwIfAborted();

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller, type Worker } from '../src/core/meetings/controller';
+import { openReadyFile } from '../src/core/recording/access';
 import { composeServices } from '../src/server/composition';
 
 const input = { botName: 'Notes', meetingUrl: 'https://zoom.us/j/12345678901' };
@@ -172,6 +173,82 @@ for (const first of ['done', 'exit', 'close']) {
     });
 }
 
+test('F06 late connection progress preserves capture, history and one durable automation start', async t => {
+    const worker = new TestWorker(), next = new TestWorker();
+    let launches = 0;
+    const { controller, events } = setup(t, () => launches++ ? next : worker);
+    const startedAt = '2026-12-18T10:00:00Z';
+    const nextRetryAt = '2026-12-18T10:00:05Z';
+    const first = { number: 1, startedAt, endedAt: startedAt, outcome: 'failed', error: 'Connection lost' };
+    const second = { number: 2, startedAt: nextRetryAt, outcome: 'connecting' };
+    let plans = 0, starts = 0;
+    const saved = () => JSON.parse(fs.readFileSync(join(controller.getSessionDirectory(id), 'session.json'), 'utf8'));
+    controller.prepareAutomation = () => ({
+        persist() {
+            plans++;
+            return () => {
+                assert.equal(saved().status, 'completed');
+                starts++;
+            };
+        },
+    });
+    const { id } = await controller.startSession(input, 'daily');
+    const status = (value: string) => worker.message({ type: 'status', status: value, detail: 'Connection update' });
+    status('waiting');
+    assert.equal(saved().status, 'waiting');
+    worker.message({ type: 'attempts', attempts: [first], nextRetryAt });
+    assert.equal(saved().status, 'retrying');
+    assert.equal(saved().nextRetryAt, nextRetryAt);
+    worker.message({ type: 'attempts', attempts: [first, second] });
+    assert.equal(saved().status, 'joining');
+    worker.message(recording);
+    assert.equal(saved().status, 'recording');
+
+    for (const late of ['waiting', 'connecting', 'joining']) {
+        status(late);
+        assert.equal(controller.getSession(id)?.status, 'recording');
+        assert.equal(saved().status, 'recording');
+        assert.equal(saved().error, undefined);
+    }
+    worker.message({ type: 'attempts', attempts: [first, second], nextRetryAt });
+    assert.equal(saved().status, 'recording');
+    assert.equal(saved().nextRetryAt, undefined);
+    const connected = { ...second, outcome: 'connected', endedAt: nextRetryAt };
+    worker.message({ type: 'attempts', attempts: [first, connected] });
+    assert.deepEqual(saved().attempts, [first, connected]);
+    worker.message(recording);
+    assert.equal(plans, 1);
+    assert.equal(starts, 0);
+
+    const stopping = controller.stopSession(id);
+    status('waiting');
+    worker.message(recording);
+    assert.equal(saved().status, 'stopping');
+    assert.equal(saved().error, undefined);
+    const files = [{ id: 'audio', kind: 'audio', status: 'ready', name: 'audio.webm', bytes: 42 }];
+    worker.message({ ...done, files });
+    const completed = saved();
+    worker.message({ ...done, error: 'late error' });
+    worker.message(done);
+    assert.deepEqual(saved(), completed);
+    assert.equal(completed.status, 'completed');
+    assert.deepEqual(completed.files, files);
+    assert.deepEqual(completed.attempts, [first, connected]);
+    assert.deepEqual(worker.commands, ['start', 'stop']);
+    assert.equal(starts, 1);
+    assert.deepEqual(events, ['meeting.created', 'meeting.started', 'meeting.completed']);
+    await assert.rejects(controller.startSession(input), { status: 409 });
+
+    worker.emit('close');
+    await stopping;
+    assert.equal(controller.recordingInUse(id), false);
+    await controller.startSession(input);
+    worker.emit('close');
+    next.emit('close');
+    assert.deepEqual(saved(), completed);
+    assert.equal(starts, 1);
+});
+
 test('cancellation while waiting never schedules provider or plugin work', async t => {
     const { controller, worker, events } = setup(t);
     const services = composeServices(controller, {
@@ -282,4 +359,70 @@ test('a failed worker factory leaves a durable failed session and no live slot',
     assert.deepEqual(JSON.parse(fs.readFileSync(path, 'utf8')), failed);
     await controller.startSession(input);
     next.emit('exit');
+});
+
+test('D01/D15 failed startup recovery keeps readable files, freezes changes and recovers on next restart', async t => {
+    const { root, controller, worker } = setup(t);
+    const { id } = await controller.startSession(input);
+    worker.message(recording);
+    const dir = controller.getSessionDirectory(id);
+    const path = join(dir, 'session.json');
+    const fault = failSave(t);
+    const stopping = controller.stopSession(id);
+    worker.message(done);
+    worker.emit('exit');
+    await stopping;
+    const source = JSON.parse(fs.readFileSync(path, 'utf8'));
+    source.files = [{ id: 'audio', kind: 'audio', status: 'ready', name: 'audio.webm' }];
+    const original = JSON.stringify(source);
+    fs.writeFileSync(path, original);
+    fs.writeFileSync(join(dir, 'audio.webm'), 'audio');
+    const transcript = { text: 'Previous', segments: [], language: 'en', diarize: false, model: 'nova-3',
+        audioFile: 'audio.webm', createdAt: source.createdAt };
+    const previous = JSON.stringify({ status: 'processing', transcript });
+    fs.writeFileSync(join(dir, 'transcription.json'), previous);
+    const result = { text: 'Saved', provider: 'mock', model: 'mock', prompt: '', createdAt: source.createdAt, transcriptHash: 'abc' };
+    const summary = JSON.stringify({ status: 'processing', result });
+    fs.writeFileSync(join(dir, 'summary.json'), summary);
+    const journal = join(dir, 'media-cleanup.pending.json');
+    fs.writeFileSync(journal, '[]');
+    const boot = () => new Controller(root, () => assert.fail());
+    const blocked = boot();
+    assert.equal(blocked.list()[0]?.status, 'interrupted');
+    assert.match(blocked.getSession(id)!.error!, /recovery.*read.only/i);
+    assert.equal(blocked.getSession(id)?.interruptionDetectedAt, undefined);
+    fault.mock.restore();
+    const services = composeServices(blocked);
+    try {
+        await services.ready;
+        assert.match((await services.sessionCards.list())[0].recoveryWarning!, /restart/i);
+        const { fd } = openReadyFile(blocked, id, 'audio');
+        try { assert.equal(fs.readFileSync(fd, 'utf8'), 'audio'); }
+        finally { fs.closeSync(fd); }
+        await assert.rejects(services.automation.run(id, { enabled: true, steps: [{ id: 'core:deepgram' }] }), /recovery/i);
+        await assert.rejects(services.overviews.generate('project', [blocked.getSession(id)!], {
+            start: '2000-01-01T00:00:00Z', end: '2100-01-01T00:00:00Z', question: 'What changed?',
+        }), /recovery/i);
+        assert.equal((await services.cleanup.preview({ days: 1, types: ['audio'], protectAudio: false }, Date.parse('2100-01-01'))).files, 0);
+        assert.deepEqual(services.transcriptions.get(id).transcript, transcript);
+        assert.equal(services.summaries.get(id).result?.text, 'Saved');
+        assert.equal(fs.readFileSync(join(dir, 'transcription.json'), 'utf8'), previous);
+        assert.equal(fs.readFileSync(join(dir, 'summary.json'), 'utf8'), summary);
+        assert.throws(() => services.transcriptions.start(id, {}), { status: 409 });
+        await assert.rejects(() => services.summaries.start(id, {}), { status: 409 });
+        assert.throws(() => blocked.setProject(id, null), { status: 409 });
+        blocked.associateSchedule(id, 'legacy', 'legacy-summary');
+        await services.plugins.setEnabled('outgoing-webhooks', true);
+        await assert.rejects(services.plugins.route('outgoing-webhooks', 'send', id, 'POST', async () => ({})), /recovery/i);
+        await assert.rejects(services.deleteMeeting(id), { status: 409 });
+        assert.throws(() => blocked.prepareMediaCleanup(id, ['audio']), { status: 409 });
+        assert.equal(fs.readFileSync(path, 'utf8'), original);
+        assert.ok(fs.existsSync(journal));
+    } finally { await services.close(); }
+    const restored = boot();
+    assert.ok(restored.getSession(id)?.interruptionDetectedAt);
+    assert.doesNotMatch(restored.getSession(id)!.error!, /read.only/i);
+    assert.equal(fs.existsSync(journal), false);
+    assert.equal(JSON.parse(fs.readFileSync(path, 'utf8')).status, 'interrupted');
+    restored.setProject(id, null);
 });

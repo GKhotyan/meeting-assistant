@@ -4,7 +4,7 @@ set -euo pipefail
 node --version
 case "$1" in
   standard)
-    HOST=127.0.0.1 ./deploy/entrypoint.sh &
+    BIND_ADDRESS=127.0.0.1 ./deploy/entrypoint.sh &
     app_pid=$!
     trap 'kill "$app_pid" 2>/dev/null || true; wait "$app_pid" || true' EXIT
     if ! node - <<'JS'
@@ -24,6 +24,7 @@ JS
       cat /tmp/xvfb.log /tmp/fluxbox.log /tmp/pulse.log >&2 || true
       exit 1
     fi
+    node tests/support/recording-environment.cjs
     node scripts/browser-tests.cjs container
     ;;
   ocr)

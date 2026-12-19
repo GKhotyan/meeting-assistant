@@ -17,6 +17,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       const path = new URL(route.request().url()).pathname;
     if (path === '/api/plugins') return route.fulfill({json:{plugins:[]}});
       if (path === "/api/projects") return route.fulfill({json:{projects:[]}});
+      if (path === "/api/recording-space") return route.fulfill({ json: { availableBytes: 128 * 1024 ** 2, minimumStartBytes: 256 * 1024 ** 2 } });
+      if (path === "/api/sessions/fixture/storage") return route.fulfill({ json: {
+        finalAudioBytes: 1048576, recoveryChunkBytes: 8192, temporaryBytes: 4096, availableBytes: 128 * 1024 ** 2,
+      } });
+      if (path === "/api/sessions/fixture") return route.fulfill({ json: {
+        id: "fixture", meetingName: "Design meeting", botName: "Assistant", createdAt: "2026-10-27T12:21:08Z",
+        status: "completed", files: [{ ...files[0], name: "audio.webm", status: "ready" }],
+      } });
       if (path.startsWith("/api/")) {
         const data = path === "/api/sessions" ? { sessions: [{ id: "fixture", meetingName: "Design meeting", botName: "Assistant", createdAt: "2026-10-27T12:21:08Z", status: "completed", files }] }
           : path === "/api/schedules" ? { schedules: [] } : { botName: "Assistant", recordingMode: "screenshots" };
@@ -50,6 +58,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await details.locator("summary").click();
     await page.waitForTimeout(2300);
     assert.equal(await details.getAttribute("open"), null);
-    console.log("RECORDING_FILES_PASS: grouped downloads, collapsed count, expansion, polling, mobile layout");
+    await page.locator("#record-meeting").click();
+    await page.locator("#record-space").filter({ hasText: "128.0 MiB free" }).waitFor();
+    assert.match(await page.locator("#record-space").innerText(), /Starting requires 256.0 MiB/);
+    await page.locator("#close-record").click();
+    await page.evaluate(() => { location.hash = "meeting/fixture/recording"; });
+    await page.getByRole("button", { name: "Check storage usage" }).click();
+    const usage = page.locator("#meeting-storage-usage");
+    await usage.filter({ hasText: "Final audio 1.0 MiB" }).waitFor();
+    assert.match(await usage.innerText(), /Recovery chunks 8.0 KiB · Other temporary data 4.0 KiB/);
+    console.log("RECORDING_FILES_PASS: grouped downloads, collapsed count, expansion, polling, mobile layout, and recording storage");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

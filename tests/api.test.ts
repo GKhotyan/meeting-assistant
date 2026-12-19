@@ -10,6 +10,7 @@ import { Controller } from "./support/controller";
 import { createApp } from "../src/server/app";
 import { accessConfig } from "../src/server/access";
 import { Scheduler } from "../src/core/scheduling/schedules";
+import { CompatibleModelSettings } from "../src/infrastructure/settings/compatible-models";
 import { CredentialStore } from "../src/infrastructure/security/credential-store";
 async function app(password?: string, existingRoot?: string, publicOrigin?: string, deepgramFetch?: typeof fetch, aiFetch?: typeof fetch, gigaamOrigin?: string) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "ea-api-"));
@@ -432,17 +433,17 @@ test("API only downloads manifest files and refuses traversal", async () => {
 });
 
 test("DELETE permanently removes a finished session and all its files, preserving other sessions", async () => {
-  const a = await app();
+  const root = mkdtempSync(join(tmpdir(), "ea-api-"));
+  for (const id of ["delete-me", "keep-me"]) {
+    const dir = join(root, "recordings", id);
+    mkdirSync(join(dir, "audio-parts"), { recursive: true });
+    for (const file of ["audio.webm", "screen.mp4", "shot.jpg", "worker.log", "audio-parts/000000.webm"])
+      writeFileSync(join(dir, file), "data");
+    const session = { id, status: "completed", botName: "Notes", createdAt: "2026", files: [] };
+    writeFileSync(join(dir, "session.json"), JSON.stringify(session));
+  }
+  const a = await app(undefined, root);
   try {
-    for (const id of ["delete-me", "keep-me"]) {
-      const dir = join(a.root, "recordings", id);
-      mkdirSync(join(dir, "audio-parts"), { recursive: true });
-      for (const file of ["audio.webm", "screen.mp4", "shot.jpg", "worker.log", "audio-parts/000000.webm"])
-        writeFileSync(join(dir, file), "data");
-      const session = { id, status: "completed", botName: "Notes", createdAt: "2026", files: [] };
-      writeFileSync(join(dir, "session.json"), JSON.stringify(session));
-      (a.c as any).sessions.set(id, session);
-    }
     const response = await fetch(a.base + "/api/sessions/delete-me", {
       method: "DELETE", headers: { "Content-Type": "application/json" },
     });
@@ -652,7 +653,8 @@ test('summary API runs explicit paid jobs, protects inputs, downloads Markdown a
   assert.equal((await (await send(path)).json()).status,'idle');assert.equal(calls,0);
   assert.equal((await send(path+'/download')).status,404);
   assert.equal((await send(path,'POST',null)).status,400);
-  assert.equal((await send(path,'POST')).status,202);
+  assert.equal((await send(path,'POST')).status,409);
+  assert.equal((await send(path,'POST',{formVersion:(await (await send(path)).json()).formVersion})).status,202);
   assert.equal((await send(path,'POST')).status,409);
   assert.equal((await send('/api/sessions/summary-id/transcription','POST')).status,409);
   assert.equal((await send('/api/sessions/summary-id','DELETE')).status,409);
@@ -720,7 +722,7 @@ test('a failed transcription replacement survives restart and protected cleanup 
   await request('settings/ai', 'PUT', { provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' });
   await request(stt, 'POST', {}, 202);
   const first = await finish(stt, 'completed');
-  await request(summary, 'POST', {}, 202);
+  await request(summary, 'POST', { formVersion: (await request(summary)).formVersion }, 202);
   const original = await finish(summary, 'completed');
   const rule = { days: 1, types: ['audio'], protectAudio: true };
   await request(stt, 'POST', { language: 'en' }, 202);
@@ -754,7 +756,7 @@ test('a failed transcription replacement survives restart and protected cleanup 
   await request(summary, 'POST', { regenerate: true, previousTranscriptHash: true }, 400);
   await request(summary, 'POST', { regenerate: true, previousTranscriptHash: '0'.repeat(64) }, 409);
   assert.equal(prompts.length, 1);
-  await request(summary, 'POST', { regenerate: true, previousTranscriptHash: restored.previousTranscriptHash }, 202);
+  await request(summary, 'POST', { regenerate: true, formVersion: (await request(summary)).formVersion, previousTranscriptHash: restored.previousTranscriptHash }, 202);
   const regenerated = await finish(summary, 'completed');
   assert.equal(regenerated.stale, false);
   assert.equal(regenerated.result.transcriptHash, original.result.transcriptHash);
@@ -813,7 +815,7 @@ test('a saved OpenAI-compatible profile can generate a meeting summary after res
       const path = '/api/sessions/compatible-id/summary';
       assert.equal((await (await request(restored.base, '/api/settings/ai')).json()).provider, first.id);
       async function generate(provider: string, regenerate = false) {
-        assert.equal((await request(restored.base, path, 'POST', { regenerate })).status, 202);
+        assert.equal((await request(restored.base, path, 'POST', { regenerate, formVersion: (await (await request(restored.base, path)).json()).formVersion })).status, 202);
         for (let attempt = 0; attempt < 50; attempt++) {
           const state = await (await request(restored.base, path)).json();
           if (state.status !== 'processing') {
@@ -869,6 +871,30 @@ test('AI provider selection is independent of editing either provider configurat
  }finally{await a.close();}
 });
 
+test('profile removal identifies schedules that depend on the saved image model', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'image-profile-dependency-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = new CompatibleModelSettings(root).save(undefined, {
+    name: 'Image profile', model: 'vision', baseUrl: 'https://fixture.test/v1',
+  });
+  const dir = join(root, 'plugins', 'ai-screen-analysis');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'model-settings.json'), JSON.stringify({ id: profile.id, model: 'vision' }));
+  writeFileSync(join(root, 'schedules.json'), JSON.stringify([{
+    id: 'screen-weekly', name: 'Weekly screen review', meetingUrl: 'https://zoom.us/j/12345678901',
+    weekdays: [1], time: '10:00', timeZone: 'Europe/Moscow', recordingMode: 'screenshots', enabled: false,
+    automation: { enabled: true, steps: [{ id: 'ai-screen-analysis:analyze', choice: 'jira-issue-keys' }] },
+  }]));
+  const a = await app(undefined, root);
+  t.after(() => a.close());
+  const response = await fetch(a.base + '/api/settings/ai/compatible-models/' + profile.id, {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /Weekly screen review .*screen-weekly/);
+  assert.equal(new CompatibleModelSettings(root).list().models.length, 1);
+});
+
 test('summary API resolves linked schedule instructions and model overrides for each generation',async()=>{
  const root=mkdtempSync(join(tmpdir(),'summary-current-prompt-')),dir=join(root,'recordings','Daily_linked-id');mkdirSync(dir,{recursive:true});
  writeFileSync(join(dir,'session.json'),JSON.stringify({id:'linked-id',meetingName:'Daily',botName:'Notes',status:'completed',createdAt:'2026-11-23T08:00:00Z',files:[]}));
@@ -886,7 +912,7 @@ test('summary API resolves linked schedule instructions and model overrides for 
  const configuration='/api/settings/ai';
  const profiles=configuration+'/compatible-models';
  async function generate(regenerate: boolean) {
-  const response = await send(path,'POST',{regenerate});
+  const response = await send(path,'POST',{regenerate,formVersion:(await(await send(path)).json()).formVersion});
   assert.equal(response.status,202);
   for(let i=0;i<50;i++){
    const state=await(await send(path)).json();
@@ -927,8 +953,17 @@ test('summary API resolves linked schedule instructions and model overrides for 
   assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id,effort:'high'}})).status,400);
   assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id}})).status,200);
   assert.equal((await generate(true)).result.providerName,'Local Gemma');
-  assert.equal((await send(profiles+'/'+profile.id,'DELETE')).status,204);
-  assert.equal((await send(path,'POST',{regenerate:true})).status,400);
+  const automation={enabled:true,steps:[{id:'core:summary'}]};
+  assert.equal((await send(rule,'PUT',{automation})).status,200);
+  const oldMeeting=await (await send('/api/sessions/linked-id')).json();
+  assert.equal(oldMeeting.automationStepIds,undefined);
+  assert.equal(oldMeeting.automation,undefined);
+  const deletion=await send(profiles+'/'+profile.id,'DELETE');
+  assert.equal(deletion.status,409);
+  assert.match((await deletion.json()).error,/Daily .*daily-rule/);
+  // A missing profile in restored storage must still fail closed.
+  new CompatibleModelSettings(root).remove(profile.id);
+  assert.equal((await send(path,'POST',{regenerate:true})).status,409);
   assert.equal((await (await send(path)).json()).result.model,'gemma4:12b');
   assert.equal((await send(rule,'PUT',{summaryModel:null})).status,200);
   assert.equal((await generate(true)).result.model,'gpt-4.1');
@@ -1265,7 +1300,11 @@ test("project overview rejects invalid ranges, oversized input and ungrounded mo
   assert.ok((await send("/api/sessions/fixture/project", "PUT", {projectId: project.id})).ok);
   assert.ok((await send("/api/sessions/damaged/project", "PUT", {projectId: project.id})).ok);
   assert.ok((await send("/api/settings/ai", "PUT", {provider: "openai", model: "gpt-4.1", apiKey: "fixture"})).ok);
-  const generate = (value: unknown) => send("/api/projects/" + project.id + "/overview", "POST", value);
+  const path = "/api/projects/" + project.id + "/overview";
+  const generate = async (value: { start?: string; end?: string }) => {
+    const {formVersion} = await (await fetch(a.base + path + '?start=' + value.start + '&end=' + value.end)).json();
+    return send(path, 'POST', {...value, formVersion});
+  };
   const range = {start: "2026-04-04T00:00:00.000Z", end: "2026-04-05T00:00:00.000Z", question: "What changed?"};
   for (const invalid of [{}, {...range, start: "invalid"}, {...range, start: range.end}]) {
     assert.equal((await generate(invalid)).status, 400);
@@ -1384,7 +1423,7 @@ test("Overview and the webhook use identical saved summary text and exclude unus
   })).status, 200);
 
   const summaryPath = "/api/sessions/retained/summary";
-  assert.equal((await request(summaryPath, "POST", {regenerate: true})).status, 202);
+  assert.equal((await request(summaryPath, "POST", {regenerate: true, formVersion: (await (await fetch(a.base + summaryPath)).json()).formVersion})).status, 202);
   const poll = AbortSignal.timeout(5000);
   let state;
   do {
@@ -1396,18 +1435,21 @@ test("Overview and the webhook use identical saved summary text and exclude unus
   assert.equal(regenerationCalls, 1);
 
   for (const id of ["structured", "retained"]) {
-    const delivery = await request("/api/plugins/outgoing-webhooks/send?meetingId=" + id, "POST", {});
+    const {formVersion} = await (await fetch(a.base + '/api/plugins/outgoing-webhooks/status?meetingId=' + id)).json();
+    const delivery = await request("/api/plugins/outgoing-webhooks/send?meetingId=" + id, "POST", {formVersion});
     assert.equal(delivery.status, 200);
     assert.equal((await delivery.json()).sent, true, id);
   }
   assert.deepEqual(deliveries, [{summary: markdown}, {summary: retained}]);
   const missing = await request("/api/plugins/outgoing-webhooks/send?meetingId=missing", "POST", {});
-  assert.equal(missing.status, 200);
-  assert.deepEqual(await missing.json(), {sent: false, message: "This meeting has no saved summary."});
+  assert.equal(missing.status, 409);
+  assert.match((await missing.json()).error, /refresh/i);
   assert.equal((await request("/api/plugins/outgoing-webhooks/send?meetingId=damaged", "POST", {})).status, 409);
   assert.equal(deliveries.length, 2);
 
-  const overview = await request("/api/projects/" + projectId + "/overview", "POST", {
+  const overviewPath = '/api/projects/' + projectId + '/overview';
+  const overview = await request(overviewPath, "POST", {
+    formVersion: (await (await fetch(a.base + overviewPath + '?start=2026-03-08T00:00:00Z&end=2026-03-09T00:00:00Z')).json()).formVersion,
     start: "2026-03-08T00:00:00Z", end: "2026-03-09T00:00:00Z", question: "What did we discuss?",
   });
   assert.equal(overview.status, 200);
@@ -1462,6 +1504,8 @@ test("disconnecting an Overview HTTP client aborts the provider and releases the
   const history = async () => (await fetch(a.base + path + "/history")).json();
   try {
     assert.ok((await request("/api/settings/ai", "PUT", {provider: "openai", model: "gpt-4.1", apiKey: "fixture"})).ok);
+    const {formVersion} = await (await fetch(a.base + path + '?start=' + range.start + '&end=' + range.end)).json();
+    Object.assign(range, {formVersion});
     const disconnected = assert.rejects(request(path, "POST", range, client.signal), {name: "AbortError"});
     await started;
     assert.equal((await request(path, "POST", range)).status, 409);
@@ -1529,4 +1573,48 @@ test("D16 overview accepts 8000 UTF-16 units including escaped JSON and keeps ot
   assert.equal((await post(path, encode("ok").padEnd(65536))).status, 200);
   assert.equal((await post(path, encode("ok").padEnd(65537))).status, 413);
   assert.equal((await post("/api/projects", JSON.stringify({name:"Other"}).padEnd(16385))).status, 413);
+});
+
+test('storage measurement reports filesystem and saved file categories through authenticated routes', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'storage-usage-api-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, 'recordings', 'fixture');
+  const pluginDir = join(root, 'plugins', 'screen-ocr');
+  mkdirSync(join(directory, 'audio-parts'), { recursive: true });
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(join(directory, 'session.json'), JSON.stringify({
+    id: 'fixture', status: 'completed', meetingName: 'Storage', createdAt: '2021-01-01T00:00:00Z', files: [],
+  }));
+  const fixtures = {
+    'audio.webm': 'audio', 'audio-parts/000000.webm': 'chunk bytes',
+    'audio-parts/000001.webm.partial': 'unclean tail', 'screen.mp4': 'video',
+    'screenshot-000000-1767302400000.jpg': 'frame!', 'transcription.json': 'text of transcript',
+    'summary.json': 'summary', 'audio-stream.partial.webm': 'raw',
+  };
+  for (const [file, contents] of Object.entries(fixtures)) writeFileSync(join(directory, file), contents);
+  const { jiraTimelineReportKey } = await import('../src/plugins/screen-ocr/scenarios/jira-issue-timeline/report');
+  writeFileSync(join(pluginDir, jiraTimelineReportKey('fixture') + '.json'), 'plugin report');
+  writeFileSync(join(pluginDir, 'result.json.aborted.tmp'), 'temp');
+  symlinkSync('audio.webm', join(directory, 'extra.tmp'));
+
+  const a = await app('password', root);
+  try {
+    const base = a.base + '/api/settings/storage';
+    const headers = { Authorization: 'Basic ' + Buffer.from('assistant:password').toString('base64') };
+    assert.equal((await fetch(base + '/usage')).status, 401);
+    assert.equal((await fetch(base + '/recovery/preview', { method: 'POST' })).status, 401);
+    const response = await fetch(base + '/usage', { headers });
+    assert.equal(response.status, 200);
+    const { volumes, ...usage } = await response.json();
+    assert.ok(volumes[0].totalBytes >= volumes[0].availableBytes && volumes[0].availableBytes > 0);
+    assert.deepEqual(usage, {
+      finalAudioBytes: 5, recoveryChunkBytes: 11, screenBytes: 5, screenshotBytes: 6,
+      transcriptBytes: 18, summaryBytes: 7, temporaryBytes: 19, pluginResultBytes: 13,
+    });
+    const mutation = { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{}' };
+    const preview = await fetch(base + '/recovery/preview', mutation);
+    assert.equal(preview.status, 200);
+    assert.equal((await preview.json()).files, 0);
+    assert.equal((await fetch(base + '/recovery/cleanup', mutation)).status, 409);
+  } finally { await a.close(); }
 });

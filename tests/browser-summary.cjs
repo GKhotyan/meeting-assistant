@@ -33,14 +33,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   }
   if(path==='/api/sessions')return route.fulfill({json:{sessions:[{...session,transcription:{status:'completed'},summary:{status:state.status,stale:state.stale}}]}});
   if(path==='/api/sessions/daily')return route.fulfill({json:session});
-  if(path==='/api/sessions/daily/transcription')return route.fulfill({json:transcription});
+  if(path==='/api/sessions/daily/transcription')return route.fulfill({json:{sourceHash:'a'.repeat(64),...transcription}});
   if(path==='/api/sessions/daily/summary/download')return route.fulfill({body:result.text,headers:{'Content-Type':'text/markdown','Content-Disposition':'attachment; filename="daily-summary.md"'}});
   if(path==='/api/sessions/daily/summary'){
    if(req.method()==='POST'){
     submissions.push(req.postDataJSON());if(fail)return route.fulfill({status:409,json:{error:'Another summary is already in progress.'}});
     state={status:'processing',progress:{stage:'extracting',completedRequests:1,parts:3},...(state.result?{result:state.result}:{})};
    }else if(delay){const pending=delay;delay=null;const snapshot=state;await pending;return route.fulfill({json:snapshot});}
-   return route.fulfill({status:req.method()==='POST'?202:200,json:state});
+   const provider=state.instructions?.summaryModel?.provider ?? selectedProvider;
+   const destination={provider,name:provider==='fixture'?'Local Gemma':'OpenAI',model:provider==='fixture'?'gemma4:12b':'gpt-4.1',
+    effort:'default',endpoint:'https://fixture.invalid/v1/chat/completions',...state.instructions?.summaryModel};
+   return route.fulfill({status:req.method()==='POST'?202:200,json:{...state,destination,contextSources:['jira · Jira Cloud'],sourceHash:'a'.repeat(64),
+    formVersion:configured||provider==='fixture'?'version':undefined}});
   }
   return route.fulfill({body:readFileSync(join(__dirname,'../public',path==='/'?'index.html':path.slice(1))),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
  });
@@ -48,6 +52,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.goto('http://localhost:43219/#meeting/daily/summary');
   await page.getByRole('tab',{name:'Summary',exact:true}).waitFor();
   await page.getByRole('button',{name:'Generate summary',exact:true}).waitFor({state:'visible'});
+  await page.locator('#summary-sources').filter({hasText:'jira · Jira Cloud'}).waitFor();
   await page.getByText('Current instructions (prompt): Schedule · Product standup',{exact:true}).waitFor();
   await page.getByText('Instructions (prompt) for next generation',{exact:true}).click();
   await page.getByText('Only thematic bullets',{exact:true}).waitFor();
@@ -65,7 +70,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   saveError=true;await editor.getByRole('button',{name:'Save shared prompt',exact:true}).click();await editor.getByText(/changed elsewhere/).waitFor();assert.equal(await editor.getByLabel('Instructions (prompt)',{exact:true}).inputValue(),'Shared new prompt');
   saveError=false;await editor.getByRole('button',{name:'Save shared prompt',exact:true}).click();await editor.waitFor({state:'hidden'});assert.equal(schedule.summaryPrompt,'Shared new prompt');
   assert.equal(submissions.length,0);await page.getByRole('button',{name:'Generate summary',exact:true}).click();
-  await page.locator('#summary-status').filter({hasText:'Extracting'}).waitFor();assert.deepEqual(submissions,[{}]);
+  await page.locator('#summary-status').filter({hasText:'Extracting'}).waitFor();assert.deepEqual(submissions,[{formVersion:"version"}]);
   assert.equal(await page.locator('#transcription-submit').isDisabled(),true);
   assert.equal(await page.locator('#transcription-submit').textContent(),'Transcribe again');
   await page.getByRole('link',{name:'Back to meetings',exact:true}).click();state={status:'completed',result,stale:false};
@@ -74,9 +79,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.getByRole('button',{name:'Copy summary',exact:true}).click();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),result.text);
   const download=page.waitForEvent('download');await page.getByRole('link',{name:'Download Markdown',exact:true}).click();assert.equal((await download).suggestedFilename(),'daily-summary.md');
-  page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Generate again',exact:true}).click();assert.equal(submissions.length,1);
+  page.once('dialog',d=>{assert.match(d.message(),/jira · Jira Cloud/);return d.dismiss();});await page.getByRole('button',{name:'Generate again',exact:true}).click();assert.equal(submissions.length,1);
   fail=true;page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Generate again',exact:true}).click();
-  await page.locator('#summary-feedback').filter({hasText:'Another summary'}).waitFor();assert.deepEqual(submissions[1],{regenerate:true});
+  await page.locator('#summary-feedback').filter({hasText:'Another summary'}).waitFor();assert.deepEqual(submissions[1],{formVersion:"version",regenerate:true});
   state={status:'failed',result,stale:false,error:'Provider could not generate. No automatic retry was made.'};await page.evaluate(()=>MeetingView.refresh());
   await page.getByText('Previous successful summary',{exact:true}).waitFor();
   state={status:'completed',result,stale:true};await page.evaluate(()=>MeetingView.refresh());await page.locator('#summary-stale').filter({hasText:'transcript has changed'}).waitFor();
@@ -120,7 +125,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   page.once('dialog',d=>d.accept());
   await usePrevious.click();
   await page.locator('#summary-status').filter({hasText:'Extracting'}).waitFor();
-  assert.deepEqual(submissions[2],{regenerate:true,previousTranscriptHash});
+  assert.deepEqual(submissions[2],{formVersion:"version",regenerate:true,previousTranscriptHash});
   selectedProvider='openai';
   state={status:'idle'};
   transcription={status:'interrupted',transcript,previousTranscriptHash};
@@ -128,7 +133,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   assert.equal(await usePrevious.isEnabled(),true);
   await usePrevious.click();
   await page.locator('#summary-status').filter({hasText:'Extracting'}).waitFor();
-  assert.deepEqual(submissions[3],{previousTranscriptHash});
+  assert.deepEqual(submissions[3],{formVersion:"version",previousTranscriptHash});
   state={status:'idle'};
   transcription={status:'completed',transcript,summaryUnavailable:'The transcript is too large.'};
   await page.evaluate(()=>MeetingView.refresh());

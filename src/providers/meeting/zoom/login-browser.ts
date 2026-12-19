@@ -1,3 +1,4 @@
+import { chromiumEnvironment, xvfbEnvironment } from "../../../infrastructure/recording-environment";
 import { spawn, ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ async function isolatedDisplay(): Promise<{
     display: string;
     process: ChildProcess;
 }> {
-    const child = spawn('Xvfb', ['-displayfd', '3', '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-ac'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe'] });
+    const child = spawn('Xvfb', ['-displayfd', '3', '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-ac'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe'], env: xvfbEnvironment() });
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => { child.kill(); reject(Error('Login display timeout')); }, 5000);
         child.once('error', () => { clearTimeout(timer); reject(Error('Login display unavailable')); });
@@ -36,7 +37,7 @@ export async function createLoginBrowser(state?: ZoomState): Promise<LoginDriver
     try {
         if (process.platform === 'linux')
             display = await isolatedDisplay();
-        browser = await launchPersistentBrowser({ dataDir: profile, args: getAuthenticatedBrowserArgs(), display: display?.display, viewport: { width: 1280, height: 900 } });
+        browser = await launchPersistentBrowser({ dataDir: profile, args: getAuthenticatedBrowserArgs(), env: chromiumEnvironment(display?.display), viewport: { width: 1280, height: 900 } });
         const { context } = browser;
         if (state)
             await hydrateSession(context, state);

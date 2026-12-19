@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from './support/controller';
@@ -153,4 +153,77 @@ test('unknown and unsupported provider options cannot reach the default paid tra
     assert.throws(() => f.service.start('test-id',options), (error: any) => error.status === 400);
     assert.equal(f.service.get('test-id').status, 'idle');
   }
+});
+
+for (const rejectFailed of [false, true]) {
+  test('D04 local replacement failure retains the previous transcript across restart, failed write rejected=' + rejectFailed, async t => {
+    let calls = 0;
+    const transport = async () => ++calls === 1 ? response() :
+      Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Replacement' }] }] } });
+    const f = fixture(transport);
+    t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    f.service.start('test-id', {});
+    const original = JSON.stringify((await finished(f.service)).transcript);
+    const path = join(f.dir, 'transcription.json');
+    const rename = fs.renameSync;
+    const attempts: string[] = [];
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === fs.realpathSync(path)) {
+        const { status } = JSON.parse(readFileSync(from, 'utf8'));
+        attempts.push(status);
+        if (status === 'completed' || (rejectFailed && status === 'failed'))
+          throw Object.assign(Error('private path'), { code: 'ENOSPC' });
+      }
+      rename(from, to);
+    });
+    f.service.start('test-id', { language: 'en' });
+    while (f.service.isRunning('test-id')) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(attempts, ['processing', 'completed', 'failed']);
+    const stored = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(stored.status, rejectFailed ? 'processing' : 'failed');
+    assert.equal(JSON.stringify(stored.transcript), original);
+    const restarted = new Transcriptions(f.controller, f.settings, transport);
+    assert.equal(restarted.get('test-id').status, rejectFailed ? 'interrupted' : 'failed');
+    assert.equal(JSON.stringify(restarted.get('test-id').transcript), original);
+    assert.equal(calls, 2);
+    assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
+  });
+}
+
+test('R07 a failed processing sync never reaches STT or changes the saved bytes', async t => {
+  let calls = 0;
+  const f = fixture(async () => { calls++; return response(); });
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  f.service.start('test-id', {});
+  await finished(f.service);
+  const path = join(f.dir, 'transcription.json');
+  const before = readFileSync(path);
+  t.mock.method(fs, 'fsyncSync', () => { throw Error('sync failure'); });
+  assert.throws(() => f.service.start('test-id', {}));
+  assert.equal(calls, 1);
+  assert.deepEqual(readFileSync(path), before);
+  assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('D04 reads the previous result even if interruption recovery also cannot be saved', async t => {
+  let calls = 0;
+  const transport = async () => { calls++; return response(); };
+  const f = fixture(transport);
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  f.service.start('test-id', {});
+  const original = (await finished(f.service)).transcript;
+  const path = join(f.dir, 'transcription.json');
+  f.service.start('test-id', { language: 'en' });
+  const marker = readFileSync(path);
+  const fault = t.mock.method(fs, 'renameSync', () => { throw Error('unavailable'); });
+  while (f.service.isRunning('test-id')) await new Promise(resolve => setImmediate(resolve));
+  const recovered = new Transcriptions(f.controller, f.settings, transport).get('test-id');
+  assert.equal(recovered.status, 'interrupted');
+  assert.deepEqual(recovered.transcript, original);
+  assert.match(recovered.error!, /could not save/i);
+  assert.deepEqual(readFileSync(path), marker);
+  assert.deepEqual(fs.readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
+  fault.mock.restore();
+  assert.deepEqual(new Transcriptions(f.controller, f.settings, transport).get('test-id').transcript, original);
+  assert.equal(calls, 2);
 });

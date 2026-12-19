@@ -1,3 +1,5 @@
+import { recordingTemporaryName } from './usage';
+import { inspectRecovery, keepFinalAudio, protectFinalAudio, sameRecovery, verifyFinalAudio, type RecoverySelection } from './recovery';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -59,52 +61,57 @@ export interface CleanupResult {
     skippedFiles: number;
     errors: number;
     protectedAudio?: number;
+    protectedFinalAudio?: number;
     busyMeetings?: number;
     manualReviewCount?: number;
 }
 
-export type ExternalActivity = () => Promise<ReadonlySet<string>>;
+function rememberPreview<T extends { expiresAt: number }>(previews: Map<string, T>, plan: T, now: number) {
+    for (const [token, record] of previews)
+        if (record.expiresAt <= now) previews.delete(token);
+    if (previews.size >= 8) previews.delete(previews.keys().next().value!);
+    const token = randomUUID();
+    previews.set(token, plan);
+    return token;
+}
 
 export class MediaCleanup {
     private readonly previews = new Map<string, { expiresAt: number; rule: CleanupRule; cutoff: number; groups: Group[] }>();
 
+    private readonly recoveryPreviews = new Map<string, {
+        expiresAt: number;
+        groups: { id: string; selection: RecoverySelection }[];
+    }>();
+    private removingRecovery = false;
+
     constructor(private meetings: CleanupMeetings, private hasTranscript: (id: string, file: FileEntry) => boolean,
-        private isBusy: (id: string) => boolean, private externalActivity: ExternalActivity = async () => new Set()) {}
+        private isBusy: (id: string) => boolean,
+        private ffmpegEnv?: () => NodeJS.ProcessEnv) {}
 
     private locallyBusy(id: string) {
         return this.meetings.recordingInUse(id) || this.isBusy(id);
     }
 
-    private externallyBusy(id: string, directory: string, external: ReadonlySet<string>) {
-        return external.has(id) || external.has(basename(directory));
-    }
-
     async deleteMeeting(id: string, removeMeetingData: (id: string) => void) {
-        const directory = this.meetings.deletionDirectory(id);
         const assertIdle = () => {
             if (this.locallyBusy(id))
                 throw new AppError(409, 'Wait for recording and meeting processing to finish before deleting this meeting.');
         };
         assertIdle();
-        const external = await this.externalActivity();
-        // Keep the final checks and both filesystem operations synchronous.
-        if (this.externallyBusy(id, directory, external))
-            throw new AppError(409, 'Meeting Analyzer is processing this meeting. Try again when it finishes.');
+        const directory = this.meetings.deletionDirectory(id);
+        // Recheck local activity before removing plugin data, then keep both deletions synchronous.
         assertIdle();
         if (directory !== this.meetings.deletionDirectory(id))
             throw new AppError(409, 'The recording folder changed. Check the recording before deleting.');
         removeMeetingData(id);
+        assertIdle();
         this.meetings.deleteSession(id);
     }
 
     async preview(input: unknown, now = Date.now()) {
         const rule = cleanupRule(input);
-        const plan = this.scan(rule, now, await this.externalActivity());
-        for (const [token, record] of this.previews)
-            if (record.expiresAt <= now) this.previews.delete(token);
-        if (this.previews.size >= 8) this.previews.delete(this.previews.keys().next().value!);
-        const token = randomUUID();
-        this.previews.set(token, { ...plan, expiresAt: now + previewLifetime, rule });
+        const plan = this.scan(rule, now);
+        const token = rememberPreview(this.previews, { ...plan, expiresAt: now + previewLifetime, rule }, now);
         const meetings = plan.groups.map(({ id, name, endedAt, interruptionDetectedAt, candidates }) => {
             const counts = { audio: 0, screen: 0, screenshot: 0 };
             for (const candidate of candidates) counts[candidate.type]++;
@@ -114,7 +121,7 @@ export class MediaCleanup {
             token, cutoff: new Date(plan.cutoff).toISOString(), meetings, manualReview: plan.manualReview,
             files: meetings.reduce((sum, meeting) => sum + meeting.files, 0),
             bytes: meetings.reduce((sum, meeting) => sum + meeting.bytes, 0),
-            protectedAudio: plan.protectedAudio, busyMeetings: plan.busyMeetings,
+            protectedAudio: plan.protectedAudio, protectedFinalAudio: plan.protectedFinalAudio, busyMeetings: plan.busyMeetings,
         };
     }
 
@@ -122,29 +129,91 @@ export class MediaCleanup {
         const plan = typeof token === 'string' ? this.previews.get(token) : undefined;
         if (typeof token !== 'string' || !plan || plan.expiresAt <= now)
             throw new AppError(409, 'Create a new cleanup preview and try again.');
-        const external = await this.externalActivity();
-        // Reject the whole confirmed batch before unlinking anything if Analyzer started since preview.
-        if (plan.groups.some(group => this.externallyBusy(group.id, group.directory, external)))
-            throw new AppError(409, 'Meeting Analyzer is processing a selected meeting. Create a new cleanup preview.');
-        if (!this.previews.delete(token))
-            throw new AppError(409, 'Create a new cleanup preview and try again.');
-        return this.remove(plan.rule, plan.cutoff, plan.groups, external);
+        // Reject the whole confirmed batch before unlinking if a selected meeting became busy.
+        if (plan.groups.some(group => this.locallyBusy(group.id)))
+            throw new AppError(409, 'A selected meeting is in use. Create a new cleanup preview.');
+        this.previews.delete(token);
+        return this.remove(plan.rule, plan.cutoff, plan.groups);
+    }
+
+    previewRecovery(now = Date.now()) {
+        const groups = [];
+        const meetings = [];
+        for (const session of this.meetings.list()) {
+            const selection = this.recoverySelection(session);
+            if (!selection) continue;
+            groups.push({ id: session.id, selection });
+            meetings.push({
+                id: session.id, name: session.meetingName, endedAt: session.endedAt,
+                files: selection.chunks.length, bytes: selection.chunks.reduce((sum, file) => sum + file.bytes, 0),
+            });
+        }
+        const token = rememberPreview(this.recoveryPreviews, { groups, expiresAt: now + previewLifetime }, now);
+        return {
+            token, meetings,
+            files: meetings.reduce((sum, meeting) => sum + meeting.files, 0),
+            bytes: meetings.reduce((sum, meeting) => sum + meeting.bytes, 0),
+        };
+    }
+
+    async executeRecovery(token: unknown, now = Date.now()) {
+        const plan = typeof token === 'string' ? this.recoveryPreviews.get(token) : undefined;
+        if (typeof token !== 'string' || !plan || plan.expiresAt <= now)
+            throw new AppError(409, 'Create a new recovery cleanup preview and try again.');
+        if (this.removingRecovery) throw new AppError(409, 'Wait for recovery cleanup to finish.');
+        this.recoveryPreviews.delete(token);
+        this.removingRecovery = true;
+        const result: CleanupResult = { deletedFiles: 0, freedBytes: 0, skippedFiles: 0, errors: 0 };
+        try {
+            for (const { id, selection } of plan.groups) {
+                try {
+                    if (!sameRecovery(selection, this.recoverySelection(this.meetings.getSession(id))) ||
+                        !await verifyFinalAudio(selection.audio.path, this.ffmpegEnv?.()) ||
+                        !sameRecovery(selection, this.recoverySelection(this.meetings.getSession(id)))) {
+                        result.skippedFiles += selection.chunks.length;
+                        continue;
+                    }
+                    // No await from the last check through protection and unlinking.
+                    protectFinalAudio(selection.directory, id);
+                    if (!sameRecovery(selection, this.recoverySelection(this.meetings.getSession(id)))) {
+                        result.skippedFiles += selection.chunks.length;
+                        continue;
+                    }
+                } catch {
+                    result.errors += selection.chunks.length;
+                    continue;
+                }
+                for (const chunk of selection.chunks) {
+                    try {
+                        unlinkSync(chunk.path);
+                        result.deletedFiles++;
+                        result.freedBytes += chunk.bytes;
+                    } catch { result.errors++; }
+                }
+            }
+            return result;
+        } finally { this.removingRecovery = false; }
+    }
+
+    private recoverySelection(session: Session | undefined) {
+        if (!session || session.status !== 'completed' || this.locallyBusy(session.id)) return;
+        const directory = this.directory(session.id);
+        if (directory) return inspectRecovery(directory, session);
     }
 
     async automatic(rule: CleanupRule, now: number, current: () => boolean) {
-        const external = await this.externalActivity();
         if (!current()) return;
-        const plan = this.scan(rule, now, external);
-        return { ...this.remove(rule, plan.cutoff, plan.groups, external),
+        const plan = this.scan(rule, now);
+        return { ...this.remove(rule, plan.cutoff, plan.groups),
             manualReviewCount: plan.manualReview.length,
-            protectedAudio: plan.protectedAudio, busyMeetings: plan.busyMeetings };
+            protectedAudio: plan.protectedAudio, protectedFinalAudio: plan.protectedFinalAudio, busyMeetings: plan.busyMeetings };
     }
 
-    private scan(rule: CleanupRule, now: number, external: ReadonlySet<string>) {
+    private scan(rule: CleanupRule, now: number) {
         const cutoff = now - rule.days * cleanupDay;
         const groups: Group[] = [];
         const manualReview: { id: string; name: string }[] = [];
-        let busyMeetings = 0, protectedAudio = 0;
+        let busyMeetings = 0, protectedAudio = 0, protectedFinalAudio = 0;
         for (const session of this.meetings.list()) {
             const since = retentionStart(session);
             const unknown = session.status === 'interrupted' && !Number.isFinite(since);
@@ -158,7 +227,7 @@ export class MediaCleanup {
                 manualReview.push({ id: session.id, name: session.meetingName });
                 continue;
             }
-            if (this.locallyBusy(session.id) || this.externallyBusy(session.id, directory, external)) {
+            if (this.locallyBusy(session.id)) {
                 busyMeetings++;
                 continue;
             }
@@ -166,14 +235,15 @@ export class MediaCleanup {
             for (const file of selected) {
                 const candidate = inspect(directory, file);
                 if (!candidate) continue;
-                if (rule.protectAudio && file.kind === 'audio' && !this.hasTranscript(session.id, file)) protectedAudio++;
+                if (keepFinalAudio(directory, file)) protectedFinalAudio++;
+                else if (rule.protectAudio && file.kind === 'audio' && !this.hasTranscript(session.id, file)) protectedAudio++;
                 else candidates.push(candidate);
             }
             candidates.push(...unlisted);
             if (candidates.length) groups.push({ directory, id: session.id, name: session.meetingName, endedAt: session.endedAt,
                 interruptionDetectedAt: session.interruptionDetectedAt, candidates });
         }
-        return { cutoff, groups, busyMeetings, protectedAudio, manualReview };
+        return { cutoff, groups, busyMeetings, protectedAudio, protectedFinalAudio, manualReview };
     }
 
     private directory(id: string) {
@@ -181,12 +251,12 @@ export class MediaCleanup {
         catch { return undefined; }
     }
 
-    private remove(rule: CleanupRule, cutoff: number, groups: Group[], external: ReadonlySet<string>) {
+    private remove(rule: CleanupRule, cutoff: number, groups: Group[]) {
         const result: CleanupResult = { deletedFiles: 0, freedBytes: 0, skippedFiles: 0, errors: 0 };
-        for (const { id, candidates } of groups) {
+        for (const { id, directory: selectedDirectory, candidates } of groups) {
             const session = this.meetings.getSession(id);
             const directory = session && this.directory(id);
-            if (!session || !directory || !(retentionStart(session) < cutoff) || this.locallyBusy(id) || this.externallyBusy(id, directory, external)) {
+            if (!session || !directory || !(retentionStart(session) < cutoff) || this.locallyBusy(id) || directory !== selectedDirectory) {
                 result.skippedFiles += candidates.length;
                 continue;
             }
@@ -199,7 +269,7 @@ export class MediaCleanup {
                     ? inspectUnlistedScreenshot(directory, name, session.files)
                     : file && inspect(directory, file);
                 if (!current || candidate.type !== current.type || candidate.path !== current.path ||
-                    candidate.identity !== current.identity || (rule.protectAudio && file?.kind === 'audio' && !this.hasTranscript(id, file))) {
+                    candidate.identity !== current.identity || (file && keepFinalAudio(directory, file)) || (rule.protectAudio && file?.kind === 'audio' && !this.hasTranscript(id, file))) {
                     result.skippedFiles++;
                     continue;
                 }
@@ -211,6 +281,11 @@ export class MediaCleanup {
                 if (manifestIds.length) this.meetings.prepareMediaCleanup(id, manifestIds);
             } catch {
                 result.errors += valid.length;
+                continue;
+            }
+            // The journal and any transcript checks must not authorize deletion of a replacement.
+            if (this.locallyBusy(id) || this.directory(id) !== directory) {
+                result.skippedFiles += valid.length;
                 continue;
             }
             for (const file of valid) {
@@ -246,7 +321,7 @@ function retentionStart(session: Session): number {
 }
 
 function inspect(directory: string, file: Omit<FileEntry, 'id'> & { id?: string }): Candidate | undefined {
-    if (file.status !== 'ready' || basename(file.name) !== file.name || file.name.includes('\\') ||
+    if (file.status !== 'ready' || recordingTemporaryName.test(file.name) || basename(file.name) !== file.name || file.name.includes('\\') ||
         !Object.hasOwn(mediaExtensions, file.kind) || !mediaExtensions[file.kind].test(file.name)) return;
     const path = join(directory, file.name);
     try {

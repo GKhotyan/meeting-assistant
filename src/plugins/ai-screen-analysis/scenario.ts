@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { PluginRouteConflict, type PluginContext, type PluginRoute, type ReadyScreenshot } from '../../plugin-sdk';
+import { createRequestBudget, presentStatistics, requestPreview, type AnalysisStatistics, type RequestPreview } from './request-policy';
 import { configuredAutomationModel, configuredRunModel, meetingModels } from './model-settings';
 
 interface SavedRun<Result> {
-    status: 'running' | 'completed' | 'failed' | 'cancelled';
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
     result?: Result;
     error?: string;
+    statistics?: AnalysisStatistics;
     checkpoint?: { id: string; modelFingerprint: string };
 }
 
@@ -19,11 +21,13 @@ interface Job {
     meetingId: string;
     abort: AbortController;
     progress: { processed: number; total: number };
+    statistics: AnalysisStatistics;
     done: Promise<string | undefined>;
 }
 
 type ResolvedModel = ReturnType<typeof configuredRunModel>;
 type Analyzer = ResolvedModel['model'];
+type ReviewedPreview = RequestPreview & { selection?: string };
 export const scenarioStorageKey = (scenario: string, meetingId: string) =>
     scenario + '-' + createHash('sha256').update(meetingId).digest('hex');
 const meetingFinished = (context: PluginContext, meetingId: string) => {
@@ -38,7 +42,7 @@ function resumableCheckpoint(state: SavedRun<unknown> | undefined, modelFingerpr
 /** Mounts the same launch, progress, persistence and cancellation workflow for each scenario. */
 export function createScenario<Result>(id: string,
     analyze: (frames: readonly ReadyScreenshot[], model: Analyzer, signal: AbortSignal, processed: () => void,
-        checkpoint: RunCheckpoint) => Promise<Result>,
+        checkpoint: RunCheckpoint, budget: ReturnType<typeof createRequestBudget>) => Promise<Result>,
     onActivity?: (id: string, busy: boolean) => void,
     present?: (context: PluginContext, meetingId: string, result: Result) => Result,
 ): {
@@ -52,7 +56,7 @@ export function createScenario<Result>(id: string,
     const key = (meetingId: string) => scenarioStorageKey(id, meetingId);
     function savedRun(context: PluginContext, meetingId: string) {
         const state = context.storage.read(key(meetingId)) as SavedRun<Result> | undefined;
-        if (state !== undefined && (!state || !['running', 'completed', 'failed', 'cancelled'].includes(state.status)))
+        if (state !== undefined && (!state || !['running', 'completed', 'failed', 'cancelled', 'interrupted'].includes(state.status)))
             throw Error('Invalid saved analysis state');
         const checkpoint = state?.checkpoint;
         if (checkpoint !== undefined && (!checkpoint || typeof checkpoint.id !== 'string' || !checkpoint.id ||
@@ -65,6 +69,13 @@ export function createScenario<Result>(id: string,
         return result !== undefined && present ? present(context, meetingId, result) : result;
     }
 
+    function formVersion(meetingId: string, frames: readonly ReadyScreenshot[], preview: ReviewedPreview,
+        modelFingerprint?: string, state?: SavedRun<Result>) {
+        return createHash('sha256').update(JSON.stringify([
+            id, meetingId, modelFingerprint, frames.map(frame => [frame.id, frame.name]), preview, state?.checkpoint, state?.result,
+        ])).digest('hex');
+    }
+
     function status(context: PluginContext, meetingId: string) {
         const state = savedRun(context, meetingId);
         const running = active?.meetingId === meetingId ? active : undefined;
@@ -72,9 +83,13 @@ export function createScenario<Result>(id: string,
         if (!running && runStatus === 'running') runStatus = 'interrupted';
         if (!running && active) runStatus = 'busy';
         const { modelFingerprint, ...models } = meetingModels(context);
+        const frames = context.screenshots?.list(meetingId) ?? [];
+        const screenshotCount = frames.length;
+        const preview = { ...requestPreview(context, screenshotCount), selection: models.configuredModel?.selection };
         return {
-            ...models,
-            screenshotCount: context.screenshots?.list(meetingId).length ?? 0,
+            ...models, screenshotCount,
+            requestPreview: preview, formVersion: formVersion(meetingId, frames, preview, modelFingerprint, state),
+            statistics: presentStatistics(running?.statistics ?? state?.statistics, Boolean(running)),
             recordingInProgress: !meetingFinished(context, meetingId),
             status: runStatus, progress: running?.progress,
             canContinue: !running && Boolean(resumableCheckpoint(state, modelFingerprint)),
@@ -82,38 +97,52 @@ export function createScenario<Result>(id: string,
         };
     }
 
-    function launch(context: PluginContext, meetingId: string, signal: AbortSignal, resolveModel: () => ResolvedModel, automatic = false) {
+    function launch(context: PluginContext, meetingId: string, signal: AbortSignal, resolveModel: () => ResolvedModel, automatic = false, confirmed?: Partial<ReviewedPreview>, submitted?: unknown) {
         signal.throwIfAborted();
         if (active) throw new PluginRouteConflict('An AI screen analysis is already running.');
         if (!meetingFinished(context, meetingId))
             throw new PluginRouteConflict('Wait for the meeting recording to finish.');
         const frames = context.screenshots?.list(meetingId) ?? [];
         if (!frames.length) throw new PluginRouteConflict('This recording has no ready screenshots.');
-        const { model, modelFingerprint } = resolveModel();
+        const { model, modelFingerprint, selection } = resolveModel();
 
         const saved = savedRun(context, meetingId);
+        if (automatic && saved && saved.status !== 'completed')
+            throw new PluginRouteConflict('A previous screen analysis needs attention. Open AI Screen Analysis and select Continue.');
+        const preview = { ...requestPreview(context, frames.length), selection };
+        if (!automatic && (submitted !== formVersion(meetingId, frames, preview, modelFingerprint, saved) ||
+            !confirmed || confirmed.selection !== preview.selection || confirmed.selectedFrames !== preview.selectedFrames ||
+            confirmed.maxAttempts !== preview.maxAttempts || confirmed.retryPolicy !== preview.retryPolicy ||
+            confirmed.maxRetriesPerImage !== preview.maxRetriesPerImage || confirmed.maximumRequests !== preview.maximumRequests))
+            throw new PluginRouteConflict('The screenshots or request policy changed, or the model selection is stale. Refresh status to review the destination and request limit.');
         const previous = saved?.result;
         const checkpoint = resumableCheckpoint(saved, modelFingerprint) ?? { id: randomUUID(), modelFingerprint };
         const save = (state: SavedRun<Result>) => context.storage.write(key(meetingId), state);
-        // A restart must never replay a job that may have consumed tokens.
-        save({ status: 'running', result: previous, checkpoint });
+        const saveRunning = (statistics: AnalysisStatistics) => {
+            try { save({ status: 'running', result: previous, checkpoint, statistics }); }
+            catch { throw new PluginRouteConflict('Could not save request progress. Check storage before continuing.'); }
+        };
+        const budget = createRequestBudget(preview, saveRunning);
+        // No paid request can start before its attempt has been recorded.
+        saveRunning(budget.statistics);
         const abort = new AbortController();
         const jobSignal = AbortSignal.any([abort.signal, AbortSignal.timeout(3600000), ...(automatic ? [signal] : [])]);
         const progress = { processed: 0, total: frames.length };
         const done = Promise.resolve().then(async () => {
             const result = await analyze(frames, model, jobSignal, () => { progress.processed++; }, {
                 id: checkpoint.id, key: key(meetingId), storage: context.storage,
-            });
+            }, budget);
             jobSignal.throwIfAborted();
-            save({ status: 'completed', result });
+            save({ status: 'completed', result, statistics: budget.statistics });
             return undefined;
         }).catch(error => {
             const cancelled = abort.signal.aborted || (automatic && signal.aborted);
             const message = error instanceof PluginRouteConflict ? error.message :
                 'AI screen analysis could not finish. Check the image model and connection.';
             try {
-                if (cancelled) save({ status: 'cancelled', result: previous, checkpoint });
-                else save({ status: 'failed', result: previous, error: message, checkpoint });
+                if (context.stopping?.aborted) save({ status: 'interrupted', result: previous, checkpoint, statistics: budget.statistics });
+                else if (cancelled) save({ status: 'cancelled', result: previous, checkpoint, statistics: budget.statistics });
+                else save({ status: 'failed', result: previous, error: message, checkpoint, statistics: budget.statistics });
             } catch {
                 // Leave the interrupted marker and last result intact if storage is unavailable.
                 context.log('operation-failed');
@@ -123,7 +152,7 @@ export function createScenario<Result>(id: string,
             active = undefined;
             onActivity?.(meetingId, false);
         });
-        active = { meetingId, abort, progress, done };
+        active = { meetingId, abort, progress, done, statistics: budget.statistics };
         onActivity?.(meetingId, true);
         return done;
     }
@@ -138,7 +167,8 @@ export function createScenario<Result>(id: string,
         routes: [
             { path: id, handle: status },
             { path: id + '-run', method: 'POST', acceptsInput: true, handle(context, meetingId, signal, input) {
-                void launch(context, meetingId, signal, () => configuredRunModel(context, input));
+                const { preview, formVersion, ...choice } = (input ?? {}) as { preview?: Partial<ReviewedPreview>; formVersion?: unknown };
+                void launch(context, meetingId, signal, () => configuredRunModel(context, choice), false, preview, formVersion);
                 return status(context, meetingId);
             } },
             { path: id + '-cancel', method: 'POST', handle(context, meetingId) {

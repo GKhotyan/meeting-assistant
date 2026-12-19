@@ -24,7 +24,7 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   const results = node('ul', '', 'jira-issues');
   element.append(actions, help, warning, feedback, skipped, review, results);
 
-  let state, timer, error = '', starting = false, displayed;
+  let state, timer, error = '', starting = false, displayed, action = 0;
   const selected = () => state?.sources.find(source => source.id === picker.value);
   function render() {
     const source = selected();
@@ -71,8 +71,20 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
       }));
     }
   }
+  const watching = () => state?.busy || state?.sources.some(source => source.draft || source.stale);
+  function schedule() {
+    clearTimeout(timer);
+    if (!signal.aborted && !document.hidden && watching())
+      timer = setTimeout(refresh, state.busy ? 1500 : 2500);
+  }
   function apply(next) {
     const previous = picker.value;
+    const current = selected();
+    // Never switch a reviewed draft to another source when its report disappears.
+    if ((current?.draft || current?.stale) && !next.sources.some(source => source.id === previous)) {
+      next.sources.push({ id: current.id, title: current.title, stale: true, ready: false,
+        error: 'This issue source is unavailable. Restore it or choose another source.' });
+    }
     if (!state || next.sources.length !== state.sources.length || next.sources.some((source, i) =>
       source.id !== state.sources[i].id || source.title !== state.sources[i].title)) {
       picker.replaceChildren(...next.sources.map(source => new Option(source.title, source.id)));
@@ -82,27 +94,32 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
       next.sources.find(source => source.status === 'running') ??
       next.sources.find(source => source.draft) ??
       next.sources.find(source => source.ready) ?? next.sources[0])?.id ?? '';
-    clearTimeout(timer);
-    if (state.busy) timer = setTimeout(refresh, 1500);
+    schedule();
     render();
   }
   async function refresh() {
-    if (signal.aborted || starting || reload.disabled) return;
+    if (signal.aborted || document.hidden || starting || reload.disabled) return;
+    const current = action;
     clearTimeout(timer);
     reload.disabled = true;
     try {
       const next = await api(path, 'GET', undefined, signal);
-      if (!signal.aborted && !starting) { error = ''; apply(next); }
+      if (!signal.aborted && current === action) { error = ''; apply(next); }
     } catch (failure) {
-      if (!signal.aborted && !starting) {
+      if (!signal.aborted && current === action) {
         error = failure.message;
-        if (state?.busy) timer = setTimeout(refresh, 1500);
+        schedule();
         render();
       }
     } finally {
       reload.disabled = false;
+      if (current !== action && state?.busy) schedule();
     }
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else void refresh();
+  }, { signal });
   reload.addEventListener('click', refresh, { signal });
   picker.addEventListener('change', render, { signal });
   prepare.addEventListener('click', async () => {
@@ -111,6 +128,9 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     const { endpoint, model, confirmation } = state.destination;
     if (confirmation && !window.confirm('The original AI connection is unknown or has changed. Send the saved summary and cached Jira details to ' +
       model + ' at ' + endpoint + '? Provider charges may apply.')) return;
+    // A status read started before this POST must not overwrite its response.
+    action++;
+    clearTimeout(timer);
     starting = true;
     error = '';
     render();

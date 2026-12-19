@@ -33,8 +33,28 @@ async function api(path, method = "GET", body, signal) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json();
-  if (!response.ok) throw Error(data.error || "Request failed");
+  if (!response.ok) throw Object.assign(Error(data.error || "Request failed"), {status: response.status});
   return data;
+}
+function formatRecordingBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
+  if (bytes < 1024 ** 3) return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+  return (bytes / 1024 ** 3).toFixed(1) + " GiB";
+}
+async function loadRecordingCapacity(signal) {
+  const hint = $("record-space");
+  hint.textContent = "";
+  hint.className = "muted";
+  try {
+    const { availableBytes, minimumStartBytes } = await api("/api/recording-space", "GET", undefined, signal);
+    if (signal.aborted || !Number.isFinite(availableBytes) || !Number.isFinite(minimumStartBytes)) return;
+    if (availableBytes < minimumStartBytes) hint.className = "error";
+    hint.textContent = formatRecordingBytes(availableBytes) + " free on the recordings volume. Starting requires " +
+      formatRecordingBytes(minimumStartBytes) + ".";
+  } catch {
+    if (!signal.aborted) hint.textContent = "Could not check free space on the recordings volume.";
+  }
 }
 function notice(text, error = false) {
   const inDrawer = $("record-dialog").open;
@@ -71,12 +91,12 @@ function forgetDetails(id) {
 function loadDetails(card) {
   if (Array.isArray(card.files)) return; // Older servers return the full list.
   const previous = expandedMeetings.get(card.id);
-  if (previous && previous.version === card.detailVersion) return previous.pending;
+  if (previous && previous.version === card.detailVersion) return;
   previous?.request.abort();
   const entry = { version: card.detailVersion, request: new AbortController(), data: previous?.data };
   expandedMeetings.set(card.id, entry);
   const signal = AbortSignal.any([entry.request.signal, AbortSignal.timeout(30000)]);
-  entry.pending = api("/api/sessions/" + encodeURIComponent(card.id), "GET", undefined, signal)
+  void api("/api/sessions/" + encodeURIComponent(card.id), "GET", undefined, signal)
     .then(data => { entry.data = data; })
     .catch(() => { entry.data = { error: "Could not load meeting details. Close and reopen Details to retry." }; })
     .finally(() => {
@@ -84,7 +104,6 @@ function loadDetails(card) {
       renderedSessionsKey = null;
       render(latestSessions);
     });
-  return entry.pending;
 }
 function render(sessions) {
   latestSessions = sessions;
@@ -171,6 +190,12 @@ function render(sessions) {
     date.textContent = new Date(s.createdAt).toLocaleDateString("en-US");
     meta.append(date, " · " + new Date(s.createdAt).toLocaleTimeString("en-US") + " · " + s.botName);
     card.append(heading, meta);
+    if (item.recoveryWarning) {
+      const warning = document.createElement("p");
+      warning.className = "error";
+      warning.textContent = item.recoveryWarning;
+      card.append(warning);
+    }
     const results = document.createElement("div");
     results.className = "meeting-results";
     const secondary = document.createElement("div");
@@ -297,16 +322,16 @@ function render(sessions) {
     remove.type = "button";
     remove.className = "delete-session";
     remove.textContent = deleting.has(s.id) ? "Deleting…" : "Delete recording";
-    remove.disabled = deleting.has(s.id) || s.transcription?.status === "processing" || !["completed", "failed", "interrupted"].includes(s.status);
+    remove.disabled = !!s.recoveryWarning || deleting.has(s.id) || s.transcription?.status === "processing" || !["completed", "failed", "interrupted"].includes(s.status);
     remove.addEventListener("click", async () => {
       if (deleting.has(s.id)) return;
       if (!window.confirm(
-        "Permanently delete this meeting’s entire recording folder, including its transcript, summary and any files added by Meeting Analyzer?\n\n" +
+        "Permanently delete this meeting’s entire recording folder, including recovery chunks, transcript, summary and all other files?\n\n" +
         "This also deletes local OCR and AI screen results, Jira issue copies and update drafts. " +
         "Project answer history, webhook delivery records and external copies will remain. This cannot be undone."
       )) return;
       deleting.add(s.id);
-      remove.disabled = true;
+      render(latestSessions);
       try {
         await api("/api/sessions/" + encodeURIComponent(s.id), "DELETE", {});
         notice("Deleted the recording folder, screen reports, Jira issue copies and drafts. Project history, webhook delivery records and external copies remain.");
@@ -315,6 +340,7 @@ function render(sessions) {
       } finally {
         deleting.delete(s.id);
         await refresh(true);
+        render(latestSessions);
       }
     });
     const actions = document.createElement("div");
@@ -374,15 +400,24 @@ async function refreshWorkspace() {
     if (cards.status === "rejected" || rules.status === "rejected") throw Error("Refresh failed");
     const data = cards.value?.data;
     if (data) {
+      const archive = $("archive-warning");
+      const readOnly = Boolean(data.readOnly);
+      archive.hidden = !readOnly;
+      archive.textContent = readOnly ? "Read-only archive. " + data.readOnly : "";
+      document.body.classList.toggle("archive-only", readOnly);
+      for (const id of ["record-meeting", "tab-projects", "tab-schedule", "tab-settings"])
+        $(id).hidden = readOnly;
+      if (readOnly && $("panel-meeting").hidden && $("panel-now").hidden) navigateTab("now");
       const warning = $("recording-conflicts");
       warning.hidden = !data.conflicts?.length;
       warning.textContent = warning.hidden ? "" : "Duplicate meeting IDs. Access and deletion are blocked for " +
         data.conflicts.map(({id, folders}) => id + " (" + folders + " folders)").join(", ") +
         ". Review the recording folders manually and restart the server after resolving the conflicts.";
-      const pending = data.sessions.filter(card => expandedMeetings.has(card.id)).map(loadDetails);
       render(data.sessions);
       cardsTag = cards.value.tag;
-      await Promise.all(pending);
+      for (const card of data.sessions) {
+        if (expandedMeetings.has(card.id)) loadDetails(card);
+      }
     } else {
       render(latestSessions);
     }
@@ -452,6 +487,7 @@ settingsNavigation.addEventListener("keydown", event => {
   $("tab-settings").focus();
 });
 function switchTab(name, settingsSection = "plugins") {
+  if (!$("archive-warning").hidden) name = "now";
   if (name === "schedule") {
     void SummaryInstructions.refreshProvider();
     void ScheduleAutomation.refresh();
@@ -887,6 +923,7 @@ $("record-meeting").addEventListener("click", () => {
   recordPresetsRequest?.abort();
   recordPresetsRequest = new AbortController();
   void loadRecordPresets(projectsReady, recordPresetsRequest.signal);
+  void loadRecordingCapacity(recordPresetsRequest.signal);
   $("record-dialog").showModal();
   $("meetingUrl").focus();
 });

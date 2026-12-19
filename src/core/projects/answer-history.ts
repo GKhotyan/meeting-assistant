@@ -1,5 +1,7 @@
+import { readJsonFile } from '../read-file';
+import { writeJsonAtomic } from '../write-json';
 import { randomUUID } from 'node:crypto';
-import { constants, openSync, closeSync, fstatSync, readFileSync, readdirSync, lstatSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { readdirSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppError } from '../meetings/types';
 
@@ -67,13 +69,7 @@ export class ProjectAnswerHistory {
         if (!valid(entry)) throw new AppError(409,'Cannot save an invalid project answer.');
         const text=JSON.stringify(entry);
         if (Buffer.byteLength(text)>maxBytes) throw new AppError(413,'The answer is too large to save in history.');
-        const file=join(directory,id+'.json'), temporary=file+'.'+randomUUID()+'.tmp';
-        try {
-            writeFileSync(temporary,text,{flag:'wx',mode:0o600});
-            renameSync(temporary,file);
-        } finally {
-            try { unlinkSync(temporary); } catch { /* Renamed or never created. */ }
-        }
+        writeJsonAtomic(join(directory, id + '.json'), entry, { compact: true });
         return entry;
     }
 
@@ -81,18 +77,14 @@ export class ProjectAnswerHistory {
         if (!recordId.test(id)) throw missing();
         const directory=this.directory(projectId);
         if (!directory) throw missing();
-        let fd: number | undefined;
         try {
-            fd=openSync(join(directory,id+'.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-            const stat=fstatSync(fd);
-            if (!stat.isFile() || stat.size>maxBytes) throw unreadable();
-            const entry=JSON.parse(readFileSync(fd,'utf8'));
+            const entry = readJsonFile(join(directory, id + '.json'), maxBytes);
             if (!valid(entry) || entry.id!==id || entry.projectId!==projectId) throw unreadable();
             return entry;
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing();
             throw unreadable();
-        } finally { if (fd!==undefined) closeSync(fd); }
+        }
     }
 
     list(projectId: string, requestedPage: number, limit: number) {

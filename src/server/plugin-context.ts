@@ -3,9 +3,19 @@ import type { Transcriptions } from '../core/transcription/service';
 import type { Summaries } from '../core/summary/service';
 import type { PluginContext, PluginLogEvent } from '../plugin-sdk';
 import type { ScopedStore } from '../infrastructure/storage/scoped-store';
-import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, createReadStream } from 'node:fs';
 import { basename, join } from 'node:path';
+import { readRegularFile } from '../core/read-file';
+import { loadConfiguration, restoreAndRestart } from '../core/configuration-load';
 import { openReadyFile } from '../core/recording/access';
+
+export function readPluginStorage(storage: ScopedStore, parts: string[]) {
+    const file = parts.join('/');
+    if (file !== 'plugins/ai-screen-analysis/model-settings.json' && file !== 'plugins/ai-screen-analysis/request-policy.json')
+        return storage.read(parts);
+    return loadConfiguration({ file, subsystem: 'AI Screen Analysis', recovery: restoreAndRestart, status: 502 },
+        () => storage.read(parts), value => value);
+}
 
 /** The server adapts internal services into the deliberately narrow public SDK. */
 export function createPluginContext(
@@ -20,8 +30,10 @@ export function createPluginContext(
   outgoingWebhooks?: PluginContext['outgoingWebhooks'],
   imageAnalysis?: PluginContext['imageAnalysis'],
   summaryTextAnalysis?: PluginContext['summaryTextAnalysis'],
+  stopping?: AbortSignal,
 ): PluginContext {
   return {
+    stopping,
     jira,
     outgoingWebhooks,
     imageAnalysis,
@@ -43,17 +55,11 @@ export function createPluginContext(
             },
             readSidecar() {
               if (basename(file.name) !== file.name || file.name.includes('\\')) throw Error('Invalid screenshot name');
-              let fd: number | undefined;
               try {
-                fd = openSync(join(meetings.getSessionDirectory(meetingId), file.name + '.json'),
-                  constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-                const stat = fstatSync(fd);
-                if (!stat.isFile() || stat.size > 16384) throw Error('Invalid screenshot metadata');
-                return readFileSync(fd, 'utf8');
+                const path = join(meetings.getSessionDirectory(meetingId), file.name + '.json');
+                return readRegularFile(path, 16384).toString('utf8');
               } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-              } finally {
-                if (fd !== undefined) closeSync(fd);
               }
             },
           }));
@@ -84,8 +90,13 @@ export function createPluginContext(
     },
     settings: { get: () => Object.freeze(settings()) },
     storage: {
-      read: key => storage.read(['plugins', id, key + '.json']),
-      write: (key, value) => storage.write(['plugins', id, key + '.json'], value),
+      read: key => readPluginStorage(storage, ['plugins', id, key + '.json']),
+      write(key, value) {
+        const status = (value as { status?: unknown })?.status;
+        const beforeDelivery = id === 'outgoing-webhooks' && key.startsWith('delivery-') && status === 'unconfirmed';
+        const beforeAnalysis = (id === 'jira' || id === 'ai-screen-analysis') && status === 'running';
+        storage.write(['plugins', id, key + '.json'], value, beforeDelivery || beforeAnalysis);
+      },
     },
     log(event: PluginLogEvent) {
       if (['activated', 'deactivated', 'operation-completed', 'operation-failed'].includes(event)) console.info('Plugin activity:', id, event);

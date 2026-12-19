@@ -18,6 +18,7 @@ export interface RouteContext {
         aiFetch?: typeof fetch;
         deepgramFetch?: typeof fetch;
     };
+    imageProvider: () => string | undefined;
     ai: ReturnType<typeof composeServices>['ai'];
     llm: ReturnType<typeof composeServices>['llm'];
     llmUsage: ReturnType<typeof composeServices>['llmUsage'];
@@ -31,6 +32,7 @@ export interface RouteContext {
     automation: ReturnType<typeof composeServices>['automation'];
     cleanup: ReturnType<typeof composeServices>['cleanup'];
     deleteMeeting: ReturnType<typeof composeServices>['deleteMeeting'];
+    measureStorage: ReturnType<typeof composeServices>['measureStorage'];
     storageSettings: ReturnType<typeof composeServices>['storageSettings'];
     summaries: ReturnType<typeof composeServices>['summaries'];
 }

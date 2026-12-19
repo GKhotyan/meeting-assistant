@@ -63,6 +63,12 @@ export class WhisperProvider implements STTProvider {
         }
     }
 
+    snapshot() {
+        const origin = this.origin();
+        if (!origin) throw new ProviderError(this.id, 'configuration', this.configurationHint, 400);
+        return { endpoint: origin + '/inference', provider: new WhisperProvider(origin, this.transport) };
+    }
+
     availability() {
         try {
             return { configured: !!this.origin() };
@@ -99,6 +105,7 @@ export class WhisperProvider implements STTProvider {
             signal.throwIfAborted();
             directory = await mkdtemp(join(tmpdir(), 'meeting-whisper-'));
             const path = join(directory, 'audio.wav');
+            input.stopping?.throwIfAborted();
             const duration = await convertToWav(input.audio, path, signal);
             const form = new FormData();
             form.set('file', await openAsBlob(path, { type: 'audio/wav' }), 'audio.wav');
@@ -106,6 +113,7 @@ export class WhisperProvider implements STTProvider {
             form.set('response_format', 'verbose_json');
             form.set('split_on_word', 'true');
             form.set('no_context', 'true');
+            input.stopping?.throwIfAborted();
             const response = await this.transport(origin + '/inference', { method: 'POST', body: form, redirect: 'error', signal })
                 .catch(() => { throw new ProviderError(this.id, 'request', unreachable); });
             if (!response.ok) {

@@ -8,7 +8,7 @@ const groups = {
     'plugins', 'screen-ocr', 'ai-screen-analysis', 'jira', 'outgoing-webhooks',
     'workspace', 'projects', 'integration-review', 'transcription', 'whisper',
     'summary', 'deepgram', 'ai-settings', 'recording-files', 'storage',
-    'compact-meetings', 'schedules', 'automation', 'attempts', 'zoom-settings',
+    'compact-meetings', 'read-only', 'schedules', 'automation', 'attempts', 'zoom-settings',
   ],
   container: ['capture', 'window', 'popups', 'scroll', 'zoom-container'],
 };

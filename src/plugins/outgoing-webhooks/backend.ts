@@ -1,24 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { PluginRouteConflict, type MeetingPluginRoute, type Plugin, type PluginContext } from '../../plugin-sdk';
+import { manifest } from './manifest';
 import { defaultMapping, fields, meetingKey, parseMapping, payload } from './profile';
 
 import { confirmationPattern, readConfirmation, recordDelivery } from './delivery';
 
 type Access = NonNullable<PluginContext['outgoingWebhooks']>;
-
-const manifest: Plugin['manifest'] = {
-    id: 'outgoing-webhooks',
-    name: 'Outgoing Webhooks',
-    version: '1.0.0',
-    description: 'Send a saved meeting summary to n8n on demand.',
-    enabledByDefault: false,
-    pluginApiVersion: 1,
-    capabilities: ['outgoing-webhooks:send'],
-    uiContributions: [
-        { type: 'settings', id: 'connection', title: 'Webhook connection' },
-        { type: 'meeting-tab', id: 'delivery', title: 'Webhook', requiresMeetingData: true, showWhenUnavailable: true },
-    ],
-};
 
 function urlFor(input: unknown): string | undefined {
     if (typeof input !== 'string' || input.length > 2048) return;
@@ -42,8 +29,15 @@ function read(access: Access) {
     return { url, token, mapping };
 }
 
+const processKey = randomBytes(32);
+const versionOf = (value: unknown) => createHmac('sha256', processKey).update(JSON.stringify(value)).digest('hex');
+const label = (url: string) => new URL(url).origin + ' · ' + versionOf(url).slice(0, 10);
+
 function metadata(config?: ReturnType<typeof read>) {
-    return { url: config?.url ?? '', hasToken: Boolean(config), mapping: config?.mapping ?? defaultMapping, fields };
+    return {
+        url: '', destination: config && label(config.url), connectionVersion: config && versionOf(config),
+        hasToken: Boolean(config), mapping: config?.mapping ?? defaultMapping, fields,
+    };
 }
 
 const unconfirmedMessage = 'Could not confirm delivery. The previous request may have started the n8n workflow.';
@@ -58,7 +52,9 @@ function currentDelivery(context: PluginContext, meetingId: string) {
     if (typeof summary?.text !== 'string') return { message: 'This meeting has no saved summary.' };
     // Current and legacy saved results have no common revision ID.
     const version = hash(JSON.stringify(summary));
+    const { meetingName, createdAt } = context.meetings.get(meetingId)!;
     return {
+        meetingName, createdAt, formVersion: versionOf([meetingId, version, config, meetingName, createdAt]),
         config, text: summary.text, model: typeof summary.model === 'string' && summary.model.trim() ? summary.model : null,
         lock: meetingId + ':' + version,
         storageKey: 'delivery-' + hash(JSON.stringify([meetingId, version, config.url])),
@@ -66,7 +62,7 @@ function currentDelivery(context: PluginContext, meetingId: string) {
 }
 
 function retryConfirmation(input: unknown): string {
-    if (input && typeof input === 'object' && Object.keys(input).length === 2) {
+    if (input && typeof input === 'object' && Object.keys(input).length === 3) {
         const { confirmRetry, confirmation } = input as Record<string, unknown>;
         if (confirmRetry === true && typeof confirmation === 'string' && confirmationPattern.test(confirmation))
             return confirmation;
@@ -82,10 +78,13 @@ function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
     const inFlight = new Set<string>();
     const unconfirmed = () => ({ sent: false, status: 'unconfirmed', message: unconfirmedMessage });
 
-    async function send(context: PluginContext, meetingId: string, signal: AbortSignal, confirmation?: string) {
+    async function send(context: PluginContext, meetingId: string, signal: AbortSignal, manual?: { formVersion?: unknown; confirmation?: string }) {
+        const confirmation = manual?.confirmation;
+        const refresh = () => new PluginRouteConflict('Refresh the webhook tab and review the destination and saved summary again.');
         const delivery = currentDelivery(context, meetingId);
         if (!delivery.config) {
             if (confirmation !== undefined) throw new PluginRouteConflict(retryMessage);
+            if (manual) throw refresh();
             return { sent: false, message: delivery.message };
         }
         const { config, lock, storageKey } = delivery;
@@ -96,16 +95,17 @@ function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
         if (confirmation !== previous)
             throw new PluginRouteConflict(retryMessage);
 
-        const meeting = context.meetings.get(meetingId)!;
+        if (manual && manual.formVersion !== delivery.formVersion) throw refresh();
+        const { meetingName, createdAt } = delivery;
         let key = '';
         try {
             if (config.mapping.some(row => row.field === 'meeting_key'))
-                key = meetingKey(meeting.meetingName, meeting.createdAt);
+                key = meetingKey(meetingName, createdAt);
         } catch {
             return { sent: false, message: 'The meeting name or creation date cannot be used to build a meeting key.' };
         }
         const body = JSON.stringify(payload(config.mapping, {
-            meeting_key: key, meeting_name: meeting.meetingName, created_at: meeting.createdAt, summary: delivery.text,
+            meeting_key: key, meeting_name: meetingName, created_at: createdAt, summary: delivery.text,
             model: delivery.model,
         }));
 
@@ -126,6 +126,7 @@ function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
                 return unconfirmed();
             }
             void response.body?.cancel().catch(() => {});
+            if (signal.aborted) return unconfirmed();
             // Even a definite rejection cannot resolve an earlier uncertain attempt.
             if (!response.ok && (previous !== undefined || !rejected.has(response.status)))
                 return { ...unconfirmed(), message: 'Webhook returned HTTP ' + response.status + '. ' + unconfirmedMessage };
@@ -150,14 +151,24 @@ function createDelivery(onActivity?: (id: string, busy: boolean) => void) {
                 if (!delivery.config) return { status: 'unavailable', message: delivery.message };
                 if (inFlight.has(delivery.lock)) return { status: 'sending' };
                 const confirmation = readConfirmation(context.storage, delivery.storageKey);
-                return confirmation ? { status: 'unconfirmed', confirmation, message: unconfirmedMessage } :
-                    { status: 'ready' };
+                const form = { destination: label(delivery.config.url), formVersion: delivery.formVersion };
+                return confirmation ? { ...form, status: 'unconfirmed', confirmation, message: unconfirmedMessage } :
+                    { ...form, status: 'ready' };
             },
         },
-        { path: 'send', method: 'POST', timeoutMs: 16000, handle: (context, meetingId, signal) => send(context, meetingId, signal) },
+        {
+            path: 'send', method: 'POST', acceptsInput: true, timeoutMs: 16000,
+            handle(context, meetingId, signal, input) {
+                if (Object.keys(input ?? {}).some(key => key !== 'formVersion'))
+                    throw new PluginRouteConflict('Refresh the webhook tab before sending.');
+                return send(context, meetingId, signal, { formVersion: (input as { formVersion?: unknown })?.formVersion });
+            },
+        },
         {
             path: 'send-again', method: 'POST', acceptsInput: true, timeoutMs: 16000,
-            handle: (context, meetingId, signal, input) => send(context, meetingId, signal, retryConfirmation(input)),
+            handle: (context, meetingId, signal, input) => send(context, meetingId, signal, {
+                confirmation: retryConfirmation(input), formVersion: (input as { formVersion?: unknown }).formVersion,
+            }),
         },
     ];
     return { send, routes };
@@ -189,7 +200,8 @@ export function createOutgoingWebhooks(onActivity?: (id: string, busy: boolean) 
                     const access = context.outgoingWebhooks!;
                     const previous = read(access);
                     const values = input as Record<string, unknown>;
-                    const url = urlFor(values.url), mapping = parseMapping(values.mapping);
+                    const reuse = values.url === '' && previous && values.connectionVersion === versionOf(previous);
+                    const url = reuse ? previous.url : urlFor(values.url), mapping = parseMapping(values.mapping);
                     if (!url || !mapping)
                         return { valid: false, message: 'Enter an HTTP(S) webhook URL and unique JSON keys.' };
                     const token = values.token === '' && url === previous?.url ? previous.token : tokenFor(values.token);

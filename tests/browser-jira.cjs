@@ -20,6 +20,7 @@ async function run() {
   const modeFile = join(root, 'ocr-mode');
   const calls = [];
   const token = 'fixture-token';
+  let description = 'Before <script>x</script>';
   let holdIssue, issueStarted, browser, app, mock;
   try {
     mkdirSync(join(root, 'settings'));
@@ -39,6 +40,17 @@ async function run() {
       }));
       writeFileSync(join(dir, screenshot.name), Buffer.from([255, 216, 255, 217]));
     }
+    const daily = join(root, 'recordings', 'daily');
+    mkdirSync(daily, { recursive: true });
+    writeFileSync(join(daily, 'session.json'), JSON.stringify({
+      id: 'daily', meetingName: 'Daily', botName: 'Notes', status: 'completed', files: [],
+      createdAt: '2026-11-30T00:00:00Z',
+    }));
+    const text = 'Посмотрела задачку 40 59. По задаче 4059 всё хорошо. Встречаемся в 12 30.';
+    writeFileSync(join(daily, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+      audioFileId: 'audio', audioFile: 'audio.webm', language: 'ru', diarize: true, model: 'nova-3',
+      createdAt: '2026-11-30', text, segments: [{ start: 0, end: 10, text, speaker: 0 }],
+    } }));
     const profile = new CompatibleModelSettings(root).save(undefined, {
       name: 'Preview', baseUrl: 'https://preview.invalid/v1', model: 'review-model',
     });
@@ -47,6 +59,7 @@ async function run() {
       createdAt: '2026-11-30T01:00:00Z', transcriptHash: 'fixture' };
     writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result }));
     const previewCalls = [];
+    let evidence = result.text;
     const analysisDirectory = join(root, 'plugins', 'ai-screen-analysis');
     mkdirSync(analysisDirectory, { recursive: true });
     function saveAiReport(id) {
@@ -89,9 +102,11 @@ async function run() {
         return send(200, { key: 'ABC-1', fields: {
           summary: 'Checkout', status: { name: 'In Progress' },
           description: { type: 'doc', version: 1, content: [{ type: 'paragraph',
-            content: [{ type: 'text', text: 'Before <script>x</script>' }] }] },
+            content: [{ type: 'text', text: description }] }] },
         } });
       }
+      if (req.url.startsWith('/rest/api/3/issue/PIM-4059?'))
+        return send(200, { key: 'PIM-4059', fields: { summary: 'Catalog import', description: 'Import all variants' } });
       if (req.url.startsWith('/rest/api/3/issue/FIX-123?'))
         return send(200, { key: 'FIX-123', fields: { summary: 'Search', status: { name: 'Open' } } });
       return send(404, { message: 'private upstream error' });
@@ -99,11 +114,12 @@ async function run() {
     const mockUrl = await listen(mock);
     const controller = new Controller(root, () => { throw Error('No Zoom joins allowed'); });
     const pim = controller.projects.create('PIM');
+    controller.setProject('daily', pim.id);
     const hrm = controller.projects.create('HRM');
     app = createApp(controller, { publicDir: join(__dirname, '../public'), password: 'app-fixture',
       aiFetch: async (target, init) => {
         previewCalls.push([String(target), JSON.parse(init.body).model]);
-        const content = JSON.stringify({ issues: [{ issueKey: 'ABC-1', text: 'Keep checkout open.', evidence: result.text }] });
+        const content = JSON.stringify({ issues: [{ issueKey: 'ABC-1', text: 'Keep checkout open.', evidence }] });
         return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
       },
       jiraFetch: (url, init) => {
@@ -119,9 +135,11 @@ async function run() {
     page.setDefaultTimeout(10000);
     const errors = [];
     const analysisRuns = [];
+    let issueReads = 0;
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
       const path = new URL(request.url()).pathname;
+      if (request.method() === 'GET' && path === '/api/plugins/jira/issue-sources') issueReads++;
       if (request.method() === 'POST' && /\/(ai-screen-analysis|screen-ocr)\/.*-run$/.test(path)) analysisRuns.push(path);
     });
     const request = (method, path, data, headers) => page.request.fetch(url + '/api/plugins/' + path,
@@ -166,8 +184,21 @@ async function run() {
     await enable.click();
     await disable.waitFor();
     await open('no-report');
-    await recording('no-report');
-    assert.equal(await jiraTab.count(), 0);
+    await jiraTab.waitFor();
+    await page.getByRole('link', { name: 'Configure Jira in Settings' }).waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const hiddenReads = issueReads;
+    await page.waitForTimeout(1700);
+    assert.equal(issueReads, hiddenReads, 'Jira must pause polling while hidden');
+    const resumed = page.waitForRequest(req => new URL(req.url()).pathname === '/api/plugins/jira/issue-sources', { timeout: 1000 });
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumed;
 
     const analyze = async (id, mode, expected) => {
       writeFileSync(modeFile, mode);
@@ -187,15 +218,15 @@ async function run() {
     };
     assert.deepEqual((await analyze('empty-report', 'empty', 'idle')).issueKeys, []);
     await open('empty-report');
-    await recording('empty-report');
-    assert.equal(await jiraTab.count(), 0);
+    await jiraTab.waitFor();
+    await page.getByRole('link', { name: 'Configure Jira in Settings' }).waitFor();
     assert.equal(await analyze('no-report', 'fail', 'failed'), undefined);
     await open('no-report');
-    await recording('no-report');
-    assert.equal(await jiraTab.count(), 0);
+    await jiraTab.waitFor();
+    await page.getByRole('link', { name: 'Configure Jira in Settings' }).waitFor();
 
     await open('with-frames');
-    await recording('with-frames');
+    await jiraTab.waitFor();
     await analyze('with-frames', 'keys', 'idle');
     await jiraTab.waitFor();
     await jiraTab.click();
@@ -231,7 +262,7 @@ async function run() {
     assert.deepEqual(await source.locator('option').allTextContents(), ['Screen OCR', 'AI Screen Analysis']);
     assert.equal(await source.inputValue(), 'screen-ocr');
     assert.equal(calls.length, 2);
-    assert.equal((await request('POST', issues('with-frames'), { keys: ['OTHER-9'] })).status(), 400);
+    assert.equal((await request('POST', issues('with-frames'), { keys: ['OTHER-9'] })).status(), 409);
     assert.equal((await request('POST', issues('no-report'), {})).status(), 200);
     assert.equal((await request('POST', issues('empty-report'), {})).status(), 200);
     assert.equal(calls.length, 2);
@@ -363,12 +394,74 @@ async function run() {
     await page.getByText(/Check that each quote supports/).waitFor();
     await page.getByText(/saved summary is out of date/i).waitFor();
     writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result: { ...result, text: 'Changed summary' } }));
+    const outdated = page.getByText(/preview is out of date/i);
+    await outdated.waitFor({ timeout: 5000 });
     await page.reload();
-    await page.getByText(/preview is out of date/i).waitFor();
+    await outdated.waitFor();
     await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
     assert.equal(await prepare.isEnabled(), true);
     assert.equal(previewCalls.length, 1);
     assert.equal(calls.length, disabledCalls);
+
+    const { transcriptFingerprint } = require('../dist/src/core/summary/source');
+    const { DEFAULT_SUMMARY_PROMPT } = require('../dist/src/core/summary/prompt');
+    const transcript = JSON.parse(readFileSync(join(daily, 'transcription.json'), 'utf8')).transcript;
+    const transcriptPath = join(root, 'recordings', 'with-frames', 'transcription.json');
+    writeFileSync(transcriptPath, JSON.stringify({ status: 'completed', transcript }));
+    writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result: {
+      ...result, transcriptHash: transcriptFingerprint(transcript), prompt: DEFAULT_SUMMARY_PROMPT,
+    } }));
+    const summaryWarning = page.getByText(/saved summary is out of date/i);
+    await outdated.waitFor({ state: 'hidden', timeout: 5000 });
+    await summaryWarning.waitFor({ state: 'hidden' });
+    writeFileSync(transcriptPath, JSON.stringify({ status: 'completed', transcript: { ...transcript, text: 'Changed' } }));
+    await summaryWarning.waitFor({ timeout: 5000 });
+    assert.equal(await prepare.isDisabled(), true);
+
+    const editor = await context.newPage();
+    await editor.goto(url + '/' + jiraLink('with-frames'));
+    await editor.getByRole('link', { name: 'ABC-1' }).waitFor();
+    description = 'Changed from another tab';
+    const fetched = editor.waitForResponse(response => response.url().includes('/jira/issue-sources?') &&
+      response.request().method() === 'POST');
+    await editor.getByRole('button', { name: 'Fetch issues', exact: true }).click();
+    assert.equal((await fetched).status(), 200);
+    await editor.getByText('Description', { exact: true }).click();
+    await editor.getByText(description, { exact: true }).waitFor();
+    await page.bringToFront();
+    await outdated.waitFor({ timeout: 5000 });
+    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
+    assert.equal(await prepare.isEnabled(), true);
+    assert.equal(previewCalls.length, 1);
+    assert.equal(calls.length, disabledCalls + 2);
+    await editor.close();
+
+    evidence = '.';
+    page.once('dialog', dialog => dialog.accept());
+    await prepare.click();
+    await page.getByText(/invalid Jira updates/i).waitFor();
+    await outdated.waitFor();
+    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
+    assert.equal(await prepare.isEnabled(), true);
+    assert.equal(previewCalls.length, 2);
+
+    // Losing the selected source must not silently switch the form to AI Screen Analysis.
+    const reportPath = join(root, 'plugins', 'screen-ocr', 'jira-' +
+      createHash('sha256').update('with-frames').digest('hex') + '.json');
+    const report = readFileSync(reportPath);
+    writeFileSync(reportPath, JSON.stringify({ ...JSON.parse(report), issueKeys: [], intervals: [] }));
+    await update.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await page.getByLabel('Issue source', { exact: true }).inputValue(), 'screen-ocr');
+    assert.equal(await outdated.isVisible(), true);
+    assert.equal(await prepare.isDisabled(), true);
+    writeFileSync(reportPath, report);
+    await update.waitFor({ timeout: 5000 });
+    assert.equal(previewCalls.length, 2);
+
+    await open('daily');
+    await page.getByText('No full issue keys found.', { exact: false }).waitFor();
+    assert.equal(await fetchButton.isDisabled(), true);
+    assert.equal(calls.length, disabledCalls + 2);
 
     const projectUrl = project => url + '/#project/' + project.id;
     await page.goto(projectUrl(pim));
@@ -390,6 +483,27 @@ async function run() {
     await page.reload();
     await projectKey.waitFor();
     assert.equal(await projectKey.inputValue(), 'PIM');
+    const beforeDaily = calls.length;
+    await open('daily');
+    await source.waitFor();
+    assert.equal(await source.inputValue(), 'transcript');
+    assert.equal(calls.length, beforeDaily);
+    await fetchButton.click();
+    await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
+    await page.getByText('Catalog import', { exact: true }).waitFor();
+    await page.getByText('Description', { exact: true }).click();
+    await page.getByText('Import all variants').waitFor();
+    await page.reload();
+    await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
+    assert.deepEqual(calls.slice(beforeDaily), ['/rest/api/3/issue/PIM-4059?fields=summary,status,description']);
+    saveAiReport('daily');
+    await source.locator('option[value="ai-screen-analysis"]').waitFor({ state: 'attached' });
+    assert.equal(await source.inputValue(), 'transcript');
+    await source.selectOption('ai-screen-analysis');
+    await page.getByText('No Jira issues loaded yet.').waitFor();
+    await source.selectOption('transcript');
+    await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
+    assert.equal(calls.length, beforeDaily + 1);
     await page.goto(projectUrl(hrm) + '/jira');
     await projectKey.waitFor();
     assert.equal(await projectKey.inputValue(), '');

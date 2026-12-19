@@ -17,7 +17,7 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
         manifest,
         beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),
         automationSteps: [{
-            id: 'issues', title: 'Fetch Jira issues', timeoutMs: 16000,
+            id: 'issues', title: 'Fetch Jira issues from screenshots', timeoutMs: 16000,
             async run(context, meetingId, _, signal) {
                 if (!context.jira?.hasIssueTimeline(meetingId))
                     throw new PluginRouteConflict('Run the Jira issue timeline scenario in Screen OCR before fetching Jira issues.');
@@ -30,8 +30,8 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
         }],
         plannedAutomationSteps: [prepareIssueUpdates],
         async deactivate() { await updates.stop(); },
-        meetingTabAvailable: (context, meetingId, tabId) => Boolean(issueSources(context, meetingId).length) &&
-            (tabId !== 'prepare-updates' || Boolean(context.summaries.get(meetingId)?.text.trim())),
+        meetingTabAvailable: (context, meetingId, tabId) => tabId === 'issues' ||
+            (Boolean(context.summaries.get(meetingId)?.text.trim()) && issueSources(context, meetingId).some(source => source.keys.length > 0)),
         routes: [
             ...projectRoutes(transport),
             ...updates.routes,
@@ -63,16 +63,19 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
             {
                 path: 'issue-sources', method: 'POST', acceptsInput: true, timeoutMs: 16000,
                 async handle(context, meetingId, signal, input) {
-                    const options = input as { source?: unknown } | undefined;
-                    if (!options || typeof options.source !== 'string' || Object.keys(options).length !== 1)
+                    const options = input as { source?: unknown; formVersion?: unknown } | undefined;
+                    if (!options || typeof options.source !== 'string' || Object.keys(options).some(key => key !== 'source' && key !== 'formVersion'))
                         throw new PluginRouteConflict('Choose a saved analysis source.');
-                    return publicResult(await issues.fetch(context, meetingId, signal, { source: options.source }));
+                    return publicResult(await issues.fetch(context, meetingId, signal, { source: options.source, formVersion: options.formVersion }));
                 },
             },
             {
-                path: 'issues', method: 'POST', timeoutMs: 16000,
-                async handle(context, meetingId, signal) {
-                    return publicResult(await issues.fetch(context, meetingId, signal));
+                path: 'issues', method: 'POST', acceptsInput: true, timeoutMs: 16000,
+                async handle(context, meetingId, signal, input) {
+                    if (Object.keys(input ?? {}).some(key => key !== 'formVersion'))
+                        throw new PluginRouteConflict('Refresh the Jira tab and review the issue source.');
+                    const formVersion = (input as { formVersion?: unknown })?.formVersion;
+                    return publicResult(await issues.fetch(context, meetingId, signal, { formVersion }));
                 },
             },
         ],

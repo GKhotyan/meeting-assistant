@@ -48,23 +48,26 @@ export async function completeChat(
     transport: typeof fetch,
     recordUsage?: RecordChatUsage,
 ): Promise<LLMResult> {
+    const messages = input.messages.map(({ role, content, image }) => {
+        if (!image) return { role, content };
+        const url = `data:${image.mime};base64,${Buffer.from(image.bytes).toString('base64')}`;
+        return { role, content: [
+            { type: 'text', text: content },
+            { type: 'image_url', image_url: { url, ...(id === 'openai' && { detail: 'high' }) } },
+        ] };
+    });
+    const request: RequestInit = {
+        method: 'POST', headers: { ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}), 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ model: input.model, messages,
+            stream: false, ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}), ...parameters }),
+        redirect: 'error', signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(660000)]) : AbortSignal.timeout(660000),
+    };
+    input.beforeRequest?.();
+    let completeResponse = false;
     try {
-        const messages = input.messages.map(({ role, content, image }) => {
-            if (!image) return { role, content };
-            const url = `data:${image.mime};base64,${Buffer.from(image.bytes).toString('base64')}`;
-            return { role, content: [
-                { type: 'text', text: content },
-                { type: 'image_url', image_url: { url, ...(id === 'openai' && { detail: 'high' }) } },
-            ] };
-        });
-        const response = await transport(endpoint, {
-            method: 'POST', headers: { ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}), 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ model: input.model, messages,
-                stream: false, ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}), ...parameters }),
-            redirect: 'error', signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(660000)]) : AbortSignal.timeout(660000),
-        });
+        const response = await transport(endpoint, request);
         if (!response.ok) {
-            await response.body?.cancel();
+            await response.body?.cancel().catch(() => {});
             const messages: Record<number, string> = { 400: `${name} rejected the model, context size or generation parameters. Check AI settings.`, 401: `${name} did not accept the API key.`, 403: `${name} denied generation access. Check key permissions and model access.`, 404: `${name} could not find the selected model. Check the model ID.`, 429: `${name} request limit or balance reached. Check your account before retrying.` };
             throw new ProviderError(id, response.status === 429 ? 'rate-limit' : 'response',
                 messages[response.status] || `${name} could not generate a summary. Try again later.`, 502, response.status);
@@ -77,8 +80,10 @@ export async function completeChat(
         try {
             while (true) {
                 const item = await reader.read();
-                if (item.done)
+                if (item.done) {
+                    completeResponse = true;
                     break;
+                }
                 bytes += item.value.length;
                 if (bytes > MAX_RESPONSE_BYTES)
                     throw new ProviderError(id, 'response', 'The AI response exceeded the summary size limit.');
@@ -106,6 +111,6 @@ export async function completeChat(
     catch (error) {
         if (error instanceof ProviderError)
             throw error;
-        throw new ProviderError(id, input.signal?.aborted || (error as Error)?.name === 'TimeoutError' ? 'timeout' : 'response', 'Summary generation failed or returned an invalid response. Check connectivity and AI settings. The provider may still have processed and charged for the request.');
+        throw new ProviderError(id, input.signal?.aborted || (error as Error)?.name === 'TimeoutError' ? 'timeout' : 'response', 'Summary generation failed or returned an invalid response. Check connectivity and AI settings. The provider may still have processed and charged for the request.', 502, undefined, !completeResponse);
     }
 }

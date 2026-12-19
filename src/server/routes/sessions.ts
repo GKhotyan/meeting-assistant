@@ -7,14 +7,14 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
     const assignment = (session: Session) => controller.projects.resolve(session, context.options.scheduler?.projectRule(session.scheduleId));
     function present(session: Session) {
         const { summaryScheduleId, ...recorded } = session;
-        return { ...recorded, scheduleId: recorded.scheduleId ?? summaryScheduleId, ...assignment(session) };
+        return { ...recorded, readOnly: controller.readOnly, recoveryWarning: controller.recoveryWarning(session.id), scheduleId: recorded.scheduleId ?? summaryScheduleId, ...assignment(session) };
     }
     if (path === "/api/sessions") {
         if (req.method === "GET") {
             const conflicts = controller.recordingConflicts();
             if (context.url.searchParams.get('view') === 'cards') {
                 const sessions = await context.sessionCards.list();
-                const data = JSON.stringify({ sessions, ...(conflicts.length ? { conflicts } : {}) });
+                const data = JSON.stringify({ sessions, readOnly: controller.readOnly, ...(conflicts.length ? { conflicts } : {}) });
                 const tag = '"' + createHash('sha256').update(data).digest('base64url') + '"';
                 context.res.setHeader('ETag', tag);
                 if (req.headers['if-none-match'] === tag) {
@@ -26,7 +26,7 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
             }
             const sessions = controller.list().map(session => ({ ...present(session),
                 transcription: transcriptions.summary(session.id), summary: summaries.status(session.id) }));
-            json(200, { sessions, ...(conflicts.length ? { conflicts } : {}) });
+            json(200, { sessions, readOnly: controller.readOnly, ...(conflicts.length ? { conflicts } : {}) });
         }
         else if (req.method === "POST") {
             const session = await controller.startSession(await body());
@@ -68,11 +68,9 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
             throw new AppError(404, "Session not found");
         const pluginTabs = context.plugins.meetingTabs(session.id);
         const automationRun = session.scheduleId ? automation.status(session.id) : undefined;
-        const scheduled = !automationRun && session.scheduleId
-            ? context.options.scheduler?.list().find(rule => rule.id === session.scheduleId)?.automation : undefined;
         const automationStepIds = automationRun?.plannedSteps ?? (automationRun
             ? [...automationRun.completed, ...(automationRun.currentStep ? [automationRun.currentStep] : [])]
-            : scheduled?.enabled ? scheduled.steps.map(step => step.id) : []);
+            : []);
         json(200, { ...present(session), ...(pluginTabs ? { pluginTabs } : {}),
             ...(automationRun ? { automation: automationRun } : {}), ...(automationStepIds.length ? { automationStepIds } : {}) });
         return true;

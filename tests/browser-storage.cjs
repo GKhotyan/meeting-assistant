@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -6,6 +7,7 @@ const { join } = require('node:path');
 require('tsx/cjs');
 const { Controller } = require('../src/core/meetings/controller');
 const { createApp } = require('../src/server/app');
+const { AudioWriter } = require('../src/core/recording/writer');
 
 (async () => {
   const root = mkdtempSync(join(tmpdir(), 'storage-browser-'));
@@ -26,6 +28,15 @@ const { createApp } = require('../src/server/app');
   writeFileSync(join(legacy, 'session.json'), JSON.stringify({ ...session, id:'legacy', meetingName:'Unknown end',
     status:'interrupted', endedAt:undefined, files:[] }));
   writeFileSync(join(legacy, 'screenshot-000003-1767302400000.jpg'), 'frame');
+  const recovery = join(root, 'recordings', 'recovery');
+  mkdirSync(recovery);
+  const writer = new AudioWriter(recovery, { sessionId: 'recovery' });
+  writer.append(0, execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440',
+    '-t', '0.2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']));
+  const chunk = join(recovery, 'audio-parts', '000000.webm');
+  const file = await writer.finalize();
+  writeFileSync(join(recovery, 'session.json'), JSON.stringify({ ...session, id: 'recovery', meetingName: 'Recovery fixture',
+    endedAt: new Date().toISOString(), files: [file] }));
   const controller = new Controller(root, () => { throw Error('Unexpected worker'); });
   const server = createApp(controller, { publicDir: join(__dirname, '../public') });
   let browser;
@@ -36,11 +47,29 @@ const { createApp } = require('../src/server/app');
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    let measurements = 0;
+    page.on('request', request => { if (new URL(request.url()).pathname === '/api/settings/storage/usage') measurements++; });
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.getByRole('tab', { name: 'Settings', exact: true }).click();
     await page.getByRole('link', { name: 'Storage', exact: true }).click();
     await page.getByText('Automatic cleanup is off.').waitFor();
     const dialog = page.getByRole('dialog');
+    assert.equal(measurements, 0);
+    await page.getByRole('button', { name: 'Check disk usage' }).click();
+    await page.getByText('Recordings filesystem capacity', { exact: true }).waitFor();
+    await page.getByText('Plugin results', { exact: true }).waitFor();
+    assert.equal(measurements, 1);
+    await page.getByRole('button', { name: 'Preview recovery cleanup' }).click();
+    await dialog.getByText('Recovery fixture', { exact: false }).waitFor();
+    assert.match(await dialog.innerText(), /1 file in 1 meeting.*potentially freed/);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    assert(existsSync(chunk));
+    await page.getByRole('button', { name: 'Preview recovery cleanup' }).click();
+    await dialog.getByRole('button', { name: 'Delete 1 file' }).click();
+    await page.locator('#storage-recovery-feedback').getByText(/1 file deleted/).waitFor();
+    assert(!existsSync(chunk));
+    assert(existsSync(join(recovery, 'audio.webm')));
+    assert.equal(measurements, 1);
     await page.getByRole('button', { name: 'Preview cleanup' }).click();
     await dialog.getByText('Storage test meeting', { exact: false }).waitFor();
     await dialog.getByText('1 audio file kept because no usable transcript is available').waitFor();
@@ -69,7 +98,7 @@ const { createApp } = require('../src/server/app');
     await page.getByRole('button', { name: 'Save settings', exact: true }).click();
     await page.getByText('Automatic cleanup is off.').waitFor();
     assert.deepEqual(errors, []);
-    console.log('STORAGE_UI_PASS: preview, cancellation, media-only deletion, persisted automatic settings, mobile layout');
+    console.log('STORAGE_UI_PASS: on-demand measurement, recovery and media previews, cancellation, verified deletion, automatic settings, mobile layout');
   } finally {
     await browser?.close();
     await new Promise(resolve => server.close(resolve));

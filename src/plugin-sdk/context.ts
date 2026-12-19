@@ -20,12 +20,16 @@ export interface AnalysisImage {
 
 export interface ImageAnalysis {
     models(saved?: Pick<ImageAnalysisModel, 'id' | 'model'>): readonly (ImageAnalysisModel & {
+        /** Safe endpoint for display before starting an operation. */
+        readonly endpoint?: string;
+        /** Opaque selection for the current model, endpoint and credentials. */
         readonly selection: string;
         /** Opaque persistent identity of the connection, when its address can be edited. */
         readonly connectionRevision?: string;
     })[];
     prepare(id: string, selection: string, model?: string): (ImageAnalysisModel & {
-        analyze(image: AnalysisImage, instructions: string, signal: AbortSignal): Promise<string>;
+        /** One attempt. beforeRequest runs immediately before network I/O and can prevent it. */
+        analyze(image: AnalysisImage, instructions: string, signal: AbortSignal, beforeRequest?: () => void): Promise<string>;
     }) | undefined;
 }
 
@@ -83,6 +87,8 @@ export interface OutgoingWebhookConnection {
 }
 
 export interface PluginContext {
+    /** Stop launching work or issuing follow-up requests. An in-flight result may still be saved. */
+    readonly stopping?: AbortSignal;
     /** Provisioned by the host for approved plugins declaring llm:analyze-summary. */
     readonly summaryTextAnalysis?: SummaryTextAnalysis;
     /** Provisioned by the host for approved plugins declaring llm:analyze-image. */
@@ -101,6 +107,7 @@ export interface PluginContext {
             get(): JiraCloudConnection | undefined;
             save(connection: JiraCloudConnection): void;
         };
+        projectId?(meetingId: string): string | undefined;
         issueKeys(meetingId: string): readonly string[];
         hasIssueTimeline(meetingId: string): boolean;
         issueSources?(meetingId: string): readonly JiraIssueSource[];

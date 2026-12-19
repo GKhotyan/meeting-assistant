@@ -1,7 +1,8 @@
 // Run inside the built image with Xvfb and PulseAudio started.
 const { chromium } = require("/app/node_modules/playwright");
 const { createAudioRecorder } = require("/app/dist/src/worker/audio");
-const { mkdtempSync } = require("node:fs");
+const { mkdtempSync, statSync } = require("node:fs");
+const { verifyFinalAudio } = require("/app/dist/src/core/recording/recovery");
 const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 (async () => {
@@ -54,6 +55,8 @@ const assert = require("node:assert/strict");
     );
     const result = await recorder.stop();
     const file = dir + "/" + result.name;
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.ok(await verifyFinalAudio(file));
     const probe = JSON.parse(
       execFileSync(
         "ffprobe",

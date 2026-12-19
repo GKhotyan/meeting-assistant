@@ -1,4 +1,6 @@
-import { addAbortListener } from 'node:events';
+import { createHash } from 'node:crypto';
+import { llmForm } from '../summary/destination';
+import { WorkLifecycle, untilCancelled } from '../work-lifecycle';
 import type { ProjectAnswerHistory } from './answer-history';
 import type { LLMProviders } from '../../providers/llm/types';
 import { AppError } from '../meetings/types';
@@ -50,7 +52,7 @@ function parseAnswer(text: string, ids: Set<string>): Answer {
 export class ProjectOverviews {
     private active = new Set<string>();
 
-    constructor(private summaries: Pick<Summaries, 'savedText'>, private ai: SummarySettings, private providers: LLMProviders, private answerHistory?: ProjectAnswerHistory) {}
+    constructor(private summaries: Pick<Summaries, 'savedText'>, private ai: SummarySettings, private providers: LLMProviders, private answerHistory?: ProjectAnswerHistory, private work = new WorkLifecycle()) {}
 
     listHistory(projectId: string, page: number, limit: number) { return this.history().list(projectId,page,limit); }
     getHistory(projectId: string, id: string) { return this.history().get(projectId,id); }
@@ -70,18 +72,8 @@ export class ProjectOverviews {
         return { provider, model, effort, apiKey: this.ai.key?.(settings.provider), budget: inputByteBudget(policy, instructions) };
     }
 
-    async generate(projectId: string, history: Meeting[], raw: unknown, signal?: AbortSignal) {
-        signal?.throwIfAborted();
-        if (!raw || typeof raw !== 'object' || !('start' in raw) || !('end' in raw))
-            throw new AppError(400, 'Choose a start and end date.');
-        if (!('question' in raw) || typeof raw.question !== 'string' || !raw.question.trim() || raw.question.length > MAX_QUESTION_LENGTH)
-            throw new AppError(400, 'Enter a question of 1–8,000 characters.');
-        const question = raw.question;
-        const createdAt = new Date().toISOString();
-        const start = instant(raw.start), end = instant(raw.end);
+    private prepare(projectId: string, history: Meeting[], start: number, end: number) {
         if (end <= start) throw new AppError(400, 'The end of the period must follow its start.');
-        if (this.active.has(projectId)) throw new AppError(409, 'An answer is already being generated for this project.');
-
         const period = history.filter(meeting => {
             const created = Date.parse(meeting.createdAt);
             return created >= start && created < end;
@@ -89,7 +81,8 @@ export class ProjectOverviews {
         const meetings: Pick<Meeting, 'id' | 'meetingName'>[] = [];
         const unreadableSummaries: typeof meetings = [];
         const sources: string[] = [];
-        let bytes = Buffer.byteLength(JSON.stringify({ question, meetings: [] }));
+        const digest = createHash('sha256');
+        let bytes = 0;
         let selected: ReturnType<ProjectOverviews['model']> | undefined;
         for (const { id, meetingName } of period) {
             let summary: string | undefined;
@@ -100,30 +93,59 @@ export class ProjectOverviews {
                 continue;
             }
             if (!summary) continue;
-            selected ??= this.model();
+            if (!selected) {
+                try { selected = this.model(); }
+                catch { throw new AppError(409, 'Review the provider in AI settings and refresh Overview.'); }
+            }
             const source = JSON.stringify({ id, summary });
-            bytes += Buffer.byteLength(source) + (sources.length ? 1 : 0);
-            if (bytes > selected.budget)
-                throw new AppError(413, 'The question and saved summaries exceed the model context window. Choose a shorter period or a shorter question.');
-            sources.push(source);
+            bytes += Buffer.byteLength(source) + (meetings.length ? 1 : 0);
+            digest.update(source);
+            if (bytes <= selected.budget) sources.push(source);
             meetings.push({ id, meetingName });
         }
         const coverage = { included: meetings.length, total: period.length, meetings,
             ...(unreadableSummaries.length ? { unreadableSummaries } : {}) };
+        const form = selected && llmForm(selected.provider, selected.model, selected.effort, selected.apiKey,
+            ['overview', projectId, start, end, instructions, coverage, digest.digest('hex')]);
+        return { form, coverage, sources, bytes, selected };
+    }
+
+    form(projectId: string, history: Meeting[], range: { start: unknown; end: unknown }) {
+        const { form, coverage } = this.prepare(projectId, history, instant(range.start), instant(range.end));
+        return { ...form, ...coverage };
+    }
+
+    async generate(projectId: string, history: Meeting[], raw: unknown, signal?: AbortSignal) {
+        this.work.assertOpen();
+        signal = signal ? AbortSignal.any([signal, this.work.cancellation]) : this.work.cancellation;
+        signal.throwIfAborted();
+        if (!raw || typeof raw !== 'object' || !('start' in raw) || !('end' in raw))
+            throw new AppError(400, 'Choose a start and end date.');
+        if (!('question' in raw) || typeof raw.question !== 'string' || !raw.question.trim() || raw.question.length > MAX_QUESTION_LENGTH)
+            throw new AppError(400, 'Enter a question of 1–8,000 characters.');
+        const question = raw.question;
+        const createdAt = new Date().toISOString();
+        const start = instant(raw.start), end = instant(raw.end);
+        if (this.active.has(projectId)) throw new AppError(409, 'An answer is already being generated for this project.');
+
+        const { form, coverage, sources, bytes, selected } = this.prepare(projectId, history, start, end);
+        if (('formVersion' in raw ? raw.formVersion : undefined) !== form?.formVersion)
+            throw new AppError(409, 'Refresh Overview and review the current summaries and AI destination again.');
+        const { meetings } = coverage;
+        if (selected && bytes + Buffer.byteLength(JSON.stringify({ question, meetings: [] })) > selected.budget)
+            throw new AppError(413, 'The question and saved summaries exceed the model context window. Choose a shorter period or a shorter question.');
         if (!selected) return { ...coverage, answer: '', meetingIds: [] };
 
+        this.work.activity(true);
         this.active.add(projectId);
-        let abortListener: ReturnType<typeof addAbortListener> | undefined;
         try {
             const { provider, model, effort, apiKey } = selected;
             const generation = provider.generate({ model, effort, apiKey, signal, responseFormat: 'json', messages: [
                 { role: 'system', content: instructions },
                 { role: 'user', content: '{"question":' + JSON.stringify(question) + ',"meetings":[' + sources.join(',') + ']}' },
             ] });
-            const result = await (signal ? Promise.race([generation, new Promise<never>((_, reject) => {
-                abortListener = addAbortListener(signal, () => reject(signal.reason));
-            })]) : generation);
-            signal?.throwIfAborted();
+            const result = await untilCancelled(generation, signal);
+            signal.throwIfAborted();
             const answer = parseAnswer(result.text, new Set(meetings.map(m => m.id)));
             const response = { ...coverage, ...answer };
             if (!this.answerHistory) return response;
@@ -134,12 +156,12 @@ export class ProjectOverviews {
                     historyWarning: 'The answer was received but could not be saved to history. Copy it before leaving this page.' };
             }
         } catch (error) {
-            signal?.throwIfAborted();
+            signal.throwIfAborted();
             if (error instanceof AppError) throw error;
             throw new AppError(502, 'Could not answer the question. Check connectivity and AI settings. No automatic retry was made.');
         } finally {
-            abortListener?.[Symbol.dispose]();
             this.active.delete(projectId);
+            this.work.activity(false);
         }
     }
 }

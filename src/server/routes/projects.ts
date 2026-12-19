@@ -59,13 +59,15 @@ export async function projectsRoutes({ path, req, res, url, body, json, controll
         json(200, projects.rename(id, (await body())?.name));
         return true;
     }
-    if (req.method !== (detail[2] ? 'POST' : 'GET'))
+    if (req.method !== 'GET' && !(detail[2] && req.method === 'POST'))
         throw new AppError(405, 'Method not allowed');
-    const range = detail[2] ? await body() : undefined;
+    const range = req.method === 'POST' ? await body() : undefined;
     const project = projects.get(id);
     const rules = new Map(options.scheduler?.list().map(rule => [rule.id, rule]));
     const history = controller.projectHistory(id, rules);
-    if (detail[2]) {
+    if (detail[2] && req.method === 'GET') {
+        json(200, overviews.form(id, history, { start: url.searchParams.get('start'), end: url.searchParams.get('end') }));
+    } else if (detail[2]) {
         const abort = new AbortController();
         const disconnect = () => { if (!res.writableFinished) abort.abort(); };
         res.once('close', disconnect);

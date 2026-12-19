@@ -5,7 +5,7 @@ export function mount({ element, meetingId, api, signal }) {
   const metrics = document.createElement('dl'); metrics.className = 'statistics-grid'; element.append(metrics);
   let disposed = false, pending = false, signature = '';
   async function refresh() {
-    if (disposed || signal.aborted || pending) return;
+    if (disposed || signal.aborted || document.hidden || pending) return;
     pending = true;
     try {
       const data = await api('/api/plugins/transcript-statistics/statistics?meetingId=' + encodeURIComponent(meetingId), 'GET', undefined, signal);
@@ -25,6 +25,7 @@ export function mount({ element, meetingId, api, signal }) {
     finally { pending = false; }
   }
   const timer = setInterval(refresh, 2000);
+  document.addEventListener('visibilitychange', refresh, { signal });
   function dispose() { disposed = true; clearInterval(timer); signal.removeEventListener('abort', dispose); }
   signal.addEventListener('abort', dispose, { once: true });
   void refresh();
