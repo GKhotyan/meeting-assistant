@@ -123,7 +123,7 @@ Developers can add meeting tabs, settings, event handlers, summary context and s
 | Configure Jira or n8n | [Jira Cloud](docs/plugin-development.md#jira-cloud) · [Outgoing Webhooks](docs/plugin-development.md#outgoing-webhooks) |
 | Set up local speech recognition | [Whisper](docs/whisper.md) · [GigaAM-v3](docs/gigaam.md) |
 | Understand or extend the application | [Architecture](docs/architecture.md) · [Plugin SDK](docs/plugin-development.md) · [Provider development](docs/provider-development.md) |
-| Review test evidence and storage behavior | [Validation notes](docs/validation.md) · [Recording recovery](docs/recording-storage.md) |
+| Run project checks or understand recording recovery | [Local development](CONTRIBUTING.md#local-development) · [Recording recovery](docs/recording-storage.md) |
 | Read in Russian | [README.ru.md](README.ru.md) |
 
 ## Contributing

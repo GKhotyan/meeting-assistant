@@ -52,7 +52,9 @@ Preserve AES-256-GCM and both `settings/api-keys.json` and `secrets/master.key`;
 
 Add STT/LLM providers through their public types, local adapter, tests, settings mapping and server registration. Keep HTTP formats/model parameters in providers and orchestration in Core. Add a plugin in its own directory with a typed manifest, SDK-only implementation, explicit registry entry, tests and required allowlisted frontend build resources. Disabling must gate backend calls and clean up UI/resources. API v1 supports registered meeting GET/POST routes, scoped settings GET/POST/PUT routes, meeting tabs, settings contributions, lifecycle and event hooks, summary-context hooks and explicit schedule automation steps. See the [built-in permissions matrix](docs/plugin-development.md#built-in-plugin-permissions). SDK changes require checking every built-in plugin.
 
-Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md), [Refactoring plan](docs/refactoring-plan.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
+Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
+
+Keep working notes, audit reports, draft specs, implementation plans and benchmark results in `docs/local/`. Keep one-off diagnostic scripts in `scripts/local/`. Both directories are gitignored, along with Superpowers output. Put lasting architecture decisions and contributor instructions in the maintained project documentation.
 
 ## Presentation
 

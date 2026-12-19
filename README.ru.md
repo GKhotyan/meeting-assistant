@@ -117,7 +117,7 @@ docker compose build
 
 Для локальной проверки запускайте браузерные сценарии, относящиеся к изменению. Полный прогон `npm run test:browser` включает специализированный сценарий Screen OCR. [Правила локальной проверки](CONTRIBUTING.md)
 
-Документация: [архитектура](docs/architecture.md), [провайдеры](docs/provider-development.md), [плагины](docs/plugin-development.md), [участие в разработке](CONTRIBUTING.md), [план рефакторинга](docs/refactoring-plan.md).
+Документация: [архитектура](docs/architecture.md), [провайдеры](docs/provider-development.md), [плагины](docs/plugin-development.md), [участие в разработке](CONTRIBUTING.md).
 
 Confluence, GitLab, RAG/Knowledge Base, Meeting Memory, Slack/Mattermost, Ollama и live transcription — возможные будущие расширения, не реализованные функции. Marketplace, динамическая загрузка плагинов и гарантированная доставка событий отсутствуют.
 
