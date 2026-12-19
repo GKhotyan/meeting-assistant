@@ -1,65 +1,81 @@
+import { ownDirectory, OwnershipError } from "../infrastructure/storage/ownership";
+import { ConfigurationLoadError } from "../core/configuration-load";
+import { recordingSpaceConfig } from "./recording-space-config";
+import { installShutdown } from './shutdown';
 import { Projects } from '../core/projects/projects';
 import { composeServices, meetingAccounts } from "./composition";
-import { fork } from "node:child_process";
+import { spawnMeetingWorker } from "../worker/launch";
 import { join } from "node:path";
-import { mkdirSync, openSync, closeSync } from "node:fs";
-import { Controller } from "../core/meetings/controller";
+import { lstatSync, mkdirSync } from "node:fs";
+import { Controller, readRecordingSettings } from "../core/meetings/controller";
 import { createApp } from "./app";
 import { ZoomConnection } from "../providers/meeting/zoom/connection";
-import { Scheduler } from "../core/scheduling/schedules";
+import { Scheduler, readSchedules } from "../core/scheduling/schedules";
 import { accessConfig } from './access';
 
-const { host, password, publicOrigin } = accessConfig(process.env);
-const root = process.env.DATA_DIR || join(process.cwd(), "data");
-mkdirSync(root, { recursive: true });
-const projects = new Projects(root);
-const controller = new Controller(root, (dir) => {
-  const log = openSync(join(dir, "worker.log"), "a", 0o600);
-  try {
-    return fork(join(__dirname, "../worker/main.js"), [], {
-      stdio: ["ignore", log, log, "ipc"],
-      env: { ...process.env },
-    });
-  } finally {
-    closeSync(log);
+process.umask(0o077);
+function readConfiguration(root: string) {
+  const errors: string[] = [];
+  function check<T>(read: (root: string) => T) {
+    try { return read(root); }
+    catch (error) {
+      if (!(error instanceof ConfigurationLoadError)) throw error;
+      errors.push(error.message);
+    }
   }
-}, () => meetingAccounts(root), undefined, projects);
-const scheduler = new Scheduler(root, controller);
-const zoom = new ZoomConnection(root);
-const services=composeServices(controller,{
-  zoom,
-  whisperOrigin: process.env.WHISPER_SERVER_URL,
-  gigaamOrigin: process.env.GIGAAM_SERVER_URL,
-  schedules: () => scheduler.list(),
-  storageAnalyzerOrigin: process.env.STORAGE_ANALYZER_ORIGIN,
-});
-const server = createApp(controller, {
-  password,
-  publicOrigin,
-  publicDir: join(process.cwd(), "public"),
-  scheduler,
-  zoom,
-  services,
-});
-server.listen(Number(process.env.PORT || 8088), host, () => {
-  scheduler.start();
-  services.storageSettings.start();
-  console.log(
-    "Meeting Assistant listening on port " + (process.env.PORT || 8088),
-  );
-});
-let stopping = false;
-async function shutdown() {
-  if (stopping) return;
-  stopping = true;
-  services.storageSettings.close();
-  services.automation.close();
-  server.close();
-  await zoom.close();
-  await scheduler.stop();
-  await controller.shutdown();
-  await services.close();
-  process.exit(0);
+  const settings = check(readRecordingSettings);
+  const schedules = check(readSchedules);
+  const readOnly = errors.length ? errors.join(" ") : undefined;
+  return { settings, schedules, readOnly };
 }
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+
+function start() {
+  const { host, password, publicOrigin } = accessConfig(process.env);
+  const root = process.env.DATA_DIR || join(process.cwd(), "data");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const dataLock = ownDirectory(root);
+  const recordings = join(root, "recordings");
+  const locks = [dataLock];
+  const existing = lstatSync(recordings, { throwIfNoEntry: false });
+  if (existing) locks.push(ownDirectory(recordings));
+  const { settings, schedules, readOnly } = readConfiguration(root);
+  if (readOnly) console.error(readOnly);
+  if (!existing && !readOnly) {
+    mkdirSync(recordings, { mode: 0o700 });
+    locks.push(ownDirectory(recordings));
+  }
+  const projects = new Projects(root);
+  const controller = new Controller(root, dir => spawnMeetingWorker(dir, locks), () => meetingAccounts(root), undefined, projects,
+    { policy: recordingSpaceConfig(process.env), settings, readOnly });
+  const scheduler = readOnly ? undefined : new Scheduler(root, controller, undefined, schedules);
+  const zoom = new ZoomConnection(root);
+  const services = composeServices(controller, {
+    zoom,
+    whisperOrigin: process.env.WHISPER_SERVER_URL,
+    gigaamOrigin: process.env.GIGAAM_SERVER_URL,
+    schedules: () => scheduler?.list() ?? [],
+  });
+  const server = createApp(controller, {
+    password,
+    publicOrigin,
+    publicDir: join(process.cwd(), "public"),
+    scheduler,
+    zoom,
+    services,
+  });
+  installShutdown(controller, scheduler, services, server);
+  server.listen(Number(process.env.PORT || 8088), host, () => {
+    if (services.stopping.aborted) return;
+    scheduler?.start();
+    if (!readOnly) services.storageSettings.start();
+    const address = server.address();
+    if (address && typeof address !== "string") console.log("Meeting Assistant listening on port " + address.port);
+  });
+}
+
+try { start(); }
+catch (error) {
+  if (!(error instanceof ConfigurationLoadError || error instanceof OwnershipError)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
+}

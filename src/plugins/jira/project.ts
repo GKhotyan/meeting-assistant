@@ -26,6 +26,13 @@ function binding(context: PluginContext, input: unknown) {
     return { storageKey, saved: readLink(context, storageKey), key, revision };
 }
 
+export function meetingProjectKey(context: PluginContext, meetingId: string) {
+    const projectId = context.jira?.projectId?.(meetingId);
+    if (!projectId) return;
+    const { saved } = binding(context, { projectId });
+    if (saved && saved.site === savedConnection(context)?.baseUrl) return saved.key;
+}
+
 function checkCurrent(context: PluginContext, storageKey: string, revision: string | undefined, connection: JiraCloudConnection) {
     const current = savedConnection(context);
     if (current?.baseUrl !== connection.baseUrl || current.email !== connection.email || current.apiToken !== connection.apiToken ||

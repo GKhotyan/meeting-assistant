@@ -219,7 +219,8 @@ export function mount({ element, meetingId, api, signal, tabId }) {
   configure.hidden = true;
   actions.append(sourceSelect, button, feedback, configure);
   const results = node('ul', '', 'jira-issues');
-  element.append(actions, results);
+  const destination = node('p', '', 'muted');
+  element.append(destination, actions, results);
 
   let timer, automation, resultKey, submitting, pollError = '';
   let sources = [];
@@ -228,7 +229,7 @@ export function mount({ element, meetingId, api, signal, tabId }) {
   let checkedMeeting = false, restored = false, action = 0;
   const workflowActive = () => ['queued', 'running'].includes(automation?.status);
   const selectedSource = () => sources.find(source => source.id === sourceSelect.value);
-  const canFetch = source => Boolean(source && loaded && configured && !submitting && !running && !workflowActive());
+  const canFetch = source => Boolean(source?.formVersion && !source.hint && loaded && configured && !submitting && !running && !workflowActive());
 
   function showSources(next) {
     const previous = sourceSelect.value;
@@ -260,8 +261,9 @@ export function mount({ element, meetingId, api, signal, tabId }) {
       (unavailable.length ? 'Unavailable issues: ' + unavailable.join(', ') : '') || workflowError;
     const copy = fetching ? 'Fetching Jira issues' : waiting ? 'Waiting for meeting automation' :
       problem || (!loaded ? 'Loading Jira status' : !configured ? '' :
+        source?.hint ? source.hint :
         result ? (issueCount === 1 ? '1 Jira issue loaded.' : issueCount ? issueCount + ' Jira issues loaded.' :
-          'No confirmed Jira issues in this meeting.') : source ? 'No Jira issues loaded yet.' : 'No saved Jira issue keys for this meeting.');
+          'No confirmed Jira issues in this meeting.') : source ? 'No Jira issues loaded yet.' : 'Transcribe the meeting or analyze screenshots to find Jira issues.');
     sourceSelect.hidden = !configured || !sources.length;
     sourceSelect.disabled = sources.length < 2;
     button.disabled = !canFetch(source);
@@ -286,7 +288,7 @@ export function mount({ element, meetingId, api, signal, tabId }) {
     fetchErrors.delete(source.id);
     render();
     try {
-      const data = await api(issuesPath, 'POST', { source: source.id }, signal);
+      const data = await api(issuesPath, 'POST', { source: source.id, formVersion: source.formVersion }, signal);
       if (signal.aborted) return;
       configured = data.configured;
       pollError = '';
@@ -301,7 +303,11 @@ export function mount({ element, meetingId, api, signal, tabId }) {
     }
   }
 
+  let polling = false;
   async function refresh() {
+    if (signal.aborted || document.hidden || polling) return;
+    clearTimeout(timer);
+    polling = true;
     const current = action;
     try {
       if (submitting) return;
@@ -311,17 +317,19 @@ export function mount({ element, meetingId, api, signal, tabId }) {
         checkedMeeting = true;
         automation = meeting.automation;
       }
+      if (document.hidden) return;
       const data = await api(issuesPath, 'GET', undefined, signal);
       if (signal.aborted || current !== action) return;
       loaded = true;
       configured = data.configured;
       running = data.running;
+      destination.textContent = data.destination ? 'Issue keys will be sent to ' + data.destination : '';
       showSources(data.sources);
       pollError = '';
       render();
       // Older completed workflows have summary context but no saved Jira list.
       const ocr = sources.find(source => source.id === ocrSourceId);
-      if (!restored && ocr && !ocr.result && automation?.completed?.includes('jira:issues') && canFetch(ocr)) {
+      if (!document.hidden && !restored && ocr && !ocr.result && automation?.completed?.includes('jira:issues') && canFetch(ocr)) {
         restored = true;
         await fetchIssues(ocr);
       }
@@ -332,12 +340,17 @@ export function mount({ element, meetingId, api, signal, tabId }) {
         render();
       }
     } finally {
-      if (!signal.aborted) timer = setTimeout(refresh, 1500);
+      polling = false;
+      if (!signal.aborted && !document.hidden) timer = setTimeout(refresh, 1500);
     }
   }
 
   sourceSelect.addEventListener('change', render, { signal });
   button.addEventListener('click', () => void fetchIssues(selectedSource()), { signal });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else void refresh();
+  }, { signal });
   render();
   void refresh();
   return () => clearTimeout(timer);

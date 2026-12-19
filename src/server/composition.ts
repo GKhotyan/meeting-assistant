@@ -1,7 +1,9 @@
+import { storageUsage } from './storage-usage';
+import { ffmpegEnvironment } from '../infrastructure/recording-environment';
+import { WorkLifecycle } from '../core/work-lifecycle';
 import { SessionCards } from '../core/meetings/cards';
 import { MediaCleanup } from '../core/recording/cleanup';
 import { StorageSettings } from './storage-settings';
-import { analyzerActivity } from './analyzer-activity';
 import { ZoomConnection } from '../providers/meeting/zoom/connection';
 import type { Controller, MeetingAccountStore } from '../core/meetings/controller';
 import { ZoomSettings, validateZoomState } from '../infrastructure/settings/zoom-settings';
@@ -25,7 +27,7 @@ import { PluginManager } from '../plugin-manager/manager';
 import { AppError } from '../core/meetings/types';
 import { createBuiltInPlugins, meetingDataKeys } from '../plugins';
 import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
-import { createAiScreenIssueKeysV1 } from '../plugins/ai-screen-analysis';
+import { createAiScreenIssueKeysV1, imageAutomationSettings, savedImageProvider } from '../plugins/ai-screen-analysis';
 import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
 import { jiraConnection } from '../infrastructure/settings/jira';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
@@ -34,7 +36,7 @@ import type { SummarySchedule } from '../core/summary/instructions';
 import type { AutomationConfig } from '../core/automation/workflow';
 import { composeAutomation } from './automation';
 import type { PluginEvent } from '../plugin-sdk';
-import {createPluginContext} from './plugin-context';
+import { createPluginContext, readPluginStorage } from './plugin-context';
 import { createPluginImageAnalysis } from './plugin-image-analysis';
 import { createPluginSummaryAnalysis } from './plugin-summary-analysis';
 export function meetingAccounts(root: string): MeetingAccountStore {
@@ -49,9 +51,9 @@ export function composeServices(controller: Controller, options: {
     gigaamOrigin?: string;
     aiFetch?: typeof fetch;
     jiraFetch?: typeof fetch;
-    storageAnalyzerOrigin?: string;
-    schedules?: () => (SummarySchedule & { automation?: AutomationConfig })[];
+    schedules?: () => (SummarySchedule & { projectId?: string | null; automation?: AutomationConfig })[];
 } = {}) {
+    const work = new WorkLifecycle();
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
     const compatibleModels = new CompatibleModelSettings(controller.root);
     const ai: AISettings = new AISettings(controller.root, compatibleModels,
@@ -65,20 +67,31 @@ export function composeServices(controller: Controller, options: {
         whisper: { provider: whisper, settings: whisperSettings },
         gigaam: { provider: gigaam, settings: gigaamSettings },
     };
-    const stt = new STTRegistry([new DeepgramProvider(deepgram, options.deepgramFetch), whisper, gigaam]);
+    const deepgramProvider = new DeepgramProvider(deepgram, options.deepgramFetch);
+    const stt = new STTRegistry([deepgramProvider, whisper, gigaam]);
     const storage = new ScopedStore(controller.root);
+    const pluginSettings = { read: (parts: string[]) => readPluginStorage(storage, parts) };
     const llmUsage = new LLMUsage(storage);
     const llm = new LLMRegistry([
         new OpenAIProvider(() => !!ai.key('openai'), options.aiFetch, llmUsage.record),
         new ZaiProvider(() => !!ai.key('zai'), options.aiFetch, llmUsage.record),
     ], () => compatibleModels.profiles().map(profile => new OpenAICompatibleProvider(profile, options.aiFetch, llmUsage.record)));
-    const imageAnalysis = createPluginImageAnalysis(ai, compatibleModels, llm);
-    const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events);
-    const extensions = { dispatch: (event: PluginEvent) => controller.events.dispatch(event), beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id) };
-    const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions);
+    const imageAnalysis = createPluginImageAnalysis(ai, llm, work.stopping);
+    const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events, work);
+    const extensions = {
+        dispatch: (event: PluginEvent) => controller.events.dispatch(event),
+        summarySources: () => plugins.summarySources(),
+        beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id),
+    };
+    const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions, work);
     const sessionCards = new SessionCards(controller, transcriptions, summaries, options.schedules);
     const jiraSummaryAnalysis = createPluginSummaryAnalysis(summaries, ai, llm);
-    const overviews = new ProjectOverviews(summaries, ai, llm, new ProjectAnswerHistory(controller.root));
+    const overviews = new ProjectOverviews({
+        savedText(id) {
+            controller.assertWritable(id);
+            return summaries.savedText(id);
+        },
+    }, ai, llm, new ProjectAnswerHistory(controller.root), work);
     const screenOcrIssueKeys = createScreenOcrIssueKeysV1(storage);
     const aiScreenIssueKeys = createAiScreenIssueKeysV1(storage);
     const jiraIssueSources = [
@@ -87,6 +100,12 @@ export function composeServices(controller: Controller, options: {
     ];
     const jira = {
         connection: jiraConnection(controller.root),
+        projectId(meetingId: string) {
+            const session = controller.getSession(meetingId);
+            if (!session) return;
+            const schedule = session.scheduleId ? options.schedules?.().find(rule => rule.id === session.scheduleId) : undefined;
+            return controller.projects.resolve(session, schedule).projectId ?? undefined;
+        },
         issueKeys: screenOcrIssueKeys.read,
         hasIssueTimeline: screenOcrIssueKeys.hasReport,
         issueSources: (meetingId: string) => jiraIssueSources.flatMap(({ id, title, read }) => {
@@ -105,6 +124,7 @@ export function composeServices(controller: Controller, options: {
     };
     const pluginJobs = new Map<string, number>();
     const onPluginActivity = (id: string, busy: boolean) => {
+        work.activity(busy);
         const count = (pluginJobs.get(id) ?? 0) + (busy ? 1 : -1);
         if (count > 0) pluginJobs.set(id, count);
         else pluginJobs.delete(id);
@@ -114,14 +134,19 @@ export function composeServices(controller: Controller, options: {
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
             id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined,
-            id === 'jira' && plugins.get(id).capabilities.includes('llm:analyze-summary') ? jiraSummaryAnalysis : undefined));
+            id === 'jira' && plugins.get(id).capabilities.includes('llm:analyze-summary') ? jiraSummaryAnalysis : undefined, work.stopping),
+        undefined, id => controller.assertWritable(id), work);
     const unsubscribe = controller.events.subscribe(plugins);
-    const ready = plugins.start();
-    const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready);
+    const ready = controller.readOnly ? Promise.resolve() : plugins.start();
+    const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready, {
+        ai, compatibleModels, sttModel: deepgramProvider.model, sttKey: () => deepgram.key(),
+        image: () => imageAutomationSettings(pluginSettings, imageAnalysis),
+        jira: jira.connection.get, webhook: outgoingWebhooks.connection.get,
+    });
     const cleanup = new MediaCleanup(controller,
         (id, file) => transcriptions.hasSavedTranscript(id, file),
         id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || pluginJobs.has(id),
-        analyzerActivity(options.storageAnalyzerOrigin));
+        () => ffmpegEnvironment(false));
     const removeMeetingData = (id: string) => {
         const index = meetingDataKeys(id, jiraIssueSources.map(source => source.id));
         try {
@@ -132,5 +157,37 @@ export function composeServices(controller: Controller, options: {
     };
     const deleteMeeting = (id: string) => cleanup.deleteMeeting(id, removeMeetingData);
     const storageSettings = new StorageSettings(storage, cleanup);
-    return { sessionCards, cleanup, storageSettings, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready, close: async () => { storageSettings.close(); closeAutomation(); unsubscribe(); await plugins.close(); await zoom.close(); } };
+    const measureStorage = storageUsage(controller, jiraIssueSources.map(source => source.id));
+    let closing: Promise<void> | undefined;
+    // Embedded servers have no process watchdog. Bound their cleanup too.
+    function close(deadlines?: { drainUntil: number; cleanupUntil: number }) {
+        const now = performance.now();
+        return closing ??= shutdown(deadlines?.drainUntil ?? now + 1000, deadlines?.cleanupUntil ?? now + 6000);
+    }
+    async function shutdown(drainUntil: number, cleanupUntil: number) {
+        controller.stopAccepting();
+        storageSettings.close();
+        unsubscribe();
+        const idle = Promise.all([closeAutomation(), work.drain()]);
+        const remaining = (deadline: number) => Math.max(0, deadline - performance.now());
+        let cancelTimer: NodeJS.Timeout | undefined;
+        let cleanupTimer: NodeJS.Timeout | undefined;
+        const finishJobs = async () => {
+            await Promise.race([idle, new Promise<void>(resolve => { cancelTimer = setTimeout(resolve, remaining(drainUntil)); })]);
+            work.cancel();
+            automation.close();
+            await Promise.all([idle, plugins.close()]);
+        };
+        try {
+            const deadline = new Promise<never>((_, reject) => {
+                cleanupTimer = setTimeout(() => reject(Error('Service cleanup timed out')), remaining(cleanupUntil));
+            });
+            const results = await Promise.race([Promise.allSettled([finishJobs(), zoom.close()]), deadline]);
+            if (results.some(result => result.status === 'rejected')) throw Error('Service shutdown failed');
+        } finally {
+            clearTimeout(cancelTimer);
+            clearTimeout(cleanupTimer);
+        }
+    }
+    return { imageProvider: () => savedImageProvider(pluginSettings), stopping: work.stopping, close, sessionCards, cleanup, storageSettings, measureStorage, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready };
 }

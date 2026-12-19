@@ -65,6 +65,7 @@ test('LLM providers own request parameters, normalized usage and supported reaso
         if (model === 'glm-5.4') {
             assert.deepEqual(capabilities, { contextTokens: 1000000, outputTokens: 131072, contextFallback: false, reasoningEfforts: ['default', 'low', 'high', 'max'] });
             assert.equal(provider.supportsImageInput(model), true);
+            assert.ok(provider instanceof ZaiProvider);
             assert.equal(provider.supportsImageJsonOutput(model), true);
         }
     }
@@ -102,7 +103,7 @@ test('core runs fake STT and LLM, publishes readable persisted results, and surv
     for (let i = 0; transcription.isRunning('fixture') && i < 100; i++)
         await new Promise(r => setTimeout(r, 5));
     assert.equal(transcription.get('fixture').status, 'completed');
-    summary.start('fixture', {});
+    await summary.start('fixture', { formVersion: (await summary.form('fixture')).formVersion });
     for (let i = 0; summary.isRunning('fixture') && i < 100; i++)
         await new Promise(r => setTimeout(r, 5));
     assert.equal(summary.get('fixture').result?.text, 'Summary');

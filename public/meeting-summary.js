@@ -2,17 +2,15 @@
 window.MeetingSummary = (() => {
   const el = name => document.getElementById('summary-' + name);
   let id = null, generation = 0, requestNumber = 0, pending = null, busy = false, loaded = false;
-  let state = null, settings = null, meeting = null, transcription = null, resultKey = null, onChange = () => {};
-  let settingsError = '';
+  let state = null, meeting = null, transcription = null, resultKey = null, onChange = () => {};
   let editor = null, editorVersion = 0, editorSaving = false;
   const endpoint = () => '/api/sessions/' + encodeURIComponent(id) + '/summary';
-  const providerName = provider => settings?.providers[provider]?.name ||
-    (provider === 'openai' ? 'OpenAI' : provider === 'zai' ? 'z.ai' : 'OpenAI-compatible model');
+  const providerName = provider => (provider === 'openai' ? 'OpenAI' : provider === 'zai' ? 'z.ai' : 'OpenAI-compatible model');
   function close() {
     editorVersion++; editor = null; editorSaving = false;
     if (el('prompt-editor').open) el('prompt-editor').close();
     id = null; generation++; requestNumber++; pending = null; busy = false; loaded = false;
-    state = null; settings = null; settingsError = ''; meeting = null; transcription = null; resultKey = null; onChange = () => {};
+    state = null; meeting = null; transcription = null; resultKey = null; onChange = () => {};
   }
   function open(next, callback) {
     close(); id = next; onChange = callback;
@@ -49,34 +47,35 @@ window.MeetingSummary = (() => {
     if (!id) return;
     const running = isRunning(), result = state?.result;
     const selection = state?.instructions?.summaryModel;
-    const provider = selection?.provider ?? settings?.provider;
-    const selected = settings?.providers[provider];
-    const model = selection?.model ?? selected?.model;
-    const effort = selection ? selection.effort ?? 'default' : selected?.effort;
+    const selected = state?.destination;
+    const matches = state?.sourceHash && state.sourceHash === (transcription?.previousTranscriptHash ?? transcription?.sourceHash);
     const previous = ['failed','interrupted'].includes(transcription?.status) && !!transcription.previousTranscriptHash;
-    const ready = meeting?.status === 'completed' && !transcription?.summaryUnavailable &&
+    const ready = !meeting?.recoveryWarning && meeting?.status === 'completed' && !transcription?.summaryUnavailable &&
       (transcription?.status === 'completed' || previous) && !!transcription.transcript?.text?.trim();
-    el('submit').disabled = !loaded || running || !selected?.configured || !ready;
+    el('submit').disabled = !loaded || running || !selected || !state.formVersion || !matches || !ready;
     el('submit').textContent = running ? 'Generating…' : previous ? 'Generate from previous transcript' :
       result ? 'Generate again' : ['failed','interrupted'].includes(state?.status) ? 'Retry summary' : 'Generate summary';
-    el('settings').hidden = !loaded || !!selected?.configured;
-    el('provider').textContent = selected ? (selection ? 'Schedule: ' : 'AI settings default: ') + providerName(provider) + ' · ' + model +
-      ' · Reasoning: ' + (effort === 'default' ? 'model default' : effort) : '';
+    el('settings').hidden = !loaded || !!selected;
+    el('provider').textContent = selected ? (selection ? 'Schedule: ' : 'AI settings default: ') + selected.name + ' · ' + selected.model +
+      ' · Reasoning: ' + (selected.effort === 'default' ? 'model default' : selected.effort) + ' · ' + selected.endpoint : '';
+    el('sources').hidden = !selected;
+    el('sources').textContent = 'Additional sources for next summary: ' + (state?.contextSources?.join(', ') || 'None');
     const progress = state?.progress;
-    el('status').className = settingsError || ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    el('status').textContent = !loaded ? 'Loading summary…' : settingsError ? settingsError :
-      !settings ? 'Loading AI settings…' : state?.status === 'processing' ?
+    el('status').className = state?.formError || ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
+    el('status').textContent = !loaded ? 'Loading summary…' : state?.formError ? state.formError :
+      state?.status === 'processing' ?
       (progress ? { summarizing:'Summarizing transcript', extracting:'Extracting notes from ' + progress.parts + ' transcript parts', merging:'Merging ordered notes' }[progress.stage] + '… ' + progress.completedRequests + ' requests completed.' : 'Preparing summary…') :
       state?.error || transcription?.summaryUnavailable ||
       (transcription?.status === 'processing' ? 'Wait for transcription to finish before generating a summary.' :
         !ready ? 'Complete a nonempty transcription before generating a summary.' :
-        selection && !selected ? 'The summary provider saved in Schedule is unavailable. Edit the scheduled meeting to choose another provider.' :
-        !selected?.configured ? 'Save an API key for the selected AI provider in Settings.' :
+        !matches ? 'Refresh the meeting to review the current transcript.' :
         previous ? 'The latest transcription ' + (transcription.status === 'failed' ? 'failed' : 'was interrupted') +
           '. You can use the previous transcript from ' + new Date(transcription.transcript.createdAt).toLocaleString('en-US') + '.' :
         result ? 'Summary ready.' : 'No summary yet.');
+    if (meeting?.readOnly && loaded)
+      el('status').textContent = state?.error || (result ? 'Saved summary' : 'No saved summary.');
     el('previous').hidden = !result || state.status === 'completed';
-    el('stale').hidden = !result || !state.stale;
+    el('stale').hidden = !!meeting?.readOnly || !result || !state.stale;
     el('stale').textContent = state?.instructionsChanged
       ? 'Summary instructions have changed. Generate again to use the current instructions. The saved summary still shows its original instructions below.'
       : 'The transcript has changed or is unavailable. Review the saved transcript before generating again.';
@@ -101,16 +100,10 @@ window.MeetingSummary = (() => {
   async function load() {
     const current = generation, meetingId = id, request = ++requestNumber, path = endpoint();
     try {
-      const settingsRequest = api('/api/settings/ai').catch(error => ({error:error.message}));
       const summary = await api(path);
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       if (state && (state.status !== summary.status || state.result?.createdAt !== summary.result?.createdAt)) el('feedback').textContent = '';
       state = summary; loaded = true; render(); onChange();
-      const ai = await settingsRequest;
-      if (current !== generation || meetingId !== id || request !== requestNumber) return;
-      settings = ai.error ? null : ai;
-      settingsError = ai.error ? 'Summary generation unavailable. ' + ai.error : '';
-      render();
     } catch(error) {
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
       el('feedback').className = 'error'; el('feedback').textContent = error.message;
@@ -172,20 +165,23 @@ window.MeetingSummary = (() => {
     });
     el('submit').addEventListener('click', async () => {
       if (!id || isRunning() || el('submit').disabled) return;
+      const { formVersion } = state;
       const regenerate = !!state?.result;
       const previousTranscriptHash = transcription.previousTranscriptHash;
       if (regenerate) {
         const source = previousTranscriptHash ? 'the previous successful transcript' : 'the current transcript';
-        if (!window.confirm('Generate a new summary? This sends ' + source + ' and summary instructions to the displayed AI provider. Provider charges may apply. The previous summary is kept if generation fails.')) return;
+        const extra = state.contextSources?.length ? ' Additional sources: ' + state.contextSources.join(', ') + '.' : '';
+        if (!window.confirm('Generate a new summary? This sends ' + source + ' and summary instructions to ' + el('provider').textContent + '.' + extra + ' Provider charges may apply. The previous summary is kept if generation fails.')) return;
       }
       const current = generation, meetingId = id, path = endpoint();
       requestNumber++; pending = null; busy = true; el('feedback').textContent = ''; render(); onChange();
       try {
-        const value = await api(path,'POST',{ ...(regenerate && { regenerate:true }), ...(previousTranscriptHash && { previousTranscriptHash }) });
+        const value = await api(path,'POST',{ formVersion, ...(regenerate && { regenerate:true }), ...(previousTranscriptHash && { previousTranscriptHash }) });
         if (current !== generation || meetingId !== id) return;
         requestNumber++; state = value;
       } catch(error) {
         if (current !== generation || meetingId !== id) return;
+        if (error.status === 409) state = { ...state, formVersion: undefined };
         el('feedback').className = 'error'; el('feedback').textContent = error.message;
       } finally {
         if (current === generation && meetingId === id) { busy = false; render(); onChange(); }

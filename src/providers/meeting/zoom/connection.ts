@@ -104,14 +104,22 @@ export class ZoomConnection {
             await this.fail(g, 'Could not open the Zoom sign-in browser. Try again.');
         }
     }
-    private async fail(g: number, message: string) {
+    private async fail(g: number, message: string, accountIsCurrent?: () => boolean) {
         if (g !== this.generation)
             return;
         const email = this.transient?.email || '';
         const cancelledGeneration = this.generation + 1;
         await this.cancel();
-        if (this.generation === cancelledGeneration)
-            this.transient = { status: 'error', message, email };
+        if (this.generation !== cancelledGeneration)
+            return;
+        try {
+            if (accountIsCurrent && !accountIsCurrent())
+                return;
+        }
+        catch {
+            // An unreadable account is still a failure of the check.
+        }
+        this.transient = { status: 'error', message, email };
     }
     private async observe(g: number, email: string, credentials: {
         password?: string;
@@ -179,7 +187,7 @@ export class ZoomConnection {
                 await this.cancel();
             }
             catch {
-                await this.fail(g, 'Could not check Zoom. Try again when the connection is available.');
+                await this.fail(g, 'Could not check Zoom. Try again when the connection is available.', current);
             }
             finally {
                 await browser?.close().catch(() => { });

@@ -1,3 +1,4 @@
+import { untilCancelled } from '../work-lifecycle';
 import { MAX_PLUGIN_CONTEXT_BYTES, selectContext } from './context';
 import type { ContextFragment } from '../../plugin-sdk';
 import { AppError } from '../meetings/types';
@@ -8,6 +9,8 @@ import { MAX_TRANSCRIPT_BYTES } from './source';
 export { MAX_TRANSCRIPT_BYTES } from './source';
 export const MAX_SUMMARY_REQUESTS = 64;
 export interface SummaryInput {
+    stopping?: AbortSignal;
+    signal?: AbortSignal;
     contextWarnings?: string[];
     additionalContext?: ContextFragment[];
     finalContext?: readonly ContextFragment[];
@@ -67,6 +70,8 @@ export async function generateSummary(input: SummaryInput, provider: LLMProvider
     const usage = { inputTokens: 0, outputTokens: 0 };
     let requests = 0;
     async function request(text: string, stage: keyof typeof tasks, parts: number, final = false): Promise<string> {
+        input.stopping?.throwIfAborted();
+        input.signal?.throwIfAborted();
         if (requests >= MAX_SUMMARY_REQUESTS)
             throw new AppError(400, 'Summary request limit reached. Choose a model with a larger context window. No transcript was silently truncated.');
         progress({ stage, completedRequests: requests, parts });
@@ -94,7 +99,8 @@ export async function generateSummary(input: SummaryInput, provider: LLMProvider
                 if (selectedTiming.omitted)
                     warnings.add('Some transcript timing was omitted to preserve the full transcript and model context budget.');
             }
-            const result = await provider.generate({ model: input.model, effort: input.effort, apiKey: input.apiKey, messages: [{ role: 'system', content: system + tasks[stage] + guidance }, { role: 'user', content: prefixes[stage] + text + timing + supplementary.context }] });
+            const pending = provider.generate({ signal: input.signal, model: input.model, effort: input.effort, apiKey: input.apiKey, messages: [{ role: 'system', content: system + tasks[stage] + guidance }, { role: 'user', content: prefixes[stage] + text + timing + supplementary.context }] });
+            const result = await (input.signal ? untilCancelled(pending, input.signal) : pending);
             usage.inputTokens += result.usage.inputTokens;
             usage.outputTokens += result.usage.outputTokens;
             progress({ stage, completedRequests: requests, parts });

@@ -125,17 +125,24 @@ async function run() {
       let releaseMetadata;
       const metadataGate = new Promise(resolve => { releaseMetadata = resolve; });
       const metadataUrl = url + '/api/sessions/' + id;
+      const trace = message => console.log('[OCR metadata]', Math.round(performance.now()), id, message);
       await page.route(metadataUrl, async route => {
         const response = await route.fetch();
+        trace('held response HTTP ' + response.status());
         await metadataGate;
         await route.fulfill({ response });
+        trace('fulfilled metadata');
       }, { times: 1 });
       try {
         await page.goto(url + '/?fixture=' + id + ocrLink(id), { waitUntil: 'commit' });
         await page.waitForFunction(() => window.PluginUI?.isReady());
+        trace('catalog ready');
         assert.equal(new URL(page.url()).hash, ocrLink(id));
         assert.equal(await tab.count(), 0);
-      } finally { releaseMetadata(); }
+      } finally {
+        trace('releasing metadata gate');
+        releaseMetadata();
+      }
       if (id === 'empty-frames') await selectedRecording(id);
       else await scenario.waitFor();
     }

@@ -39,7 +39,20 @@ const { createApp } = require('../dist/src/server/app');
     await page.locator('#meeting-panel-transcription').waitFor({ state: 'hidden' });
     await page.getByText('Recognized segment range', { exact: true }).waitFor(); assert.equal(pluginLoads.length, 1);
     assert.match(await page.locator('#meeting-panel-plugin-transcript-statistics-statistics').innerText(), /deepgram/);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const hiddenCount = statisticRequests.length;
     writeFileSync(join(dir,'transcription.json'), JSON.stringify({status:'completed',transcript:{audioFileId:'audio',audioFile:'audio.webm',language:'en',diarize:false,model:'nova-3',createdAt:'2026-11-30',text:'Four newly saved words',segments:[{start:2,end:6,text:'Four newly saved words'}]}}));
+    await page.waitForTimeout(2300);
+    assert.equal(statisticRequests.length, hiddenCount, 'Statistics must pause polling while hidden');
+    const resumed = page.waitForRequest(req => req.url().includes('/statistics?'), { timeout: 1000 });
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumed;
     await page.waitForFunction(()=>document.querySelector('#meeting-panel-plugin-transcript-statistics-statistics dd')?.textContent==='4');
     await page.reload(); await page.getByText('Recognized segment range', { exact: true }).waitFor();
     await page.request.put(url + '/api/plugins/transcript-statistics/enabled', { data: { enabled: false } }); await page.evaluate(() => PluginUI.refresh());

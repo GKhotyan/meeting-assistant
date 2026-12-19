@@ -1,4 +1,4 @@
-from tests.fixture_directory import fixture_directory
+from tests.synthetic_frames import draw_text, issue_frame
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -47,14 +47,13 @@ class FastHeaderTests(unittest.TestCase):
         self.assertEqual(self.classify(words)['issueKey'], 'ABC-123')
 
     def test_zoom_browser_panels_shift_address_bar_below_eight_percent(self):
-        # Coordinates from screenshot-000083-1793352107695.jpg (1582x1028).
         from jira_ocr.recognition import classify_header
-        words = (line('detmir.atlassian.net/board?selectedIssue=MC-4206', 174, 128, 1, 71)
-                 + line('MC-3018 / MC-4206', 295, 238, 2, 92))
+        words = (line('jira.test/board?selectedIssue=DEMO-4206', 174, 128, 1, 71)
+                 + line('DEMO-3018 / DEMO-4206', 295, 238, 2, 92))
         result = classify_header(words, 1582, 1028)
         self.assertIsNotNone(result)
-        self.assertEqual(result['issueKey'], 'MC-4206')
-        for header in ['', 'MC-9999', 'relates to MC-4206']:
+        self.assertEqual(result['issueKey'], 'DEMO-4206')
+        for header in ['', 'DEMO-9999', 'relates to DEMO-4206']:
             with self.subTest(header=header):
                 self.assertIsNone(classify_header(words[:1] + line(header, 295, 238, 2), 1582, 1028))
 
@@ -106,17 +105,14 @@ class FastPipelineTests(unittest.TestCase):
                         self.assertEqual(result['ocrMode'], 'header_verified_url')
 
     @unittest.skipUnless(shutil.which('tesseract'), 'requires local Tesseract')
-    def test_real_small_breadcrumb_and_url_are_recognized_together(self):
-        from PIL import Image
+    def test_screen_headers_recognize_open_issues(self):
         from jira_ocr.pipeline import recognize_image
-        for key in ['HRM-1401', 'HRM-1164', 'HRM-1407', 'HRM-1405']:
+        for key, address in [('DEMO-1401', 'board'), ('DEMO-1164', 'browse'),
+                             ('ABC-1407', 'board'), ('ABC-1405', 'browse')]:
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory)/'image.png'
-                image = Image.new('RGB', (1826, 1028), 'white')
-                with Image.open(fixture_directory()/f'screen-header-{key}.png') as strip:
-                    image.paste(strip, (0, 0))
-                image.save(path)
-                result = recognize_image(path)
+                issue_frame(key, address).save(path)
+                result = recognize_image(path, language='eng')
                 self.assertEqual(result['issueKey'], key)
                 self.assertEqual(result['classification'], 'open_issue')
 
@@ -124,47 +120,45 @@ class FastPipelineTests(unittest.TestCase):
     def test_small_breadcrumb_recovers_digits_and_parent_separator(self):
         from PIL import Image
         from jira_ocr.pipeline import _recover_small_breadcrumb
-        from jira_ocr.recognition import Word, classify_header
-        words = line('jira.test/board?selectedIssue=HRM-1401', 150, 40, 1, 95)
-        words += [Word('HRM-1062', 538, 147, 38, 6, 84, (2, 1, 1)),
-                  Word('{', 580, 147, 3, 7, 24, (2, 1, 1)),
-                  Word('2', 589, 146, 10, 8, 44, (2, 1, 1)),
-                  Word('HRM-1407', 602, 147, 37, 6, 29, (2, 1, 1))]
+        from jira_ocr.recognition import classify_header
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'image.png'
             image = Image.new('RGB', (1826, 1028), 'white')
-            with Image.open(fixture_directory()/'header-HRM-1401.png') as header:
-                image.paste(header, (520, 138))
+            url = draw_text(image, 'jira.test/board?selectedIssue=ABC-1401', 150, 40, 20, 1)
+            parent = draw_text(image, 'ABC-1062', 538, 147, 12, 2)
+            slash = draw_text(image, '/', 594, 147, 12, 2)
+            key = draw_text(image, 'ABC-1401', 607, 147, 12, 2)
             image.save(path)
+            # Model the first OCR read missing the separator and misreading the last digit.
+            breadcrumb = [parent, replace(slash, text='{', confidence=24),
+                          replace(key, text='ABC-1407', confidence=29)]
+            words = [url, *breadcrumb]
             recovered = _recover_small_breadcrumb(path, words, 1826, 1028, 'eng', 60)
             self.assertIsNotNone(recovered)
-            self.assertEqual(classify_header(recovered, 1826, 1028)['issueKey'], 'HRM-1401')
-            # Independent pixel reads can correct even a confident OCR typo.
+            self.assertEqual(classify_header(recovered, 1826, 1028)['issueKey'], 'ABC-1401')
             confident = words[:-1]+[replace(words[-1], confidence=90)]
             self.assertIsNotNone(_recover_small_breadcrumb(path, confident, 1826, 1028, 'eng', 60))
-            # Other candidates, linked issues and a different URL remain rejected.
-            variants = [[replace(words[0], text='jira.test/browse/HRM-9999')]+words[1:],
+            variants = [[replace(url, text='jira.test/browse/ABC-9999'), *breadcrumb],
                         words+line('XYZ-456', 800, 170, 3),
-                        words[:1]+line('relates to HRM-1407', 538, 147, 2, 29),
-                        words[1:]]
+                        [url]+line('relates to ABC-1407', 538, 147, 2, 29),
+                        breadcrumb]
             for variant in variants:
                 with self.subTest(words=variant):
                     self.assertIsNone(_recover_small_breadcrumb(path, variant, 1826, 1028, 'eng', 60))
 
     @unittest.skipUnless(shutil.which('tesseract'), 'requires local Tesseract')
     def test_local_header_reread_isolates_key_from_adjacent_icons(self):
-        from PIL import Image
+        from PIL import Image, ImageDraw
         from jira_ocr.pipeline import _recover_header_words
-        from jira_ocr.recognition import Word, classify_header
-        words = line('jira.test/board?selectedIssue=MC-4203', 174, 128, 1, 95)
-        words += [Word('MC-4203', 483, 238, 44, 7, 44, (2, 1, 1))]
+        from jira_ocr.recognition import classify_header
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'image.png'
             image = Image.new('RGB', (1582, 1028), 'white')
-            with Image.open(fixture_directory()/'header-MC-4203.png') as header:
-                image.paste(header, (0, 232))
+            url = draw_text(image, 'jira.test/board?selectedIssue=MC-4203', 174, 128, 22, 1)
+            key = draw_text(image, 'MC-4203', 483, 238, 12, 2, confidence=44)
+            ImageDraw.Draw(image).rectangle((469, 237, 477, 245), fill='black')
             image.save(path)
-            recovered = _recover_header_words(path, words, 1582, 1028, 'eng', 60)
+            recovered = _recover_header_words(path, [url, key], 1582, 1028, 'eng', 60)
         result = classify_header(recovered, 1582, 1028)
         self.assertIsNotNone(result)
         self.assertEqual(result['issueKey'], 'MC-4203')
@@ -174,16 +168,14 @@ class FastPipelineTests(unittest.TestCase):
     def test_local_url_crop_preserves_wide_key_glyphs(self):
         from PIL import Image
         from jira_ocr.pipeline import _verify_header_url
-        from jira_ocr.recognition import Word
-        url = 'detmir.atlassian.net/jira/software/projects/MC/boards/1687filter=&groupBy=custom&selectedissue=MC-3823'
-        words = [Word(url, 174, 128, 747, 15, 49, (1, 1, 1))] + line('MC-3823', 388, 238, 2, 90)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'image.png'
             image = Image.new('RGB', (1582, 1028), 'white')
-            with Image.open(fixture_directory()/'url-tail-MC-3823.png') as tail:
-                image.paste(tail, (780, 122))
+            url = draw_text(image, 'jira.test/jira/software/projects/MC/boards/1687?filter=&groupBy=custom&selectedIssue=MC-3823',
+                            174, 128, 18, 1, confidence=49)
+            key = draw_text(image, 'MC-3823', 388, 238, 15, 2)
             image.save(path)
-            result = _verify_header_url(path, words, 1582, 1028, (), 'eng', 60)
+            result = _verify_header_url(path, [url, key], 1582, 1028, (), 'eng', 60)
         self.assertIsNotNone(result)
         self.assertEqual(result['issueKey'], 'MC-3823')
 

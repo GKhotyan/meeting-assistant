@@ -41,19 +41,42 @@ function intervalLabel({ firstSeenUnixMs, endCaptureUnixMs, endEstimated }) {
   return range + ' UTC' + (endEstimated ? ' (estimated end)' : '');
 }
 
+function renderStatistics(element, stats) {
+  element.replaceChildren();
+  if (!stats) return;
+  const detail = [
+    count(stats.selectedFrames, 'selected screenshot'),
+    count(stats.uniqueImages, 'unique image') + ' seen',
+    count(stats.cacheHits, 'cache hit'),
+    count(stats.checkpointHits, 'checkpoint hit'),
+  ];
+  const network = [
+    count(stats.attempts, 'network attempt'),
+    stats.retries + (stats.retries === 1 ? ' retry' : ' retries'),
+    stats.succeeded + ' successful',
+    stats.failed + ' failed',
+    stats.unknown + ' unknown',
+  ];
+  if (stats.pending) network.push(stats.pending + ' pending');
+  element.append(node('p', detail.join(' · '), 'muted'), node('p', network.join(' · '), 'muted'));
+  if (stats.unknown)
+    element.append(node('p', 'The provider may have processed requests with an unknown outcome. Billing is unknown.', 'muted'));
+}
+
 function renderReport(element, report, meetingId) {
   element.replaceChildren();
   if (!report) return;
-  const statistics = [modelLabel(report), count(report.screenshots, 'screenshot'), count(report.requests, 'model request')];
-  if (report.duplicates) {
-    const { screenshots, crops } = report.duplicates;
-    const reused = count(screenshots + crops, 'duplicate') + ' reused';
-    statistics.push(crops ? reused + ' (' + crops + ' matched after cropping)' : reused);
+  element.append(node('h3', 'Saved result'), node('p', modelLabel(report), 'muted'));
+  if (report.statistics) {
+    const statistics = node('div');
+    renderStatistics(statistics, report.statistics);
+    element.append(statistics);
+  } else {
+    const legacy = [count(report.screenshots, 'screenshot'), count(report.requests, 'unique image')];
+    if (report.duplicates) legacy.push(count(report.duplicates.screenshots + report.duplicates.crops, 'duplicate') + ' reused');
+    legacy.push('Network attempt history unavailable');
+    element.append(node('p', legacy.join(' · '), 'muted'));
   }
-  element.append(
-    node('h3', 'Saved result'),
-    node('p', statistics.join(' · '), 'muted'),
-  );
   if (!report.detections.length) {
     element.append(node('p', 'No Jira issue keys were found.'));
     return;
@@ -123,7 +146,9 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   const configure = node('a', 'Configure model in Settings');
   configure.href = '#settings/ai-screen-analysis';
   const screenshots = node('p', '', 'muted');
-  const notice = node('p', 'The upper 30% of screenshots is sent to the configured model. Identical images share a request. The provider may charge for analysis.', 'muted');
+  const notice = node('p', 'The upper 30% of screenshots is sent to the configured model. Identical crops reuse the same result. The provider may charge for analysis.', 'muted');
+  const estimate = node('p', '', 'muted');
+  const latest = node('div');
   const run = button('Run analysis');
   const cancel = button('Cancel analysis', 'secondary');
   const reload = button('Refresh status', 'secondary');
@@ -132,11 +157,11 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   const status = node('p');
   status.setAttribute('role', 'status');
   const result = node('div');
-  element.append(model, screenshots, notice, actions, status, result);
+  element.append(model, screenshots, notice, estimate, actions, status, latest, result);
 
   let data, timer, request, pendingAction, requestError;
   let statusRetries = 0;
-  let renderedResult;
+  let renderedResult, renderedUsage;
 
   function render() {
     const running = data?.status === 'running';
@@ -154,6 +179,23 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
         renderedResult = report;
       }
       screenshots.textContent = count(data.screenshotCount, 'ready screenshot');
+      const preview = data.requestPreview;
+      estimate.textContent = preview && configuredModel && data.screenshotCount && !busy
+        ? 'Up to ' + count(preview.maximumRequests, 'network request') + ' before accounting for reuse. ' +
+          (preview.maxRetriesPerImage ? 'Up to two retries per image on timeouts. ' : 'Automatic retries are off. ') +
+          'The limit is ' + count(preview.maxAttempts, 'attempt') + ' per operation.'
+        : '';
+      const latestUsage = JSON.stringify(data.statistics);
+      const usage = latestUsage === JSON.stringify(data.result?.statistics) && !running ? undefined : latestUsage;
+      if (usage !== renderedUsage) {
+        latest.replaceChildren();
+        if (usage) {
+          const details = node('div');
+          renderStatistics(details, data.statistics);
+          latest.append(node('h3', 'Latest operation'), details);
+        }
+        renderedUsage = usage;
+      }
     }
     const runLabel = data?.canContinue ? 'Continue' : 'Run analysis';
     if (run.textContent !== runLabel) run.textContent = runLabel;
@@ -165,7 +207,7 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   }
 
   async function refresh(action, body) {
-    if (active.aborted || pendingAction) return;
+    if (active.aborted || pendingAction || (!action && document.hidden)) return;
     clearTimeout(timer);
     request?.abort();
     const current = new AbortController();
@@ -194,11 +236,11 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
         request = undefined;
         pendingAction = undefined;
         render();
-        if (retryStatus) {
+        if (retryStatus && !document.hidden) {
           statusRetries++;
           // A lost response to an action can still mean the server applied it. Read status before sending another action.
           timer = setTimeout(refresh, statusRetryDelayMs);
-        } else if (!requestError && (data?.status === 'running' || data?.status === 'busy')) {
+        } else if (!document.hidden && !requestError && (data?.status === 'running' || data?.status === 'busy')) {
           timer = setTimeout(refresh, pollIntervalMs);
         }
       }
@@ -207,7 +249,7 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
 
   run.addEventListener('click', () => {
     const choice = data?.configuredModel;
-    if (choice) void refresh('run', { provider: choice.id, selection: choice.selection });
+    if (choice) void refresh('run', { provider: choice.id, selection: choice.selection, formVersion: data.formVersion, preview: data.requestPreview });
   }, { signal: active });
   cancel.addEventListener('click', () => void refresh('cancel', {}), { signal: active });
   reload.addEventListener('click', () => {
@@ -215,6 +257,10 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
     void refresh();
   }, { signal: active });
   active.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (!request) void refresh();
+  }, { signal: active });
   void refresh();
   return () => local.abort();
 }

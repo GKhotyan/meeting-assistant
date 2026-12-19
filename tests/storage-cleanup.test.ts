@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../src/core/meetings/controller';
-import { analyzerActivity } from '../src/server/analyzer-activity';
 import { StorageSettings } from '../src/server/storage-settings';
 import { ScopedStore } from '../src/infrastructure/storage/scoped-store';
 import { MediaCleanup, type CleanupRule } from '../src/core/recording/cleanup';
@@ -45,7 +44,7 @@ test('protected cleanup rechecks the saved summary source, including speaker tur
     ]) {
         save(changes);
         assert.equal((await services.cleanup.preview(rule)).protectedAudio, 1);
-        assert.throws(() => services.summaries.start('fixture', {}), /transcript/i);
+        await assert.rejects(() => services.summaries.start('fixture', {}), /transcript/i);
     }
     for (const changes of [{ audioFileId: 'other' }, { audioFile: 'other.webm' }]) {
         save(changes);
@@ -131,27 +130,6 @@ test('automatic cleanup persists the rule and waits until the next daily run', a
     assert.equal(persisted.lastRun?.deletedFiles, 1);
     assert.equal(persisted.lastRun?.manualReviewCount, 2);
     assert.equal(persisted.nextRunAt, '2026-03-03T12:00:00.000Z');
-});
-
-test('Analyzer activity includes running jobs and fails closed on an unavailable endpoint', async () => {
-    let unavailable = false;
-    const transport: typeof fetch = async input => {
-        const path = new URL(String(input)).pathname;
-        if (path === '/api/automation') return Response.json({ runs: [
-            { recordingId: 'running-automation', state: 'running' },
-            { recordingId: 'queued-automation', state: 'pending' },
-            { recordingId: 'finished', state: 'succeeded' },
-        ] });
-        if (path === '/api/audio/jobs') return unavailable
-            ? new Response(null, { status: 503 })
-            : Response.json({ activeJob: { recordingId: 'running-audio' } });
-        assert.equal(path, '/api/jobs');
-        return Response.json({ activeJob: null });
-    };
-    const activity = analyzerActivity('http://analyzer.test:8089', transport)!;
-    assert.deepEqual(await activity(), new Set(['running-automation', 'queued-automation', 'running-audio']));
-    unavailable = true;
-    await assert.rejects(activity, { status: 503 });
 });
 
 test('restart reconciles files unlinked before the manifest could be saved', t => {

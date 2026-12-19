@@ -1,6 +1,10 @@
 import { completeChat, type RecordChatUsage } from '../chat-provider';
 import type { LLMInput, LLMProvider } from '../types';
 
+import { createHmac, randomBytes } from 'node:crypto';
+
+const versionKey = randomBytes(32);
+
 interface Connection {
     id: string;
     name: string;
@@ -19,6 +23,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
     constructor(private connection: Connection, private transport: typeof fetch = fetch, private recordUsage?: RecordChatUsage) {
         this.id = connection.id;
         this.name = connection.name;
+    }
+
+    get credentialVersion() {
+        return createHmac('sha256', versionKey).update(this.connection.apiKey ?? '').digest('hex');
     }
 
     get destination() {

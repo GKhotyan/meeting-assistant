@@ -204,7 +204,7 @@ async function main() {
     assert.equal((await request(base + '/api/settings/ai', 'PUT', {
       provider: 'openai', model: 'gpt-4.1', apiKey: 'isolated-test-key',
     })).status, 200);
-    assert.equal((await request(endpoint + '/summary', 'POST', {})).status, 202);
+    assert.equal((await request(endpoint + '/summary', 'POST', { formVersion: (await get(endpoint + '/summary')).formVersion })).status, 202);
     await page.waitForFunction(async url => {
       const state = await (await fetch(url)).json();
       return state.status !== 'processing';
@@ -213,7 +213,7 @@ async function main() {
     assert.equal(messages.length, 1);
     assert.ok(messages[0].content.includes(saved.text), 'Complete saved transcript must reach the LLM');
     if (!real) {
-      assert.equal((await request(endpoint + '/transcription', 'POST', { provider: 'whisper', audioFileId: 'audio' })).status, 202);
+      assert.equal((await request(endpoint + '/transcription', 'POST', { provider: 'whisper', audioFileId: 'audio', formVersion: state.destinations.find(item=>item.provider==='whisper').formVersion })).status, 202);
       await page.locator('#transcription-status').filter({ hasText: 'invalid segment timing' }).waitFor();
       const failed = await get(endpoint + '/transcription');
       assert.equal(failed.status, 'failed');

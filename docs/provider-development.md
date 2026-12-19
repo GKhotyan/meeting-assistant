@@ -26,6 +26,10 @@ Providers used for manual Jira previews expose a nonsecret `destination` with th
 
 Register an instance with `LLMRegistry` in the composition root. Add persistent preferences through the settings adapter while preserving encrypted data for other providers. A new implementation such as Ollama can use the same prepared-message contract without changing the summary algorithm; it is not implemented here. Connection checks live in `providers/llm/check.ts` and are distinct from generation.
 
+## Shutdown
+
+Pass the supplied `signal` to each transport and combine it with the provider timeout. Release streams, subprocesses and temporary files on abort. A batch STT adapter with preparatory steps must also check `input.stopping` before each subsequent request. Core performs this check between summary requests. A final response received during the grace period can still be saved. Cancellation cannot establish whether a provider processed a request. See [graceful shutdown](architecture.md#graceful-shutdown).
+
 ## Configuration and testing
 
 Never expose a key in registry metadata or frontend code. Reuse the secure credential infrastructure; preserve existing encryption keys, preference defaults and unknown credential fields. Configuration availability does not prove connectivity, balance, permissions or model access.

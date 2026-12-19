@@ -1,11 +1,13 @@
 const endpoint = '/api/plugins/ai-screen-analysis/model';
+const policyEndpoint = '/api/plugins/ai-screen-analysis/request-policy';
 
-export function modelLabel({ name, model }) {
-  return name === model ? name : name + ' · ' + model;
+export function modelLabel({ name, model, endpoint }) {
+  return [...new Set([name, model, endpoint].filter(Boolean))].join(' · ');
 }
 
 export async function mountSettings({ element, api, signal }) {
-  let settings = await api(endpoint, 'GET', undefined, signal);
+  let [settings, policy] = await Promise.all([api(endpoint, 'GET', undefined, signal),
+    api(policyEndpoint, 'GET', undefined, signal)]);
   if (signal.aborted) return;
 
   const form = document.createElement('form');
@@ -20,7 +22,6 @@ export async function mountSettings({ element, api, signal }) {
   modelField.append(model);
   const description = document.createElement('p');
   description.className = 'muted';
-  description.textContent = 'This model runs manual and scheduled screenshot analysis. Manage the summary model in AI settings.';
   const save = document.createElement('button');
   save.type = 'submit';
   save.textContent = 'Save model';
@@ -33,6 +34,9 @@ export async function mountSettings({ element, api, signal }) {
   let saving = false;
   const providerModels = () => settings.models.filter(entry => entry.id === provider.value);
   function updateControls() {
+    const choice = providerModels().find(entry => entry.model === model.value);
+    description.textContent = choice?.endpoint ? 'Destination · ' + choice.endpoint :
+      'This model runs manual and scheduled screenshot analysis. Manage the summary model in AI settings.';
     provider.disabled = saving || !settings.models.length;
     model.disabled = saving || !providerModels().length;
     save.disabled = saving || !model.value ||
@@ -92,4 +96,72 @@ export async function mountSettings({ element, api, signal }) {
     }
   }, { signal });
   showSettings();
+
+  const policyForm = document.createElement('form');
+  policyForm.className = 'settings-form';
+  const limitLabel = document.createElement('label');
+  limitLabel.textContent = 'Maximum network attempts per operation';
+  const limit = document.createElement('input');
+  limit.type = 'number';
+  limit.required = true;
+  limit.min = 1;
+  limit.max = policy.maximumLimit;
+  limit.step = 1;
+  limitLabel.append(limit);
+
+  const retryLabel = document.createElement('label');
+  retryLabel.textContent = 'Automatic retries';
+  const retry = document.createElement('select');
+  retry.add(new Option('Off', 'none'));
+  retry.add(new Option('Up to two on timeout or HTTP 408 / 504', 'timeouts'));
+  retryLabel.append(retry);
+
+  const help = document.createElement('p');
+  help.className = 'muted';
+  help.textContent = 'The limit includes retries and applies to manual and scheduled analysis. A timeout can leave the outcome unknown.';
+  const savePolicy = document.createElement('button');
+  savePolicy.type = 'submit';
+  savePolicy.textContent = 'Save request policy';
+  const policyFeedback = document.createElement('p');
+  policyFeedback.setAttribute('role', 'status');
+  policyForm.append(limitLabel, retryLabel, help, savePolicy, policyFeedback);
+  element.append(policyForm);
+
+  let savingPolicy = false;
+  function showPolicy() {
+    limit.value = policy.maxAttempts;
+    retry.value = policy.retryPolicy;
+    updatePolicyControls();
+  }
+
+  function updatePolicyControls() {
+    limit.disabled = retry.disabled = savingPolicy;
+    savePolicy.disabled = savingPolicy || !limit.validity.valid ||
+      (limit.valueAsNumber === policy.maxAttempts && retry.value === policy.retryPolicy);
+  }
+
+  limit.addEventListener('input', updatePolicyControls, { signal });
+  retry.addEventListener('change', updatePolicyControls, { signal });
+  policyForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (signal.aborted || savePolicy.disabled) return;
+    const input = { maxAttempts: limit.valueAsNumber, retryPolicy: retry.value };
+    savingPolicy = true;
+    updatePolicyControls();
+    try {
+      policy = await api(policyEndpoint, 'PUT', input, signal);
+      if (signal.aborted) return;
+      showPolicy();
+      policyFeedback.className = 'muted';
+      policyFeedback.textContent = 'Request policy saved.';
+    } catch (error) {
+      if (signal.aborted) return;
+      policyFeedback.className = 'error';
+      policyFeedback.textContent = error.message;
+    } finally {
+      savingPolicy = false;
+      if (!signal.aborted) updatePolicyControls();
+    }
+  }, { signal });
+  showPolicy();
 }

@@ -29,6 +29,7 @@ export function parseSummaryModel(value: unknown): SummaryModelSelection | null 
 }
 
 export interface SummarySchedule {
+    revision?: string;
     id: string;
     name: string;
     summaryPrompt: string;

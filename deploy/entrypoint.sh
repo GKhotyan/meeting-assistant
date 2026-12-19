@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
-mkdir -p /data
+umask 077
+mkdir -p -m 700 /data
 Xvfb :99 -screen 0 1920x1080x24 -ac -nolisten tcp >/tmp/xvfb.log 2>&1 &
 ready=0
 for attempt in $(seq 1 60); do

@@ -1,4 +1,5 @@
 import { AppError } from '../core/meetings/types';
+import { ConfigurationLoadError, loadConfiguration, restoreAndRestart } from '../core/configuration-load';
 import { cleanupDay, cleanupRule, type CleanupResult, type CleanupRule, type MediaCleanup } from '../core/recording/cleanup';
 import type { ScopedStore } from '../infrastructure/storage/scoped-store';
 
@@ -23,15 +24,14 @@ export class StorageSettings {
     constructor(private store: Pick<ScopedStore, 'read' | 'write'>, private cleanup: Pick<MediaCleanup, 'automatic'>) {}
 
     get(): State {
-        try {
-            const saved = this.store.read(key) as State | undefined;
-            if (saved === undefined) return structuredClone(defaults);
-            if (typeof saved.enabled !== 'boolean' || (saved.enabled && !Number.isFinite(Date.parse(saved.nextRunAt ?? ''))))
-                throw Error();
-            return { ...saved, ...cleanupRule(saved) };
-        } catch {
-            throw new AppError(409, 'Cannot read the saved storage settings.');
-        }
+        return loadConfiguration({ file: 'settings/storage-cleanup.json', subsystem: 'Storage cleanup', recovery: restoreAndRestart },
+            () => this.store.read(key), value => {
+                const saved = value as State | undefined;
+                if (saved === undefined) return structuredClone(defaults);
+                if (!saved || typeof saved.enabled !== 'boolean' || (saved.enabled && !Number.isFinite(Date.parse(saved.nextRunAt ?? ''))))
+                    throw Error();
+                return { ...saved, ...cleanupRule(saved) };
+            });
     }
 
     save(input: unknown, now = Date.now()) {
@@ -72,7 +72,10 @@ export class StorageSettings {
 
     start() {
         if (this.closed || this.timer) return;
-        const run = () => { void this.tick().catch(() => console.error('Could not read or save the storage cleanup schedule.')); };
+        const run = () => {
+            void this.tick().catch(error => console.error(error instanceof ConfigurationLoadError
+                ? error.message : 'Could not save the storage cleanup schedule.'));
+        };
         this.timer = setInterval(run, 60000).unref();
         run();
     }

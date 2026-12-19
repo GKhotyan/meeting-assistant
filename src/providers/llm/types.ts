@@ -16,6 +16,8 @@ export interface LLMInput {
     }[];
     /** Request a JSON object; providers own the wire format. Omitted for ordinary text summaries. */
     responseFormat?: 'json';
+    /** Called immediately before transport. A thrown error prevents the request. */
+    beforeRequest?: () => void;
     signal?: AbortSignal;
 }
 export interface LLMResult {
@@ -32,6 +34,8 @@ export interface LLMProvider {
     readonly name: string;
     /** Nonsecret destination of the captured provider. Only profile-bound models override the requested model. */
     readonly destination?: { readonly endpoint: string; readonly revision?: string; readonly model?: string };
+    /** Process-local credential identity for manual forms only. */
+    readonly credentialVersion?: string;
     availability(): {
         configured: boolean;
     };

@@ -43,9 +43,13 @@ To stop the application gracefully:
 docker compose stop
 ```
 
+Keep the 60-second Compose stop period. The server stops accepting jobs immediately and asks the worker to finalize the recording. Requests already in flight have up to 45 seconds to finish and save results. A longer summary may stop between requests. After restart, check interrupted jobs and any unconfirmed webhook delivery before manually retrying. Providers may have charged for work even if no result arrived. See [shutdown guarantees and limits](docs/architecture.md#graceful-shutdown).
+
 Recordings stay in `./data/recordings/`. The Compose project and local image retain the internal name `engineering-assistant` to preserve compatibility with existing installations.
 
-For a shared VM, set `RECORDINGS_DIR` to an absolute host directory and pass the same value to Meeting Analyzer. `ASSISTANT_DATA_DIR` separately selects the assistant's settings/schedule storage. Defaults preserve the existing local paths. See [shared storage setup](docs/shared-storage.md) for the VM example, mounts, and Linux file ownership.
+On a server, set `RECORDINGS_DIR` and `ASSISTANT_DATA_DIR` to absolute host directories for recordings and application state. New meeting directories use mode `0700` and new media and results use `0600`. Existing mounts keep working with their current paths. [Recording volume configuration](docs/shared-storage.md).
+
+Run a single server with local storage. It locks both directories before recovery, including a separately mounted recordings volume. If shared recording settings or schedules are damaged, the authenticated interface opens the archive for reading and shows which file to restore. Stop the service and all writers before moving data or restoring a backup. [Supported volumes, recovery and migration](docs/shared-storage.md#exclusive-ownership).
 
 ## Recording modes
 
@@ -63,7 +67,7 @@ Each session has its own directory, such as `PIM_Daily_<session-id>` for a sched
 data/recordings/<meeting-name>_<session-id>/
   session.json      # Session state and timing metadata
   audio.webm        # Finalized Opus audio
-  audio-parts/      # Recovery chunks retained after finalization
+  audio-parts/      # Recovery chunks kept until verified manual cleanup
   worker.log        # Connection and recording diagnostics
 ```
 
@@ -91,7 +95,7 @@ The list shows the bot name, next launch, and most recent attempt. The service c
 
 Each recurring meeting has an optional **Summary instructions (prompt)** section. Enter a **Summary prompt** in any language, use **Insert example** for a starting point, or open **Expand editor** for longer instructions. Empty text uses the default instructions; custom prompts support up to 8,000 characters. **Save meeting** saves the prompt with the schedule, while **Cancel** discards changes. The expanded editor keeps its own draft: **Use instructions** applies it to the meeting form; Cancel or Escape leaves the form unchanged. The section shows the currently saved AI provider and model, with a link to AI settings.
 
-At recording launch, the application saves the schedule ID and a fallback instruction snapshot in `session.json`. Each new summary generation, including **Generate again** for an existing linked recording, uses the latest instructions saved in that schedule. Editing instructions does not change a running job or an already saved summary. If the schedule is deleted, generation falls back to the recording’s saved instructions, or the default when no snapshot exists. Legacy recordings can be linked from the schedule’s recorded last-launch session ID; names alone are never used to guess a link. Scheduling and saving prompts do not send content to OpenAI or z.ai or generate summaries.
+At recording launch, the application saves the schedule ID and a fallback instruction snapshot in `session.json`. Each manual summary generation, including **Generate again** for an existing linked recording, uses the latest instructions saved in that schedule. Editing instructions does not change a running job or an already saved summary. If the schedule is deleted, generation falls back to the recording’s saved instructions, or the default when no snapshot exists. Legacy recordings can be linked from the schedule’s recorded last-launch session ID; names alone are never used to guess a link. Scheduling and saving prompts do not send content to OpenAI or z.ai or generate summaries.
 
 Rules and launch claims live in `data/schedules.json` and survive container recreation. Time zones are independent of the container's clock zone. Nonexistent times during daylight-saving transitions are skipped; repeated local times run once.
 
@@ -106,7 +110,7 @@ admission. Without a connected account, the bot joins as a guest.
 Open **Settings → Zoom account**, enter the bot account’s email and password, and click
 **Connect**. The application attempts sign-in and confirms access to the account
 profile before showing **Connected**. Connecting does not join or record a meeting.
-After a successful sign-in, the server can save the submitted password with the verified session for automatic recovery. If Zoom rejects the password or you edit the credentials in the interactive browser, the app discards the original password. Zoom and the host still control admission.
+After a successful sign-in, the server can save the submitted password with the verified session for automatic recovery. If Zoom rejects the password during interactive sign-in or you edit the credentials in the interactive browser, the app discards that attempt's submitted password. An unsuccessful interactive sign-in leaves any previously saved account data in place. Zoom and the host still control admission.
 
 If Zoom requests a verification code, CAPTCHA, SSO, or another manual step, choose
 **Continue in browser**. The interactive view shows the browser running on your
@@ -120,10 +124,12 @@ cannot authorize the container. Closing this view leaves sign-in pending;
 When a password is saved, its field shows a mask: leave it unchanged to reconnect
 with the server-stored password, or enter a new password. Changing the email requires
 a password for that account. The saved password itself is never sent to the browser.
-An expired session triggers one automatic sign-in with the saved password before
-another meeting connection attempt. If Zoom requests a verification code or CAPTCHA,
-or rejects the credentials, reconnect in Settings. Accounts connected before password
-storage was added require one manual reconnect to save their password.
+When the session expires, the recording worker can attempt automatic sign-in once per
+recording run using the saved password. If Zoom requests a verification code or CAPTCHA,
+or rejects the credentials, reconnect in Settings. A failed automatic sign-in can mark
+the session expired while retaining the saved password, so a later recording can try
+the same password again. Accounts without a saved password require a manual reconnect
+to save one.
 Disconnecting or reconnecting does not change a recording already in progress.
 With no connected account, the bot uses the original guest flow.
 
@@ -173,13 +179,15 @@ The transcript contains timestamps and, when enabled, speaker numbers rather tha
 
 ## Meeting summaries
 
-A completed, nonempty transcript is required. Click **Generate summary** on the **Summary** tab or include that step in **Schedule → Automation**. The server sends transcript text, available speaker turns, instructions and applicable plugin context to the selected model. A linked schedule can override the default model. Summary requests contain text. AI Screen Analysis sends images separately.
+A usable, nonempty saved transcript is required. Click **Generate summary** on the **Summary** tab or include that step in **Schedule → Automation**. If the latest transcription failed or was interrupted and an earlier transcript is available, choose **Generate from previous transcript** on the **Summary** tab. Deleting the source audio prevents playback and retranscription of that file. You can still read the saved transcript and generate summaries from it.
 
-The default instructions request key points, decisions, action items, and open questions in the meeting’s primary language, without inventing owners, deadlines, or facts. Linked recurring meetings use the latest prompt from Schedule each time generation starts. Unlinked recordings use their recording snapshot or the default instructions. The Summary tab shows **Current instructions (prompt)** and **Instructions (prompt) for next generation** before submission; the saved result separately retains **Instructions (prompt) used for this summary**. For a linked recurring meeting, **Edit instructions (prompt)** opens the shared schedule prompt directly from the meeting page. The editor warns that **Save shared prompt** affects future summary generations for all recordings of that meeting type, including existing recordings. Cancel or Escape discards the draft. Empty text selects the default instructions; the limit is 8,000 characters. If someone changes the saved prompt while the editor is open, saving returns a conflict and keeps the draft rather than overwriting the newer prompt. The saved model, reasoning preference, instructions, and transcript fingerprint identify the input used for each result. Editing provider settings or schedules does not modify a running job or a saved result.
+The server sends transcript text, available speaker turns, instructions and applicable plugin context to the selected model. A linked schedule can override the default model. Summary requests contain text. AI Screen Analysis sends images separately.
+
+The default instructions request key points, decisions, action items, and open questions in the meeting’s primary language, without inventing owners, deadlines, or facts. Manual generation uses the latest linked schedule prompt. Scheduled automation uses the prompt selected at recording launch. Unlinked recordings use their recording snapshot or the default instructions. The Summary tab shows **Current instructions (prompt)** and **Instructions (prompt) for next generation** before submission; the saved result separately retains **Instructions (prompt) used for this summary**. For a linked recurring meeting, **Edit instructions (prompt)** opens the shared schedule prompt directly from the meeting page. The editor warns that **Save shared prompt** affects future summary generations for all recordings of that meeting type, including existing recordings. Cancel or Escape discards the draft. Empty text selects the default instructions; the limit is 8,000 characters. If someone changes the saved prompt while the editor is open, saving returns a conflict and keeps the draft rather than overwriting the newer prompt. The saved model, reasoning preference, instructions, and transcript fingerprint identify the input used for each result. Editing provider settings or schedules does not modify a running job or a saved result.
 
 Short transcripts use one request. Longer transcripts are split into ordered parts, summarized into notes, then merged, recursively if necessary. All transcript text is included in source requests; the end of the meeting is never silently discarded. Summarization is lossy and may omit or misinterpret details: review decisions and commitments against the transcript. Multi-step generation costs additional requests and takes longer. The context budget reserves space for instructions, message framing, output and reasoning, plus a safety margin. UTF-8 byte counts provide a conservative token bound, which may cause splitting earlier than necessary. Explicit policies cover GPT-4.1, GPT-5, GLM-4.7, GLM-5, GLM-5.1, GLM-5.2 and GLM-5.3 families; other IDs use a conservative 16,384-token context and 4,096-token output budget, displayed on the saved result. Smaller-context unlisted models may still reject a request.
 
-One summary can run at a time across the application. Processing continues after you leave the page. **Copy summary** copies the original Markdown; **Download Markdown** downloads the saved text. **Generate again** requires confirmation and uses the current completed transcript, saved AI settings, and the latest instructions from the linked schedule (or the recording/default fallback for unlinked recordings). Failed regeneration preserves the previous successful summary. A notice identifies results based on an earlier transcript or earlier instructions. Transcription and deletion of the same meeting are blocked during generation.
+One summary can run at a time across the application. Processing continues after you leave the page. **Copy summary** copies the original Markdown. **Download Markdown** downloads the saved text. If a summary already exists, confirm the new generation when you choose **Generate again** or **Generate from previous transcript**. Manual generation uses the selected transcript, saved AI settings and the latest instructions from the linked schedule (or the recording/default fallback for unlinked recordings). Failed regeneration preserves the previous successful summary. A notice identifies results based on an earlier transcript or earlier instructions. Transcription and deletion of the same meeting are blocked during generation.
 
 State and results are saved atomically in `summary.json` alongside the recording files. After a server restart unfinished jobs are marked interrupted; there are no automatic paid retries or resumptions. The provider may already have processed and charged for pending requests, even when a job fails. Limits: 8 MiB of source text including speaker turns, at most 64 provider requests per job, 11 minutes per request, and 2 MiB per provider response. Empty, refused, malformed, or output-limited responses fail explicitly; incomplete summaries do not replace the last successful result. If notes cannot be reduced to fit, select another model and generate again.
 
@@ -191,9 +199,13 @@ Enable/disable changes take effect without restarting the container. State survi
 
 Built-in plugins also provide Screen OCR, AI Screen Analysis, Jira Cloud and Outgoing Webhooks. See [Plugin development](docs/plugin-development.md) for configuration, permissions and examples.
 
+LLM-based AI Screen Analysis is the primary direction for image analysis. Classic Screen OCR (Tesseract/Python) is in maintenance-only mode. Existing workflows and saved reports remain supported. [Screen OCR setup](src/plugins/screen-ocr/README.md)
+
 ## Data transfers and retention
 
-**Schedule → Automation** and **Settings → Storage** automatic cleanup are both off by default. When a linked recording completes, an enabled workflow runs its selected steps in order, even with the browser closed. It stops on the first failure and records progress in `automation.json`. Interrupted paid jobs require a manual retry. Check provider charges before retrying.
+**Schedule → Automation** and **Settings → Storage** automatic cleanup are both off by default. Automation uses the schedule, model choices and instructions from recording launch. The server saves the plan in `automation.json` when recording starts. After the recording completes, steps run in order even with the browser closed. A failure stops the workflow. Changing a connection can stop a pending step. Before removing a compatible profile, change the dependent schedules or image model listed in Settings.
+
+Open **Automation history** on a meeting to check the plan, step outcomes and timing. After a restart, **Not started** means no step started, while **Interrupted** means a workflow stopped before its final outcome was saved. Check the saved results and the provider or webhook receiver before retrying manually. A request may have reached its destination. The server never replays the workflow. Older meetings show only recorded history.
 
 | Action | Data sent | Recipient | Trigger | Stored locally |
 | --- | --- | --- | --- | --- |
@@ -207,11 +219,17 @@ Built-in plugins also provide Screen OCR, AI Screen Analysis, Jira Cloud and Out
 | Jira Issue Updates | Saved summary and cached issue keys, titles, statuses and descriptions | Model endpoint displayed before generation | Manual **Prepare updates** | Drafts with supporting quotes |
 | Webhook | Mapped fields and API token. Defaults include meeting key, summary and model | Configured n8n URL | **Send to n8n** or workflow | Saved summary and delivery tracking |
 
-Opening **Jira** can refetch a missing issue list for an older workflow that completed the Jira step. **Prepare Jira updates** creates local drafts for review. Scheduled draft generation and posting comments or field changes to Jira are planned. An unconfirmed webhook may already have run. Check the recipient before confirming **Send again**.
+**AI Screen Analysis** shows the maximum network requests before launch and counts retries separately from reused results. Its plugin settings control the per-operation limit and retry policy. Checkpoints let you explicitly continue unfinished analysis. [Request limits and outcomes](docs/plugin-development.md#request-preview-limits-and-outcomes).
 
-In **Settings → Storage**, preview and confirm manual cleanup or enable daily deletion by age and media type. Audio protection skips audio without a matching usable transcript when enabled. Cleanup retains meeting metadata, transcripts, summaries and plugin reports. Local deletion cannot remove copies held by recipients or backups. Recordings, transcripts and reports are stored as ordinary files. Restrict access to their directories and backups.
+Opening **Jira** can refetch a missing issue list for an older workflow that completed the Jira step. **Prepare Jira updates** creates local drafts for review. Scheduled draft generation and posting comments or field changes to Jira are planned. After a timeout or lost response, the app cannot guarantee a single external effect. Check the recipient before confirming **Send again** because a previous webhook POST may already have started the workflow.
 
-## How it works## How it works
+Use **Settings → Storage → Check disk usage** to see filesystem capacity and available space, plus file sizes for final audio, recovery chunks, video, screenshots, transcripts, summaries, plugin results and temporary files. Manual and daily media cleanup apply age and media rules. Transcript protection is on by default and keeps audio until a matching usable transcript is saved. Turning it off can make final audio eligible for cleanup even without a transcript. Ordinary cleanup always keeps recovery chunks and audio protected by verified recovery cleanup. Meeting metadata and processing results remain available.
+
+**Preview recovery cleanup** lists potentially redundant chunks and their sizes. After you confirm, Assistant verifies the completed meeting and decodes its final audio before deleting chunks. A final audio file kept in place of its chunks is protected from later media cleanup. Interrupted, failed and older recordings without proof of successful finalization keep their chunks.
+
+Recording requires 272 MiB of free space by default. Set `RECORDING_MIN_FREE_MIB` (256) and `RECORDING_FINALIZATION_RESERVE_MIB` (16) to adjust the budget. The worker checks every five seconds and starts normal stop and finalization when space drops below the current budget or the filesystem check fails. Copies held by recipients and backups have their own retention. [Recording storage and recovery](docs/recording-storage.md).
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -256,7 +274,7 @@ For a new installation, copy `.env.example` to `.env` and edit it before startin
 
 Only `local` and `server` are valid. A remote origin also requires server mode. Basic Auth uses `assistant`. Protect `.env` and the container environment where `APP_PASSWORD` is supplied. All clients with access share full control over recordings, settings and paid operations. The health endpoint is public.
 
-Compose passes the host publication IP separately from the container listener `HOST=0.0.0.0`. Outside Compose, leave `BIND_ADDRESS` unset so the app checks `HOST` (default `127.0.0.1` for direct Node). The process cannot inspect custom Docker mappings, network peers or forwarding rules. Keep the container network private and verify any overrides.
+Compose passes the host publication IP separately from the container listener `HOST=0.0.0.0`. With `docker run`, pass the host IP from `-p` as `BIND_ADDRESS`. For loopback, use `-p 127.0.0.1:8088:8088 -e BIND_ADDRESS=127.0.0.1`. When running Node directly, leave `BIND_ADDRESS` unset so the app checks `HOST` (default `127.0.0.1`). The process cannot inspect custom Docker mappings, network peers or forwarding rules. Keep the container network private and verify any overrides. See the [complete docker run example](docs/shared-storage.md#without-compose).
 
 For an SSH tunnel, keep loopback on the server and use server mode with a password.
 
@@ -265,6 +283,14 @@ ssh -L 8088:127.0.0.1:8088 your-server
 ```
 
 Open http://localhost:8088 on your computer. Recordings reside on the server; download them through the interface or copy them over SSH.
+
+### Deployment boundary and backups
+
+Run one instance for one trusted operator. Use a dedicated host or VM for production. The supplied Docker image runs as root inside the container and disables the Chromium sandbox. The recording worker is a separate process with a filtered environment, but the server and capture processes run under the same UID and share access to the mounted archive. Process separation and environment filtering provide limited isolation at that UID.
+
+Mount only dedicated application data at `/data` and the recordings directory at `/data/recordings` as in Compose. The recordings directory can live under the data root on the host. Keep both paths private and stable. Avoid mounting the Docker socket, host home directories, or unrelated filesystems. Use a single local owner and let the server lock both roots before recovery. Advisory locks coordinate cooperating writers on the same host and Docker engine. [Storage ownership and supported mounts](docs/shared-storage.md#exclusive-ownership).
+
+For a consistent backup, stop the app and wait for its recording processes to exit. Copy both roots, including the actual recordings mount, all sidecars and plugin state, and the matching `settings/api-keys.json` and `secrets/master.key`. Preserve the layout, ownership and permissions, and protect the backup as sensitive data. Verify the copy before restoring it with a single instance. [Backup and restore procedure](docs/shared-storage.md#moving-or-restoring-a-deployment).
 
 ## Current scope
 
@@ -278,7 +304,7 @@ Open http://localhost:8088 on your computer. Recordings reside on the server; do
 
 ## Development
 
-Use **Node.js 22+** and install **FFmpeg / ffprobe**:
+Use **Node.js 22+**, **Python 3** with Unix `fcntl` and **FFmpeg / ffprobe**.
 
 ```sh
 npm ci
@@ -288,8 +314,9 @@ npm run test:vendor
 npm run build
 npm run test:smoke
 npx playwright install chromium
-npm run test:browser
 ```
+
+Run the browser scripts relevant to the change. The full `npm run test:browser` suite includes the dedicated Screen OCR scenario. See [Contributing](CONTRIBUTING.md) for local verification.
 
 | Directory | Purpose |
 | --- | --- |

@@ -48,7 +48,7 @@ async function fixture(t: TestContext) {
     await services.ready;
     const { id } = services.compatibleModels.save(undefined, profile);
     services.ai.select(id);
-    services.summaries.start('demo', {});
+    await services.summaries.start('demo', { formVersion: (await services.summaries.form('demo')).formVersion });
     for (let i = 0; i < 100 && services.summaries.isRunning('demo'); i++) await setImmediate();
     assert.equal(services.summaries.get('demo').result?.text, summary);
     const baseUrl = 'https://demo.atlassian.net', email = 'demo@example.org';
@@ -92,7 +92,7 @@ test('D07 two tabs cannot send newly fetched Jira details to a replacement summa
     assert.equal((await send('settings/ai/compatible-models/' + f.id, 'PUT',
         { ...profile, baseUrl: 'https://new.invalid', model: 'new' })).status, 200);
     f.model.reply = async () => 'Replacement summary';
-    assert.equal((await send('sessions/demo/summary', 'POST', { regenerate: true })).status, 202);
+    assert.equal((await send('sessions/demo/summary', 'POST', { regenerate: true, formVersion: (await f.services.summaries.form('demo')).formVersion })).status, 202);
     for (let i = 0; i < 100 && f.services.summaries.isRunning('demo'); i++) await setImmediate();
     assert.equal(f.services.summaries.get('demo').result?.text, 'Replacement summary');
     const marker = 'JIRA-DETAIL-ONLY-IN-TAB-B';
@@ -329,4 +329,127 @@ test('D19 a legacy draft remains readable without inventing a quote or regenerat
     await f.start();
     assert.deepEqual(f.store.read(path), record);
     assert.equal(f.calls.length, 1);
+});
+
+async function replacement(t: TestContext) {
+    const f = await fixture(t);
+    f.model.reply = async () => proposal('Task remains open.');
+    await f.start();
+    const { draft } = await finish(f);
+    assert.ok(draft);
+    f.saveIssue('Second version');
+    assert.equal((await f.status()).sources[0].stale, true);
+    return { ...f, draft };
+}
+
+for (const failure of ['invalid quote', 'model error', 'changed input', 'completed write', 'all final writes', 'disable']) {
+    test('D19 preserves the last successful draft across ' + failure + ' and input rollback', async t => {
+        const f = await replacement(t);
+        f.model.reply = async signal => {
+            if (failure === 'model error') throw Error('private upstream error');
+            if (failure === 'disable') return new Promise<string>((_, reject) =>
+                signal.addEventListener('abort', () => reject(signal.reason)));
+            if (failure === 'changed input') f.saveIssue('Third version');
+            return proposal(failure === 'invalid quote' ? '.' : 'Срок — пятница!');
+        };
+        if (failure === 'completed write' || failure === 'all final writes') {
+            const write = ScopedStore.prototype.write;
+            t.mock.method(ScopedStore.prototype, 'write', function (this: ScopedStore, parts: string[], value: { status?: string }) {
+                if (parts[2]?.startsWith('issue-update-draft-') &&
+                    (value.status === 'completed' || (failure === 'all final writes' && value.status === 'failed')))
+                    throw Error('disk full');
+                write.call(this, parts, value);
+            });
+        }
+        await f.start();
+        if (failure === 'disable') {
+            await f.services.plugins.setEnabled('jira', false);
+            await f.services.plugins.setEnabled('jira', true);
+        }
+        await finish(f);
+        f.saveIssue('Second version');
+        const failed = (await f.status()).sources[0];
+        assert.equal(failed.status, 'failed');
+        assert.ok(failed.error);
+        assert.equal(failed.stale, true);
+        assert.deepEqual(failed.draft, f.draft);
+        f.saveIssue('First version');
+        const restored = (await f.status()).sources[0];
+        assert.equal(restored.status, 'completed');
+        assert.equal(restored.stale, false);
+        assert.deepEqual(restored.draft, f.draft);
+        await f.start();
+        assert.equal(f.calls.length, 3);
+    });
+}
+
+test('D19 replaces the previous draft only when a validated replacement has been saved', async t => {
+    const f = await replacement(t);
+    f.model.reply = async () => proposal('.');
+    await f.start();
+    await finish(f);
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>(done => { resolve = done; });
+    f.model.reply = () => pending;
+    await f.start();
+    const running = (await f.status()).sources[0];
+    resolve(proposal('Срок — пятница!'));
+    const next = await finish(f);
+    assert.equal(running.status, 'running');
+    assert.equal(running.stale, true);
+    assert.deepEqual(running.draft, f.draft);
+    assert.equal(next.status, 'completed');
+    assert.equal(next.stale, false);
+    assert.equal(next.draft?.issues[0].evidence, 'Срок — пятница!');
+    f.saveIssue('First version');
+    const stale = (await f.status()).sources[0];
+    assert.equal(stale.stale, true);
+    assert.deepEqual(stale.draft, next.draft);
+});
+
+for (const interrupted of [false, true]) {
+    test('D19 restart after ' + (interrupted ? 'a persisted running marker' : 'server shutdown') + ' retains the draft without retry', async t => {
+        const f = await replacement(t);
+        f.model.reply = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+        await f.start();
+        const key = ['plugins', 'jira', 'issue-update-draft-' + hash(JSON.stringify(['demo', 'screen-ocr'])) + '.json'];
+        const running = f.store.read(key) as { status: string };
+        assert.equal(running.status, 'running');
+        await f.services.close();
+        // Simulate process loss before the shutdown handler could persist its failure.
+        if (interrupted) f.store.write(key, running);
+        const before = f.store.read(key);
+        let requests = 0;
+        const unexpected = async () => { requests++; throw Error('Unexpected request'); };
+        const controller = new Controller(f.controller.root, () => { throw Error('Unexpected worker'); });
+        const restarted = composeServices(controller, { aiFetch: unexpected, jiraFetch: unexpected });
+        t.after(() => restarted.close());
+        await restarted.ready;
+        const read = async () => (await restarted.plugins.route('jira', 'issue-updates', 'demo') as PreviewState).sources[0];
+        const source = await read();
+        assert.equal(source.status, 'failed');
+        if (interrupted) assert.match(source.error ?? '', /interrupted/);
+        assert.equal(source.stale, true);
+        assert.deepEqual(source.draft, f.draft);
+        f.saveIssue('First version');
+        assert.equal((await read()).status, 'completed');
+        assert.deepEqual(f.store.read(key), before);
+        assert.equal(requests, 0);
+        assert.equal(f.calls.length, 3);
+    });
+}
+
+test('D19 a failed running write keeps the successful record intact and makes no model request', async t => {
+    const f = await replacement(t);
+    const key = ['plugins', 'jira', 'issue-update-draft-' + hash(JSON.stringify(['demo', 'screen-ocr'])) + '.json'];
+    const before = f.store.read(key);
+    const write = ScopedStore.prototype.write;
+    t.mock.method(ScopedStore.prototype, 'write', function (this: ScopedStore, parts: string[], value: unknown) {
+        if (parts[2] === key[2]) throw Error('disk full');
+        write.call(this, parts, value);
+    });
+    await assert.rejects(f.start(), { status: 502 });
+    assert.equal(f.calls.length, 2);
+    assert.deepEqual(f.store.read(key), before);
+    assert.deepEqual((await f.status()).sources[0].draft, f.draft);
 });

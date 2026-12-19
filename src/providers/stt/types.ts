@@ -20,6 +20,8 @@ export interface STTInput {
     size: number;
     language: string;
     diarize: boolean;
+    /** Stops additional requests without cancelling an upload already in progress. */
+    stopping?: AbortSignal;
     signal?: AbortSignal;
 }
 export interface STTProvider {
@@ -30,6 +32,8 @@ export interface STTProvider {
     readonly configurationHint?: string;
     readonly capabilities: readonly string[];
     readonly languages?: readonly string[];
+    /** Capture a configurable endpoint and the provider bound to it together. */
+    snapshot?(): { endpoint: string; provider: STTProvider };
     availability(): {
         configured: boolean;
     };

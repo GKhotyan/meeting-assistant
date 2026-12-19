@@ -44,9 +44,11 @@ export function mountJiraTimeline({ element, meetingId, api, signal }) {
     result.append(timing, list);
   }
 
-  let timer;
+  let timer, pending;
   async function refresh(run = false) {
+    if (active.aborted || pending || (!run && document.hidden)) return;
     clearTimeout(timer);
+    pending = true;
     button.disabled = true;
     try {
       const data = await api(endpoint + (run ? '-run' : '') + query, run ? 'POST' : 'GET', run ? {} : undefined, active);
@@ -61,12 +63,18 @@ export function mountJiraTimeline({ element, meetingId, api, signal }) {
           'no-frames': 'No ready screenshots are available.' }[data.status] ||
           (data.result ? 'Analysis complete.' : 'Ready to analyze.'));
       render(data.result);
-      if (data.status === 'running' || data.status === 'busy') timer = setTimeout(refresh, 1000);
+      if (!document.hidden && (data.status === 'running' || data.status === 'busy')) timer = setTimeout(refresh, 1000);
     } catch (error) {
       if (!active.aborted) status.textContent = error.message;
+    } finally {
+      pending = false;
     }
   }
   button.addEventListener('click', () => void refresh(true), { signal: active });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else void refresh();
+  }, { signal: active });
   void refresh();
   return () => { clearTimeout(timer); local.abort(); };
 }

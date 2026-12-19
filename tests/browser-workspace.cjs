@@ -39,6 +39,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[]}});
     if (path === '/api/projects') return route.fulfill({json:{projects:[{id:'product',name:'Product'}]}});
     if (path === '/api/schedules') return route.fulfill({json:{schedules:savedSchedules}});
+    if (path === '/api/recording-space') return route.fulfill({ json: { availableBytes: 2 * 1024 ** 3, minimumStartBytes: 256 * 1024 ** 2 } });
     if (path === '/api/sessions') {
       if (request.method() === 'POST' && failStart) return route.fulfill({status:409,json:{error:'A meeting is already active.'}});
       if (request.method() === 'POST') sessions.unshift({id:'active', ...request.postDataJSON(),status:'joining',createdAt:new Date().toISOString(),files:[]});

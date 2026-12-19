@@ -19,17 +19,38 @@ Self-hosted Zoom recording, batch transcription and AI meeting summaries. Build 
 
 Browser tests require Playwright Chromium (`npx playwright install chromium`) or `PLAYWRIGHT_CHANNEL=chrome`. FFmpeg/ffprobe is required for media tests. `npm test` recursively discovers nested `.test.ts` files. Keep all existing regression tests. Use mock transports, anonymous fixtures and temporary directories; never make paid requests or join live meetings automatically.
 
-For local browser checks, run the full suite with `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`. For focused Projects and Overview checks, run `PLAYWRIGHT_CHANNEL=chrome node tests/browser-projects.cjs`. Run these commands directly and read their output in the terminal. Run the required tests autonomously, then continue working after receiving the result until the task's acceptance criteria are met. If Codex displays a system approval prompt to run a command, suggest saving permission for that specific command.
+For local browser checks, use `PLAYWRIGHT_CHANNEL=chrome`. Run the relevant scripts directly for focused verification. Use `PLAYWRIGHT_CHANNEL=chrome node tests/browser-projects.cjs` for Projects and Overview. The full suite (`PLAYWRIGHT_CHANNEL=chrome npm run test:browser`) includes the Screen OCR browser scenario. Apply the scope below when choosing local checks. Run the required tests autonomously, read their output in the terminal, and continue until the task's acceptance criteria are met. If Codex displays a system approval prompt to run a command, suggest saving permission for that specific command.
+
+## Screen OCR — Maintenance Only
+
+Classic Screen OCR (Tesseract/Python) is in maintenance-only mode. No further feature development is planned. LLM-based AI Screen Analysis is the primary direction for image analysis.
+
+- Preserve existing functionality, source code, tests, result formats and compatibility with historical data.
+- Add OCR features only at the project owner's explicit direction. Do not proactively refactor the OCR implementation, optimize recognition accuracy or performance, tune image processing or dictionaries, or conduct a dedicated technical audit of the implementation.
+- When a task leaves OCR unaffected, skip standalone Python OCR tests, recognition accuracy checks and dedicated OCR browser scenarios. Use the Docker `standard` target for routine project verification. Skip OCR image rebuilds and the dedicated OCR container matrix during routine local verification.
+- Keep existing tests and CI checks. Time or token savings alone do not justify removing tests or disabling CI checks.
+
+When a change directly affects Screen OCR, its dependencies, the shared Plugin SDK, storage interfaces, security, the Docker runtime or another shared contract that OCR relies on, run only the minimum integration verification needed for the affected behavior.
+
+OCR issues that do not affect security, data integrity or core Meeting Assistant functionality do not block a release of the main product.
+
+These restrictions apply only to classic Screen OCR. AI Screen Analysis, other LLM-based image analysis, screenshot capture, Jira Integration and use of saved OCR results retain their normal scope.
+
+In audit and verification reports, explicitly record that in-depth verification of classic Screen OCR is out of scope under AGENTS.md. List any targeted integration checks performed under the exception above.
 
 ## Compatibility and security
 
-Preserve HTTP status/JSON/URLs, session/transcript/summary files, settings, schedules, prompts, named and UUID-only recording folders, media and sidecars. Legacy provider-less Nova-3 transcripts are Deepgram; adding explicit Deepgram must preserve historical summary fingerprints. Do not rewrite old files unnecessarily. Interrupted paid jobs never retry automatically; failed replacements retain successful results.
+Preserve HTTP status/JSON/URLs, session/transcript/summary files, settings, schedules, prompts, named and UUID-only recording folders, media and sidecars. Legacy provider-less Nova-3 transcripts are Deepgram; adding explicit Deepgram must preserve historical summary fingerprints. Do not rewrite old files unnecessarily. Interrupted paid jobs never retry automatically.
 
-Preserve AES-256-GCM and both `settings/api-keys.json` and `secrets/master.key`; never reset damaged credentials or plugin state silently. Keep secrets out of browser responses, manifests, logs and errors. Plugins receive safe snapshots and their own nonsecret namespace only. Preserve Basic Auth, CSP, Origin/JSON/body checks, file readiness and symlink/traversal guards. Do not delete data or run `docker compose down -v` on a real installation.
+Manual external operations must use the exact source and configuration version the user reviewed. Show the effective destination safely, reject stale or missing versions before starting work, and use the validated snapshot for transport. A change to the recipient or any material parameter requires a fresh selection. Keep scheduled plans independent.
+
+Keep the latest processing attempt separate from the last successfully saved result and its source version. A failed, cancelled or interrupted attempt must leave that result readable, including after a restart. Replace it only after the new output passes validation and is saved atomically. Report freshness against the saved result’s inputs independently of the attempt status.
+
+Preserve AES-256-GCM and both `settings/api-keys.json` and `secrets/master.key`; never reset damaged credentials or plugin state silently. Keep secrets out of browser responses, manifests, logs and errors. Plugin context provides safe snapshots and scoped nonsecret storage. The built-in Jira and Outgoing Webhooks backends each receive their own connection and token through a dedicated adapter. The host retains LLM credentials and exposes only the approved analysis operations. Plugin SDK boundaries apply to trusted repository code in the server process. Preserve Basic Auth, CSP, Origin/JSON/body checks, file readiness and symlink/traversal guards. Do not delete data or run `docker compose down -v` on a real installation.
 
 ## Extensions and scope
 
-Add STT/LLM providers through their public types, local adapter, tests, settings mapping and server registration. Keep HTTP formats/model parameters in providers and orchestration in Core. Add a plugin in its own directory with a typed manifest, SDK-only implementation, explicit registry entry, tests and required allowlisted frontend build resources. Disabling must gate backend calls and clean up UI/resources. API v1 supports read-only meeting routes and meeting tabs; other contribution types are future work. SDK changes require checking every built-in plugin.
+Add STT/LLM providers through their public types, local adapter, tests, settings mapping and server registration. Keep HTTP formats/model parameters in providers and orchestration in Core. Add a plugin in its own directory with a typed manifest, SDK-only implementation, explicit registry entry, tests and required allowlisted frontend build resources. Disabling must gate backend calls and clean up UI/resources. API v1 supports registered meeting GET/POST routes, scoped settings GET/POST/PUT routes, meeting tabs, settings contributions, lifecycle and event hooks, summary-context hooks and explicit schedule automation steps. See the [built-in permissions matrix](docs/plugin-development.md#built-in-plugin-permissions). SDK changes require checking every built-in plugin.
 
 Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md), [Refactoring plan](docs/refactoring-plan.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
 

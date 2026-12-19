@@ -141,7 +141,12 @@ window.PluginUI = (() => {
       if (current === generation && !signal.aborted) panel.textContent = 'Could not load this plugin. ' + error.message;
     }
   }
-  async function init() { await refresh(); setInterval(() => { if (!document.hidden) void refresh(); }, 5000); }
+  function init() {
+    const poll = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener('visibilitychange', poll);
+    setInterval(poll, 5000);
+    poll();
+  }
   const isActive = id => catalog.some(plugin => plugin.id === id && plugin.status === 'active');
   return { init, refresh, syncTabs, show, unmount, settingsVisible, isActive, isReady: () => ready };
 })();

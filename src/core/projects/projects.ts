@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { readJsonFile } from '../read-file';
 import { join } from 'node:path';
 import { AppError, type Session } from '../meetings/types';
 import { writeJsonAtomic } from '../write-json';
 
+const maxBytes = 32 * 1024 * 1024;
 interface Project { id: string; name: string }
 interface ProjectState {
     projects: Project[];
@@ -27,23 +28,19 @@ export class Projects {
     }
 
     private readState(): ProjectState {
-        let fd: number;
-        try { fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+        let state: ProjectState;
+        try { state = readJsonFile(this.file, maxBytes); }
         catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { projects: [], deletedScheduleProjects: {} };
             throw error;
         }
-        try {
-            if (!fstatSync(fd).isFile()) throw new Error('Invalid project storage');
-            const state = JSON.parse(readFileSync(fd, 'utf8'));
-            if (!Array.isArray(state?.projects) || !state.projects.every((p: Project) =>
-                typeof p?.id === 'string' && typeof p.name === 'string') ||
-                !state.deletedScheduleProjects || typeof state.deletedScheduleProjects !== 'object' ||
-                Array.isArray(state.deletedScheduleProjects) ||
-                !Object.values(state.deletedScheduleProjects).every(id => typeof id === 'string'))
-                throw new Error('Invalid project storage');
-            return state;
-        } finally { closeSync(fd); }
+        if (!Array.isArray(state?.projects) || !state.projects.every((p: Project) =>
+            typeof p?.id === 'string' && typeof p.name === 'string') ||
+            !state.deletedScheduleProjects || typeof state.deletedScheduleProjects !== 'object' ||
+            Array.isArray(state.deletedScheduleProjects) ||
+            !Object.values(state.deletedScheduleProjects).every(id => typeof id === 'string'))
+            throw new Error('Invalid project storage');
+        return state;
     }
 
     private availableState(): ProjectState {
@@ -53,7 +50,7 @@ export class Projects {
     }
 
     private save(next: ProjectState) {
-        writeJsonAtomic(this.file, next);
+        writeJsonAtomic(this.file, next, { maxBytes });
         this.state = next;
     }
 

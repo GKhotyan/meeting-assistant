@@ -53,7 +53,7 @@ test('Jira fetches the selected saved analysis and preserves independent source 
     const sources = '/api/plugins/jira/issue-sources' + query;
     assert.equal((await request('/api/plugins/jira/enabled', 'PUT', { enabled: true })).status, 200);
     assert.equal((await request('/api/plugins/jira/connection', 'PUT', config)).status, 200);
-    assert.equal((await request(legacy, 'POST', {})).status, 200);
+    assert.equal((await request(legacy, 'POST', { formVersion: (await (await request(legacy)).json()).formVersion })).status, 200);
     const listing = await request(sources);
     assert.equal(listing.status, 200);
     const before = await listing.json();
@@ -62,7 +62,7 @@ test('Jira fetches the selected saved analysis and preserves independent source 
     ]);
     assert.equal((await request(sources, 'POST', { source: 'invalid' })).status, 409);
     assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis', keys: ['OTHER-1'] })).status, 409);
-    const fetched = await request(sources, 'POST', { source: 'ai-screen-analysis' });
+    const fetched = await request(sources, 'POST', { source: 'ai-screen-analysis', formVersion: before.sources[1].formVersion });
     assert.equal(fetched.status, 200);
     assert.equal((await fetched.json()).issues[0].key, 'VISION-2');
     const after = await (await request(sources)).json();
@@ -71,7 +71,7 @@ test('Jira fetches the selected saved analysis and preserves independent source 
     ]);
     assert.equal((await (await request(legacy)).json()).result.issues[0].key, 'OCR-1');
     writeFileSync(imageReport, '{"status":"completed","result":{"detections":[]}}');
-    assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis' })).status, 409);
+    assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis', formVersion: before.sources[1].formVersion })).status, 409);
     assert.deepEqual((await (await request(sources)).json()).sources.map(({ id }: any) => id), ['screen-ocr']);
     assert.deepEqual(calls, ['OCR-1', 'VISION-2']);
 });
@@ -134,9 +134,11 @@ test('Jira summary context reads current cached details from both screen analysi
     await services.ready;
     await services.plugins.setEnabled('jira', true);
     jiraConnection(root).save(config);
-    await services.plugins.route('jira', 'issues', meetingId, 'POST');
+    await services.plugins.route('jira', 'issues', meetingId, 'POST', async () => ({
+        formVersion: (await services.plugins.route('jira', 'issues', meetingId) as { formVersion: string }).formVersion,
+    }));
     activeSource = 'ai-screen-analysis';
-    await services.plugins.route('jira', 'issue-sources', meetingId, 'POST', async () => ({ source: activeSource }));
+    await services.plugins.route('jira', 'issue-sources', meetingId, 'POST', async () => ({ source: activeSource, formVersion: (await services.plugins.route('jira', 'issue-sources', meetingId) as any).sources[1].formVersion }));
 
     async function summaryContext() {
         const { fragments, warnings } = await services.plugins.beforeSummaryGeneration(meetingId);
@@ -156,7 +158,9 @@ test('Jira summary context reads current cached details from both screen analysi
     ]);
     descriptions['OCR-4'] = 'Ж'.repeat(5000);
     activeSource = 'screen-ocr';
-    await services.plugins.route('jira', 'issues', meetingId, 'POST');
+    await services.plugins.route('jira', 'issues', meetingId, 'POST', async () => ({
+        formVersion: (await services.plugins.route('jira', 'issues', meetingId) as { formVersion: string }).formVersion,
+    }));
     const longIssue = (await summaryContext()).find(issue => issue.key === 'OCR-4');
     assert.equal(longIssue.descriptionTruncated, true);
     assert.match(longIssue.description, /^Ж{2000,4000}$/u);
@@ -307,4 +311,47 @@ test('Jira project binding is scoped to the local project and loads workflow sta
     assert.equal((await put('/api/plugins/jira/connection', { ...config, baseUrl: 'https://other.atlassian.net' })).status, 200);
     assert.equal((await statuses(currentRevision)).status, 409);
     assert.equal(calls.length, 5);
+});
+
+test('Jira resolves daily numbers from the schedule and drops stale transcript context after reassignment', async t => {
+    const { Controller } = await import('../support/controller');
+    const { composeServices } = await import('../../src/server/composition');
+    const root = mkdtempSync(join(tmpdir(), 'ma-jira-daily-'));
+    const dir = join(root, 'recordings', 'daily');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+        id: 'daily', meetingName: 'Daily', scheduleId: 'rule', status: 'completed', createdAt: '2026-01-01', files: [],
+    }));
+    const text = 'Посмотрела задачку 40 59.';
+    writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+        audioFileId: 'audio', audioFile: 'audio.webm', language: 'ru', diarize: true, model: 'nova-3',
+        createdAt: '2026-01-01', text, segments: [{ start: 0, end: 4, text, speaker: 0 }],
+    } }));
+    const controller = new Controller(root, () => assert.fail('Unexpected meeting launch'));
+    const project = controller.projects.create('Daily team');
+    const rule = { id: 'rule', name: 'Daily', summaryPrompt: '', projectId: project.id };
+    const calls: string[] = [];
+    const services = composeServices(controller, {
+        schedules: () => [rule],
+        jiraFetch: async url => {
+            calls.push(new URL(String(url)).pathname);
+            return Response.json({ key: 'MC-4059', fields: { summary: 'Import', description: 'Check the catalog' } });
+        },
+    });
+    t.after(async () => { await services.close(); rmSync(root, { recursive: true, force: true }); });
+    await services.ready;
+    await services.plugins.setEnabled('jira', true);
+    jiraConnection(root).save(config);
+    mkdirSync(join(root, 'plugins', 'jira'), { recursive: true });
+    writeFileSync(join(root, 'plugins', 'jira', 'project-' + project.id + '.json'), JSON.stringify({
+        site: config.baseUrl, id: '10001', key: 'MC', name: 'Catalog', revision: 'v1',
+    }));
+    const fetchDaily = () => services.plugins.route('jira', 'issue-sources', 'daily', 'POST', async () => ({ source: 'transcript', formVersion: (await services.plugins.route('jira', 'issue-sources', 'daily') as any).sources[0].formVersion }));
+    await fetchDaily();
+    const context = () => services.plugins.beforeSummaryGeneration('daily');
+    assert.equal(JSON.parse((await context()).fragments[0].content).description, 'Check the catalog');
+    rule.projectId = controller.projects.create('Other team').id;
+    assert.deepEqual((await context()).fragments, []);
+    await assert.rejects(fetchDaily(), /no saved Jira issue keys/);
+    assert.deepEqual(calls, ['/rest/api/3/issue/MC-4059']);
 });

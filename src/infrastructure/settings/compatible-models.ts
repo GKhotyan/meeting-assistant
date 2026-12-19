@@ -105,11 +105,6 @@ export class CompatibleModelSettings {
         return this.readModels(this.store.read());
     }
 
-    connectionRevisions() {
-        // Existing profiles have a stable initial revision until their URL changes.
-        return new Map(this.profiles().map(({ id, connectionRevision }) => [id, connectionRevision ?? id]));
-    }
-
     connection(id: string | undefined, value: unknown) {
         const input = object(value);
         const options = connectionFields(input);

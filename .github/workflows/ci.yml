@@ -95,6 +95,10 @@ jobs:
           TARGET: standard
         shell: bash
         run: bash scripts/build-ci-target.sh
+      - name: Check standard image entrypoint and local access
+        run: bash tests/support/container-entrypoint.sh meeting-assistant:ci-standard
+      - name: Verify exclusive recording volume ownership
+        run: bash tests/support/container-ownership.sh meeting-assistant:ci-standard
       - name: Run standard container browser regressions
         run: |
           docker run --rm --init --network none --shm-size=1g --tmpfs /data \

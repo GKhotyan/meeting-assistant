@@ -1,5 +1,6 @@
 import type { Plugin } from '../../plugin-sdk';
 import { manifest } from './manifest';
+import { requestPolicyRoutes } from './request-policy';
 import { modelSettingsRoutes } from './model-settings';
 import { createJiraIssueKeys, jiraIssueKeysScenario } from './scenarios/jira-issue-keys';
 
@@ -21,7 +22,7 @@ export function createAiScreenAnalysis(onActivity?: (id: string, busy: boolean) 
             return Boolean(context.screenshots?.list(meetingId).length) ||
                 scenarios.some(scenario => scenario.hasResult(context, meetingId));
         },
-        routes: [...modelSettingsRoutes, ...scenarios.flatMap(scenario => scenario.routes)],
+        routes: [...modelSettingsRoutes, ...requestPolicyRoutes, ...scenarios.flatMap(scenario => scenario.routes)],
         async deactivate() { await Promise.all(scenarios.map(scenario => scenario.stop())); },
     };
 }

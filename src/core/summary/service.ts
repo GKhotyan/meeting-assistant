@@ -1,8 +1,11 @@
+import { llmForm } from './destination';
+import { WorkLifecycle, untilCancelled } from '../work-lifecycle';
 import type { EventSink, SummaryExtensions, ContextFragment, SummaryContext } from '../../plugin-sdk';
-import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { readJsonFile } from '../read-file';
+import { writeJsonAtomic } from '../write-json';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import type { MeetingReader } from '../meetings/types';
+import { createHash } from 'node:crypto';
+import type { MeetingReader, Session } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import type { AIProvider, LLMProvider } from '../../providers/llm/types';
 export interface SummarySettings {
@@ -25,6 +28,7 @@ import { selectTranscriptTiming } from './context';
 import { assessTranscript, transcriptFingerprint } from './source';
 export { summarySource, transcriptFingerprint } from './source';
 
+const maxBytes = 3 * 1024 * 1024;
 const summaryStatuses = ['idle', 'processing', 'completed', 'failed', 'interrupted'];
 
 function isSavedTextResult(result: unknown): boolean {
@@ -76,35 +80,28 @@ export interface SummaryState {
 export class SavedSummaryReadError extends AppError {
     constructor() { super(409, 'Cannot read the saved summary. Check the meeting files.'); }
 }
+type GenerationContext = { reviewed: SummaryContext } | { suppliedContext: readonly ContextFragment[]; planned: SummaryInstructions };
+
+interface SummaryHooks extends EventSink, SummaryExtensions {
+    summarySources?(): { id: string; revision: number }[];
+}
+
+const refreshSummary = 'Refresh the summary and review the transcript, instructions, additional sources and AI destination again.';
+
 export class Summaries {
     private active = new Map<string, SummaryState>();
-    constructor(private controller: MeetingReader, private transcriptions: Pick<Transcriptions, 'get'>, private ai: SummarySettings, private providers: LLMProviders, private schedules: () => SummarySchedule[] = () => [], private extensions?: EventSink & SummaryExtensions) { }
+    constructor(private controller: MeetingReader, private transcriptions: Pick<Transcriptions, 'get'>, private ai: SummarySettings, private providers: LLMProviders, private schedules: () => SummarySchedule[] = () => [], private extensions?: SummaryHooks, private work = new WorkLifecycle()) { }
     private path(id: string) {
         if (!(this.controller.hasSession?.(id) ?? this.controller.getSession(id)))
             throw new AppError(404, 'Session not found');
         return join(this.controller.getSessionDirectory(id), 'summary.json');
     }
     private save(id: string, state: SummaryState) {
-        const path = this.path(id), temporary = path + '.' + randomUUID() + '.tmp';
-        try {
-            writeFileSync(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
-            renameSync(temporary, path);
-        }
-        finally {
-            try {
-                unlinkSync(temporary);
-            }
-            catch { /* Renamed or never created. */ }
-        }
+        writeJsonAtomic(this.path(id), state, { compact: true, maxBytes, durable: state.status === 'processing' && !state.progress });
     }
     private readSaved(path: string): Record<string, unknown> | undefined {
-        let fd: number | undefined;
         try {
-            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-            const stat = fstatSync(fd);
-            if (!stat.isFile() || stat.size > 3 * 1024 * 1024)
-                throw Error();
-            const saved: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+            const saved: unknown = readJsonFile(path, maxBytes);
             if (!isSummaryRecord(saved))
                 throw Error();
             return saved;
@@ -112,10 +109,6 @@ export class Summaries {
         catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
                 throw new SavedSummaryReadError();
-        }
-        finally {
-            if (fd !== undefined)
-                closeSync(fd);
         }
     }
     /** Read without recovering jobs. Undefined means absent. Null means unusable content. */
@@ -164,7 +157,10 @@ export class Summaries {
         if (!this.isRunning(id) && state.status === 'processing') {
             state.status = 'interrupted';
             state.error = 'The server restarted during summary generation. The provider may have processed and charged for pending requests. No automatic retry was made. Check before generating again.';
-            this.save(id, state);
+            if (!this.controller.recoveryPending?.(id)) {
+                try { this.save(id, state); }
+                catch { state.error += ' Could not save the interrupted status. Check storage before retrying.'; }
+            }
         }
         return state;
     }
@@ -172,59 +168,36 @@ export class Summaries {
         const { status, result } = this.recoverState(id);
         return { status, result: result && { transcriptHash: result.transcriptHash, prompt: result.prompt } };
     }
-    get(id: string): SummaryState {
+    private manualInstructions(session: Session) {
+        const schedules = this.schedules();
+        const instructions = resolveInstructions(session, schedules);
+        const revision = schedules.find(rule => rule.id === instructions.scheduleId)?.revision;
+        return { instructions, revision };
+    }
+    private snapshot(id: string, forForm: boolean) {
         const state = this.recoverState(id);
-        let stale = false;
-        if (state.result) {
-            try {
-                const { transcript } = assessTranscript(this.transcriptions.get(id));
-                stale = !transcript || transcriptFingerprint(transcript) !== state.result.transcriptHash;
-            }
-            catch {
-                stale = true;
-            }
-        }
-        const instructions = resolveInstructions(this.controller.getSession(id)!, this.schedules());
+        const session = this.controller.getSession(id)!;
+        const { instructions, revision } = this.manualInstructions(session);
         const instructionsChanged = !!state.result && state.result.prompt !== instructions.prompt;
-        return { ...structuredClone(state), stale: stale || instructionsChanged, instructions, instructionsChanged };
-    }
-    status(id: string) {
-        try {
-            const state = this.get(id);
-            return { status: state.status, stale: !!state.stale };
+        let hash: string | undefined, previous = false, processing = false;
+        if (state.result || forForm) {
+            try {
+                const transcription = this.transcriptions.get(id);
+                const { transcript } = assessTranscript(transcription);
+                if (transcript) hash = transcriptFingerprint(transcript);
+                previous = transcription.status === 'failed' || transcription.status === 'interrupted';
+                processing = transcription.status === 'processing';
+            } catch { /* Saved summaries remain readable when the source is unavailable. */ }
         }
-        catch {
-            return { status: 'failed' as const, stale: false };
-        }
+        const stale = instructionsChanged || (!!state.result && hash !== state.result.transcriptHash);
+        return { session, revision, hash, previous, processing,
+            state: { ...structuredClone(state), stale, instructions, instructionsChanged } };
     }
-    start(id: string, raw: unknown, suppliedContext?: readonly ContextFragment[]): SummaryState {
-        const session = this.controller.getSession(id);
-        if (!session)
-            throw new AppError(404, 'Session not found');
-        if (this.active.size)
-            throw new AppError(409, 'A summary is already in progress. Wait for it to finish.');
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-            Object.keys(raw).some(k => k !== 'regenerate' && k !== 'previousTranscriptHash') ||
-            ('regenerate' in raw && typeof raw.regenerate !== 'boolean') ||
-            ('previousTranscriptHash' in raw && (typeof raw.previousTranscriptHash !== 'string' || !/^[a-f0-9]{64}$/.test(raw.previousTranscriptHash))))
-            throw new AppError(400, 'Invalid summary options.');
-        if (session.status !== 'completed')
-            throw new AppError(409, 'Wait for the meeting recording to complete before generating a summary.');
-        const transcription = this.transcriptions.get(id);
-        if (transcription.status === 'processing')
-            throw new AppError(409, 'Wait for transcription to finish before generating a summary.');
-        const input = assessTranscript(transcription);
-        if (!input.transcript)
-            throw new AppError(input.status, input.error);
-        const { transcript, source } = input;
-        const transcriptHash = transcriptFingerprint(transcript);
-        const previous = transcription.status === 'failed' || transcription.status === 'interrupted';
-        const selection = 'previousTranscriptHash' in raw ? raw.previousTranscriptHash : undefined;
-        if (previous && !selection)
-            throw new AppError(409, 'Select the previous successful transcript to generate a summary.');
-        if (selection && (!previous || selection !== transcriptHash))
-            throw new AppError(409, 'The selected transcript has changed. Review it before generating a summary.');
-        const { summaryModel, ...instructions } = resolveInstructions(session, this.schedules());
+    get(id: string): SummaryState {
+        return this.snapshot(id, false).state;
+    }
+    private resolveTarget(resolved: SummaryInstructions) {
+        const { summaryModel, ...instructions } = resolved;
         const settings = this.ai.metadata(), provider = summaryModel?.provider ?? settings.provider;
         if (!Object.hasOwn(settings.providers, provider))
             throw new AppError(400, 'The summary provider saved in Schedule is unavailable. Edit the scheduled meeting to choose another provider.');
@@ -236,7 +209,129 @@ export class Summaries {
             throw new AppError(400, 'Configure the selected provider or save its API key in AI settings first.');
         const apiKey = this.ai.key?.(provider);
         selectedProvider.describe(model, effort);
-        const saved = this.get(id);
+        return { apiKey, provider, preferences, model, effort, selectedProvider, instructions };
+    }
+    private async readContext(id: string): Promise<SummaryContext> {
+        if (!this.extensions) return { fragments: [], warnings: [] };
+        try {
+            const { fragments, warnings } = await untilCancelled(this.extensions.beforeSummaryGeneration(id), this.work.cancellation);
+            return structuredClone({ fragments, warnings });
+        } catch {
+            return { fragments: [], warnings: ['Some plugin context could not be loaded. The summary uses available sources.'] };
+        }
+    }
+
+    private sources() {
+        return this.extensions?.summarySources?.() ?? [];
+    }
+
+    private version(session: Session, revision: string | undefined, hash: string, previous: boolean, instructions: SummaryInstructions,
+        result: SummaryResult | undefined, target: ReturnType<Summaries['resolveTarget']>, context: SummaryContext) {
+        return llmForm(target.selectedProvider, target.model, target.effort, target.apiKey,
+            ['summary', session.id, session.createdAt, session.meetingName, session.scheduleId, revision, hash, previous,
+                instructions, result, this.sources(), context.fragments, context.warnings]);
+    }
+
+    async form(id: string): Promise<SummaryState & Partial<ReturnType<typeof llmForm>> & {
+        sourceHash?: string; formError?: string; contextSources?: string[];
+    }> {
+        const before = this.snapshot(id, true);
+        if (!before.hash || before.processing || before.state.status === 'processing') return before.state;
+        const sources = this.sources();
+        const context = await this.readContext(id);
+        const { state, session, revision, hash, previous, processing } = this.snapshot(id, true);
+        if (!hash || processing || state.status === 'processing') return state;
+        if (hash !== before.hash || JSON.stringify(sources) !== JSON.stringify(this.sources()))
+            return { ...state, formError: refreshSummary };
+        try {
+            const target = this.resolveTarget(state.instructions);
+            const contextSources = [...new Set(context.fragments.map(item => item.pluginId + ' · ' + item.source))];
+            return { ...state, sourceHash: hash, contextSources,
+                ...this.version(session, revision, hash, previous, state.instructions, state.result, target, context) };
+        } catch (error) {
+            const advice = error instanceof AppError && error.status < 500 ? error.message : 'Check AI settings.';
+            return { ...state, formError: 'Summary generation unavailable. ' + advice };
+        }
+    }
+    status(id: string) {
+        try {
+            const state = this.get(id);
+            return { status: state.status, stale: !!state.stale };
+        }
+        catch {
+            return { status: 'failed' as const, stale: false };
+        }
+    }
+    async start(id: string, raw: unknown, checkAdmission?: () => void): Promise<SummaryState> {
+        this.work.assertOpen();
+        if (!this.controller.getSession(id)) throw new AppError(404, 'Session not found');
+        const sources = this.sources();
+        const context = await this.readContext(id);
+        // A later async hook can overlap a write to an earlier source. Check stability before admission.
+        if (sources.length || context.fragments.length) {
+            const current = await this.readContext(id);
+            if (JSON.stringify(context) !== JSON.stringify(current))
+                throw new AppError(409, refreshSummary);
+        }
+        if (JSON.stringify(sources) !== JSON.stringify(this.sources()))
+            throw new AppError(409, refreshSummary);
+        checkAdmission?.();
+        this.launch(id, raw, { reviewed: context });
+        return this.get(id);
+    }
+
+    async startAutomated(id: string, context: readonly ContextFragment[], instructions: SummaryInstructions) {
+        const { state, done } = this.launch(id, {}, { suppliedContext: context, planned: instructions });
+        await done;
+        return { status: state.status, error: state.error };
+    }
+
+    private launch(id: string, raw: unknown, inputContext: GenerationContext) {
+        const planned = 'planned' in inputContext ? inputContext.planned : undefined;
+        this.work.assertOpen();
+        const session = this.controller.getSession(id);
+        if (!session)
+            throw new AppError(404, 'Session not found');
+        if (this.controller.recoveryPending?.(id))
+            throw new AppError(409, 'Meeting recovery is pending. Check storage and restart the server.');
+        if (this.active.size)
+            throw new AppError(409, 'A summary is already in progress. Wait for it to finish.');
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+            Object.keys(raw).some(k => k !== 'formVersion' && k !== 'regenerate' && k !== 'previousTranscriptHash') ||
+            ('regenerate' in raw && typeof raw.regenerate !== 'boolean') ||
+            ('previousTranscriptHash' in raw && (typeof raw.previousTranscriptHash !== 'string' || !/^[a-f0-9]{64}$/.test(raw.previousTranscriptHash))))
+            throw new AppError(400, 'Invalid summary options.');
+        if (session.status !== 'completed')
+            throw new AppError(409, 'Wait for the meeting recording to complete before generating a summary.');
+        const transcription = this.transcriptions.get(id);
+        if (transcription.status === 'processing')
+            throw new AppError(409, 'Wait for transcription to finish before generating a summary.');
+        const input = assessTranscript(transcription);
+        if (!input.transcript)
+            throw new AppError(planned ? input.status : 409, input.error);
+        const { transcript, source } = input;
+        const transcriptHash = transcriptFingerprint(transcript);
+        const previous = transcription.status === 'failed' || transcription.status === 'interrupted';
+        const selection = 'previousTranscriptHash' in raw ? raw.previousTranscriptHash : undefined;
+        if (previous && !selection)
+            throw new AppError(409, 'Select the previous successful transcript to generate a summary.');
+        if (selection && (!previous || selection !== transcriptHash))
+            throw new AppError(409, 'The selected transcript has changed. Review it before generating a summary.');
+        const { instructions: resolved, revision } = planned
+            ? { instructions: planned, revision: undefined } : this.manualInstructions(session);
+        const saved = this.recoverState(id);
+        let target;
+        try { target = this.resolveTarget(resolved); }
+        catch (error) {
+            if (planned) throw error;
+            throw new AppError(409, 'Refresh the summary and check the provider and API key in AI settings.');
+        }
+        const { apiKey, provider, preferences, model, effort, selectedProvider, instructions } = target;
+        if ('reviewed' in inputContext) {
+            const form = this.version(session, revision, transcriptHash, previous, resolved, saved.result, target, inputContext.reviewed);
+            if (!('formVersion' in raw) || raw.formVersion !== form.formVersion)
+                throw new AppError(409, refreshSummary);
+        }
         if (saved.result && !('regenerate' in raw && raw.regenerate))
             throw new AppError(409, 'Confirm Generate again to replace the saved summary. Provider charges may apply.');
         const connectionRevision = summaryConnectionRevision(selectedProvider, model, effort);
@@ -248,21 +343,15 @@ export class Summaries {
         const state: SummaryState = { status: 'processing', startedAt: new Date().toISOString(), job, ...(saved.result ? { result: saved.result } : {}) };
         this.save(id, state);
         this.active.set(id, state);
-        void this.run(id, { text: source, transcript }, apiKey, selectedProvider, job, state, suppliedContext);
-        return this.get(id);
+        return { state, done: this.work.track(this.run(id, { text: source, transcript }, apiKey, selectedProvider, job, state, inputContext)) };
     }
-    private async run(id: string, source: { text: string; transcript: Transcript }, apiKey: string | undefined, provider: LLMProvider, job: Provenance, state: SummaryState, suppliedContext?: readonly ContextFragment[]) {
+    private async run(id: string, source: { text: string; transcript: Transcript }, apiKey: string | undefined, provider: LLMProvider, job: Provenance, state: SummaryState,
+        inputContext: GenerationContext) {
         try {
-            // Hooks finish before the first paid request. They cannot modify the job or prompt.
-            let context: SummaryContext = { fragments: [], warnings: [] };
-            try {
-                context = await this.extensions?.beforeSummaryGeneration(id) ?? context;
-            }
-            catch {
-                context.warnings.push('Some plugin context could not be loaded. The summary uses available sources.');
-            }
+            const context = 'reviewed' in inputContext ? inputContext.reviewed : await this.readContext(id);
+            const suppliedContext = 'suppliedContext' in inputContext ? inputContext.suppliedContext : undefined;
             const generated = await generateSummary({
-                ...job, transcript: source.text, apiKey,
+                ...job, transcript: source.text, apiKey, stopping: this.work.stopping, signal: this.work.cancellation,
                 transcriptTiming: budget => selectTranscriptTiming(source.transcript, budget),
                 additionalContext: context.fragments, finalContext: suppliedContext, contextWarnings: context.warnings,
             }, provider, progress => {
@@ -278,9 +367,13 @@ export class Summaries {
             catch { }
         }
         catch (error) {
-            const message = error instanceof AppError ? error.message : 'Could not save or generate the summary. Check the server storage and AI settings.';
+            const interrupted = this.work.stopping.aborted;
+            const message = interrupted ? 'Summary generation was interrupted during shutdown.' :
+                error instanceof AppError ? error.message : 'Could not save or generate the summary. Check the server storage and AI settings.';
+            state.status = interrupted ? 'interrupted' : 'failed';
+            state.error = message + ' No automatic retry was made; provider charges may apply.';
             try {
-                this.save(id, { ...state, status: 'failed', error: message + ' No automatic retry was made; provider charges may apply.' });
+                this.save(id, state);
             }
             catch { /* Durable processing marker preserves prior result for restart recovery. */ }
         }

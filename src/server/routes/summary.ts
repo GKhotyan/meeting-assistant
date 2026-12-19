@@ -17,12 +17,15 @@ export async function summaryRoutes(context: RouteContext): Promise<boolean> {
             res.end(result.text);
         }
         else if (req.method === "GET")
-            json(200, summaries.get(summary[1]));
+            json(200, context.controller.readOnly ? summaries.get(summary[1]) : await summaries.form(summary[1]));
         else if (req.method === "POST") {
             const input = await body();
-            if (context.automation.isRunning(summary[1]))
-                throw new AppError(409, "Wait for automation to finish before generating a summary.");
-            json(202, summaries.start(summary[1], input));
+            const checkAdmission = () => {
+                if (context.automation.isRunning(summary[1]))
+                    throw new AppError(409, "Wait for automation to finish before generating a summary.");
+            };
+            checkAdmission();
+            json(202, await summaries.start(summary[1], input, checkAdmission));
         }
         else
             throw new AppError(405, "Method not allowed");

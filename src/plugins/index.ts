@@ -1,6 +1,7 @@
 import { transcriptStatistics } from './transcript-statistics/backend';
 import { jiraTimelineReportKey } from './screen-ocr/scenarios/jira-issue-timeline/report';
 import { analysisKeys } from './ai-screen-analysis/scenarios/jira-issue-keys';
+import { transcriptSourceId } from './jira/transcript';
 import { issuesKey } from './jira/meeting-issues';
 import { draftKey } from './jira/issue-updates';
 import { createScreenOcr } from './screen-ocr/backend';
@@ -18,6 +19,6 @@ export function meetingDataKeys(meetingId: string, jiraSources: readonly string[
     return [
         { plugin: 'screen-ocr', keys: [jiraTimelineReportKey(meetingId)] },
         { plugin: 'ai-screen-analysis', keys: analysisKeys(meetingId) },
-        { plugin: 'jira', keys: jiraSources.flatMap(source => [issuesKey(meetingId, source), draftKey(meetingId, source)]) },
+        { plugin: 'jira', keys: [...jiraSources, transcriptSourceId].flatMap(source => [issuesKey(meetingId, source), draftKey(meetingId, source)]) },
     ];
 }

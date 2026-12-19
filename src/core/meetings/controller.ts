@@ -1,3 +1,6 @@
+import { checkRecordingSpace, recordingCapacity, recordingStorageFault, type RecordingSpacePolicy } from "../recording/space";
+import { readJsonFile, readOptionalJsonFile, readRegularFile } from '../read-file';
+import { loadConfiguration, restoreAndRestart } from '../configuration-load';
 import { Projects } from '../projects/projects';
 import { writeJsonAtomic } from '../write-json';
 import { DomainEvents } from '../events/bus';
@@ -14,7 +17,7 @@ export interface MeetingAccountStore {
     markExpired(): void;
 }
 const guest: MeetingAccountStore = { connectionSession: () => undefined, session: () => undefined, recoveryAccount: () => undefined, saveRecovered: () => false, markExpired: () => { } };
-import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, } from "node:fs";
+import { chmodSync, constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -93,7 +96,13 @@ function finishConnectingAttempts(s: Session, outcome: "failed" | "cancelled", e
             attempt.error = redact(error);
     }
 }
+const maxSessionBytes = 32 * 1024 * 1024;
+const recoveryWarning = "Could not save meeting recovery. This meeting is read-only. Check disk space and folder permissions, then restart the server.";
 const storageWarning = "Could not save the latest meeting status. Check available disk space and recording folder permissions.";
+
+function beforeCapture(status: Status) {
+    return status === "queued" || status === "joining" || status === "waiting" || status === "retrying";
+}
 
 function applyProgress(s: Session, m: any): boolean {
     if (m?.type === "name_warning" && typeof m.detail === "string") {
@@ -104,10 +113,11 @@ function applyProgress(s: Session, m: any): boolean {
         const attempts = attemptSnapshot(m.attempts);
         if (!attempts)
             return false;
+        // Connection history can still arrive after capture starts or Stop is requested.
         s.attempts = attempts;
-        delete s.nextRetryAt;
-        if (s.status !== "stopping") {
+        if (beforeCapture(s.status)) {
             delete s.error;
+            delete s.nextRetryAt;
             if (typeof m.nextRetryAt === "string" && Number.isFinite(Date.parse(m.nextRetryAt))) {
                 s.nextRetryAt = m.nextRetryAt;
                 s.status = "retrying";
@@ -116,19 +126,27 @@ function applyProgress(s: Session, m: any): boolean {
                 s.status = "joining";
             }
         }
+        return true;
     }
-    else if (m?.type === "status" &&
-        ["joining", "waiting", "recording", "stopping"].includes(m.status)) {
-        if (s.status !== "stopping")
-            s.status = m.status as Status;
-        if (typeof m.detail === "string")
-            s.error = redact(m.detail);
-        if (m.status === "recording") {
-            delete s.error;
-            delete s.nextRetryAt;
-        }
+    if (m?.type !== "status")
+        return false;
+    const next = m.status;
+    if (next === "joining" || next === "waiting") {
+        // Zoom admission and reconnect callbacks describe the connection, not capture.
+        if (!beforeCapture(s.status)) return false;
+    } else if (next === "recording") {
+        if (!beforeCapture(s.status) && s.status !== "recording") return false;
+    } else if (next !== "stopping") {
+        return false;
     }
-    else return false;
+
+    s.status = next;
+    if (typeof m.detail === "string")
+        s.error = redact(m.detail);
+    if (next === "recording")
+        delete s.error;
+    if (next === "recording" || next === "stopping")
+        delete s.nextRetryAt;
     return true;
 }
 
@@ -137,7 +155,54 @@ function directoryIdentity(path: string) {
     return { path, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':') };
 }
 
+function validManifestFields(s: Session) {
+    return typeof s.createdAt === "string" && Array.isArray(s.files) &&
+        s.files.every(f => f && typeof f.name === "string" && typeof f.id === "string") &&
+        (terminal(s.status) || ["queued", "joining", "waiting", "retrying", "recording", "stopping"].includes(s.status));
+}
+
+// Read only. Never run startup recovery or reconcile a journal to establish ownership.
+function matchesManifest(directory: string, id: string) {
+    const path = join(directory, "session.json");
+    const before = lstatSync(path, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n) return false;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+        const stat = fstatSync(fd, { bigint: true });
+        if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== before.dev || stat.ino !== before.ino ||
+            stat.size > 32n * 1024n * 1024n) return false;
+        const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd)));
+        if (manifest?.id !== id || !validManifestFields(manifest) || !terminal(manifest.status)) return false;
+        const after = lstatSync(path, { bigint: true });
+        return after.dev === stat.dev && after.ino === stat.ino && after.ctimeNs === stat.ctimeNs;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+const defaultSettings = () => ({ botName: "Engineering Assistant", recordingMode: "video" as RecordingMode });
+
+export function readRecordingSettings(root: string) {
+    return loadConfiguration({ file: 'settings.json', subsystem: 'Recording', recovery: restoreAndRestart },
+        () => readOptionalJsonFile(join(root, 'settings.json'), 1024 * 1024), value => {
+            if (value === undefined) return defaultSettings();
+            const settings = value as Partial<ReturnType<typeof defaultSettings>> | null;
+            if (!settings || typeof settings.botName !== 'string' || !settings.botName.trim() || settings.botName.trim().length > 100)
+                throw Error();
+            return { botName: settings.botName, recordingMode: recordingMode(settings.recordingMode) };
+        });
+}
+
+interface RecordingStorage {
+    policy?: RecordingSpacePolicy;
+    available?: (directory: string) => number;
+    settings?: ReturnType<typeof defaultSettings>;
+    readOnly?: string;
+}
+
 export class Controller {
+    // Capture the rule at launch. Persist its intent before the completed manifest, then authorize once.
+    prepareAutomation?: (id: string, scheduleId: string) => { persist(): (() => void) | undefined } | undefined;
     private publish(type: PluginEventType, id: string) { try {
         void this.events.dispatch({ type, meetingId: id, occurredAt: new Date().toISOString() }).catch(() => { });
     }
@@ -147,15 +212,23 @@ export class Controller {
     private recordingDirectories = new Map<string, ReturnType<typeof directoryIdentity>>();
     private duplicateIds = new Map<string, number>();
     private detailVersions = new Map<string, string>();
+    private pendingRecovery = new Set<string>();
     private unsaved = new Set<string>();
+    private accepting = true;
     private active?: { id: string; stop: () => void; exited: Promise<void> };
-    private config = { botName: "Engineering Assistant", recordingMode: "video" as RecordingMode };
-    constructor(readonly root: string, private spawnWorker: (dir: string) => Worker, private accounts: () => MeetingAccountStore = () => guest, readonly events = new DomainEvents(), readonly projects = new Projects(root)) {
-        mkdirSync(join(root, "recordings"), { recursive: true });
-        this.recordingsRoot = realpathSync(join(root, "recordings"));
-        if (existsSync(join(root, "settings.json")))
-            this.config = JSON.parse(readFileSync(join(root, "settings.json"), "utf8"));
-        this.config.recordingMode = recordingMode(this.config.recordingMode);
+    private config: ReturnType<typeof defaultSettings>;
+    get readOnly() { return this.recordingStorage.readOnly; }
+    constructor(readonly root: string, private spawnWorker: (dir: string) => Worker, private accounts: () => MeetingAccountStore = () => guest, readonly events = new DomainEvents(), readonly projects = new Projects(root), private readonly recordingStorage: RecordingStorage = {}) {
+        this.config = recordingStorage.settings ?? (this.readOnly ? defaultSettings() : readRecordingSettings(root));
+        const archive = join(root, "recordings");
+        if (this.readOnly) {
+            this.accepting = false;
+            if (!lstatSync(archive, { throwIfNoEntry: false })) {
+                this.recordingsRoot = archive;
+                return;
+            }
+        } else mkdirSync(archive, { recursive: true, mode: 0o700 });
+        this.recordingsRoot = realpathSync(archive);
         const pending: { directory: string; session: Session }[] = [];
         const counts = new Map<string, number>();
         for (const entry of readdirSync(this.recordingsRoot, { withFileTypes: true })) {
@@ -171,15 +244,9 @@ export class Controller {
                     continue;
                 if (!stat.isFile())
                     throw new Error();
-                const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-                let s: Session;
-                try {
-                    const contents = readFileSync(fd, "utf8");
-                    problem = "invalid JSON in session.json";
-                    s = JSON.parse(contents);
-                } finally {
-                    closeSync(fd);
-                }
+                const contents = readRegularFile(file, maxSessionBytes);
+                problem = "invalid JSON in session.json";
+                const s: Session = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(contents));
                 problem = "invalid fields in session.json";
                 if (!s || typeof s.id !== "string" || !/^[a-zA-Z0-9-]+$/.test(s.id))
                     throw new Error();
@@ -187,9 +254,7 @@ export class Controller {
                 const count = (counts.get(s.id) ?? 0) + 1;
                 counts.set(s.id, count);
                 if (count > 1) this.duplicateIds.set(s.id, count);
-                if (typeof s.createdAt !== "string" || !Array.isArray(s.files) ||
-                    !s.files.every(f => f && typeof f.name === "string" && typeof f.id === "string") ||
-                    !(terminal(s.status) || ["queued", "joining", "waiting", "retrying", "recording", "stopping"].includes(s.status)))
+                if (!validManifestFields(s))
                     throw new Error();
                 pending.push({ directory, session: s });
             } catch {
@@ -207,19 +272,31 @@ export class Controller {
                     delete s.nextRetryAt;
                     finishConnectingAttempts(s, "cancelled");
                     s.status = "interrupted";
-                    s.interruptionDetectedAt = new Date().toISOString();
                     s.error = "The worker exited before recording finished";
-                    writeJsonAtomic(join(this.checkedDirectory(directory), "session.json"), s);
+                    if (!this.readOnly) {
+                        try {
+                            s.interruptionDetectedAt = new Date().toISOString();
+                            this.writeSession(directory, s);
+                        } catch {
+                            // Only the persisted detection time may start a retention period.
+                            delete s.interruptionDetectedAt;
+                            this.pendingRecovery.add(s.id);
+                            console.warn("Could not save recovery for meeting " + s.id);
+                        }
+                    }
                 }
-                try {
-                    this.reconcileMediaCleanup(s, directory);
-                } catch {
-                    console.warn('Could not reconcile media cleanup for meeting ' + s.id);
+                if (!this.recoveryPending(s.id)) {
+                    try {
+                        this.reconcileMediaCleanup(s, directory);
+                    } catch {
+                        this.pendingRecovery.add(s.id);
+                        console.warn('Could not reconcile media cleanup for meeting ' + s.id);
+                    }
                 }
-                this.recordingDirectories.set(s.id, directoryIdentity(directory));
+                this.recordingDirectories.set(s.id, directoryIdentity(this.checkedDirectory(directory)));
                 this.sessions.set(s.id, s);
             } catch {
-                console.warn(`Skipped recording ${s.id}: cannot persist session.json recovery`);
+                console.warn(`Skipped recording ${s.id}: cannot load recording directory or session state`);
             }
         }
     }
@@ -230,9 +307,20 @@ export class Controller {
         } catch { /* Missing or inaccessible directory. */ }
         throw new AppError(404, "Session not found");
     }
+    recoveryPending(id: string) { return !!this.readOnly || this.pendingRecovery.has(id); }
+    recoveryWarning(id: string) { return this.readOnly ?? (this.pendingRecovery.has(id) ? recoveryWarning : undefined); }
+    assertWritable(id: string) {
+        if (this.recoveryPending(id)) throw new AppError(409, recoveryWarning);
+    }
+    private writeSession(directory: string, session: Session, durable = false) {
+        writeJsonAtomic(join(this.checkedDirectory(directory), "session.json"), session, {
+            maxBytes: maxSessionBytes, durable,
+        });
+    }
     private save(s: Session) {
+        this.assertWritable(s.id);
         this.detailVersions.delete(s.id);
-        writeJsonAtomic(join(this.getSessionDirectory(s.id), "session.json"), s);
+        this.writeSession(this.getSessionDirectory(s.id), s, s.status === "completed" && !!s.scheduleId);
         this.unsaved.delete(s.id);
     }
     private saveWorkerState(s: Session) {
@@ -248,6 +336,8 @@ export class Controller {
     }
     private snapshot(s: Session) {
         const copy = structuredClone(s);
+        if (this.pendingRecovery.has(s.id))
+            copy.error = [copy.error, recoveryWarning].filter(Boolean).join(" ");
         if (this.unsaved.has(s.id))
             copy.error = [copy.error, storageWarning].filter(Boolean).join(" ");
         return copy;
@@ -265,6 +355,9 @@ export class Controller {
             throw new AppError(404, "Session not found");
         return this.checkedDirectory(this.recordingDirectories.get(id)?.path ?? join(this.recordingsRoot, id));
     }
+    recordingCapacity() {
+        return recordingCapacity(this.recordingsRoot, this.recordingStorage.available, this.recordingStorage.policy);
+    }
     settings() {
         return { ...this.config };
     }
@@ -272,12 +365,14 @@ export class Controller {
         botName: string;
         recordingMode?: RecordingMode;
     }) {
+        if (this.readOnly) throw new AppError(503, this.readOnly);
         const botName = validateInput({
             meetingUrl: "https://zoom.us/j/12345678901",
             botName: value?.botName,
         }).botName;
-        this.config = { botName, recordingMode: recordingMode(value.recordingMode ?? this.config.recordingMode) };
-        writeJsonAtomic(join(this.root, "settings.json"), this.config);
+        const next = { botName, recordingMode: recordingMode(value.recordingMode ?? this.config.recordingMode) };
+        writeJsonAtomic(join(this.root, "settings.json"), next);
+        this.config = next;
         return this.settings();
     }
     hasSession(id: string) {
@@ -294,6 +389,7 @@ export class Controller {
                     this.detailVersions.set(id, detailVersion);
                 }
                 return { id, meetingName, botName, status, createdAt, nextRetryAt, detailVersion,
+                    recoveryWarning: this.recoveryWarning(id),
                     scheduleId: scheduleId ?? summaryScheduleId, summaryPrompt };
             });
     }
@@ -330,15 +426,15 @@ export class Controller {
     }
     // Match the indexed directory even if another directory now has the same name.
     deletionDirectory(id: string) {
+        this.assertWritable(id);
         this.assertUnambiguous(id);
         if (!this.sessions.has(id)) throw new AppError(404, "Session not found");
         const indexed = this.recordingDirectories.get(id);
         try {
             const current = directoryIdentity(this.getSessionDirectory(id));
-            if (!indexed) this.recordingDirectories.set(id, current);
-            if (!indexed || indexed.identity === current.identity) return current.path;
-        } catch { /* Missing, unsafe or replaced folder. */ }
-        throw new AppError(409, "The recording folder changed or is inaccessible. Check the recording before deleting.");
+            if (indexed && indexed.identity === current.identity && matchesManifest(current.path, id)) return current.path;
+        } catch { /* Missing, unsafe or replaced folder or manifest. */ }
+        throw new AppError(409, "Cannot verify the recording folder or session.json. Check the recording and restart the server to rebuild the index.");
     }
     deleteSession(id: string) {
         const directory = this.deletionDirectory(id);
@@ -353,27 +449,19 @@ export class Controller {
     prepareMediaCleanup(id: string, fileIds: string[]) {
         const session = this.sessions.get(id);
         if (!session || !terminal(session.status)) throw new AppError(409, "Recording is still in use");
-        const directory = this.getSessionDirectory(id);
+        const directory = this.deletionDirectory(id);
         this.reconcileMediaCleanup(session, directory);
-        writeJsonAtomic(join(directory, 'media-cleanup.pending.json'), fileIds);
+        writeJsonAtomic(join(directory, 'media-cleanup.pending.json'), fileIds, { maxBytes: 2 * 1024 * 1024, durable: true });
     }
     finishMediaCleanup(id: string) {
         const session = this.sessions.get(id);
-        if (session) this.reconcileMediaCleanup(session, this.getSessionDirectory(id));
+        if (session) this.reconcileMediaCleanup(session, this.deletionDirectory(id));
     }
     // Reconcile only the targeted manifest entries if cleanup was interrupted after unlink.
     private reconcileMediaCleanup(session: Session, directory: string) {
         const journal = join(directory, 'media-cleanup.pending.json');
         if (!lstatSync(journal, { throwIfNoEntry: false })) return;
-        const fd = openSync(journal, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        let ids: unknown;
-        try {
-            const info = fstatSync(fd);
-            if (!info.isFile() || info.size > 2 * 1024 * 1024) throw Error('Invalid media cleanup journal');
-            ids = JSON.parse(readFileSync(fd, 'utf8'));
-        } finally {
-            closeSync(fd);
-        }
+        const ids: unknown = readJsonFile(journal, 2 * 1024 * 1024);
         if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string'))
             throw Error('Invalid media cleanup journal');
         const pending = new Set(ids);
@@ -381,7 +469,7 @@ export class Controller {
             basename(file.name) !== file.name || file.name.includes('\\') ||
             lstatSync(join(directory, file.name), { throwIfNoEntry: false }) !== undefined);
         if (files.length !== session.files.length) {
-            writeJsonAtomic(join(directory, 'session.json'), { ...session, files });
+            this.writeSession(directory, { ...session, files }, true);
             session.files = files;
             this.detailVersions.delete(session.id);
         }
@@ -397,7 +485,7 @@ export class Controller {
     }
     associateSchedule(id: string, scheduleId: string, purpose: "meeting" | "legacy-summary" = "meeting") {
         const session = this.sessions.get(id);
-        if (!session || session.scheduleId || (purpose === "legacy-summary" && session.summaryScheduleId))
+        if (this.recoveryPending(id) || !session || session.scheduleId || (purpose === "legacy-summary" && session.summaryScheduleId))
             return;
         if (!/^[a-zA-Z0-9-]+$/.test(scheduleId))
             throw new AppError(400, "Invalid schedule identity.");
@@ -407,9 +495,11 @@ export class Controller {
         session[field] = scheduleId;
     }
     async startSession(raw: StartInput, scheduleId?: string) {
+        if (!this.accepting) throw new AppError(503, "The server is shutting down.");
         const input = validateInput({ ...raw, recordingMode: raw?.recordingMode ?? this.config.recordingMode });
         if (this.active)
             throw new AppError(409, "A meeting is already running. Stop it first.", "meeting_active");
+        checkRecordingSpace(this.recordingsRoot, 0, false, this.recordingStorage.available, this.recordingStorage.policy);
         const zoomSettings = this.accounts();
         const zoomState = zoomSettings.connectionSession();
         const canRecover = !!zoomSettings.recoveryAccount();
@@ -428,16 +518,29 @@ export class Controller {
             attempts: [],
         };
         const dir = join(this.recordingsRoot, folderPrefix(s.meetingName) + "_" + s.id);
-        mkdirSync(dir);
+        let created = false;
         try {
-            writeJsonAtomic(join(this.checkedDirectory(dir), "session.json"), s);
+            mkdirSync(dir, { mode: 0o700 });
+            created = true;
+            // Legacy setgid volumes can pass that bit to a new directory.
+            if (lstatSync(dir).mode & 0o2000) chmodSync(dir, 0o700);
+            this.writeSession(dir, s);
         } catch (error) {
             // Only remove our newly created directory if it is still empty.
-            try { rmdirSync(dir); } catch { /* Leave unexpected contents untouched. */ }
+            try { if (created) rmdirSync(dir); } catch { /* Leave unexpected contents untouched. */ }
+            if (['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? ''))
+                throw new AppError(503, recordingStorageFault(error));
             throw error;
         }
         this.recordingDirectories.set(s.id, directoryIdentity(dir));
         this.sessions.set(s.id, s);
+        let startAutomation: (() => void) | undefined;
+        let intent: ReturnType<NonNullable<Controller['prepareAutomation']>>;
+        try {
+            if (scheduleId) intent = this.prepareAutomation?.(s.id, scheduleId);
+        } catch {
+            s.automationUnavailable = true;
+        }
         this.publish('meeting.created', s.id);
         // A terminal meeting result and a terminated process are separate facts.
         const finish = (status: "completed" | "failed" | "interrupted", error?: string, attempt: "failed" | "cancelled" = "failed") => {
@@ -447,8 +550,10 @@ export class Controller {
             s.error = error;
             s.endedAt = new Date().toISOString();
             finishConnectingAttempts(s, attempt, error);
-            if (this.saveWorkerState(s) && status === "completed")
+            if (this.saveWorkerState(s) && status === "completed") {
+                startAutomation?.();
                 this.publish("meeting.completed", s.id);
+            }
         };
         let worker: Worker;
         try {
@@ -545,14 +650,18 @@ export class Controller {
                 return;
             }
             if (!applyProgress(s, m)) return;
-            if (s.status === "recording") recordingStarted = true;
+            if (s.status === "recording" && !recordingStarted) {
+                recordingStarted = true;
+                try { startAutomation = intent?.persist(); }
+                catch { s.automationUnavailable = true; }
+            }
             if (this.saveWorkerState(s) && s.status === "recording" && !startedPublished) {
                 startedPublished = true;
                 this.publish("meeting.started", s.id);
             }
         });
         try {
-            worker.send({ type: "start", input, sessionId: s.id, sessionDir: dir, zoomState, ...(canRecover ? { zoomRoot: this.root } : {}) });
+            worker.send({ type: "start", input, sessionId: s.id, sessionDir: dir, spacePolicy: this.recordingStorage.policy, zoomState, ...(canRecover ? { zoomRoot: this.root } : {}) });
         } catch (error) {
             workerError();
             throw error;
@@ -570,6 +679,7 @@ export class Controller {
     async stopSession(id: string) {
         await this.requestStop(id).exited;
     }
+    stopAccepting() { this.accepting = false; }
     async shutdown() {
         if (this.active)
             await this.stopSession(this.active.id);

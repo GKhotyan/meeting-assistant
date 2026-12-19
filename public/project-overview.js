@@ -17,7 +17,31 @@ const ProjectOverview = (() => {
     const start = new Date(end); start.setDate(start.getDate()-6);
     return {start,end};
   }
-  function updateRange() {
+  async function loadForm(current) {
+    const version = current.formRequest = (current.formRequest || 0) + 1;
+    current.form = null;
+    $('overview-generate').disabled = true;
+    const label = $('overview-destination');
+    label.className = 'muted';
+    label.textContent = '';
+    const {start,end}=$('overview-period').value==='custom'
+      ?{start:localDate($('overview-start').value),end:localDate($('overview-end').value)}:lastWeek();
+    if (!(start <= end)) return;
+    end.setDate(end.getDate()+1); end.setHours(0,0,0,0);
+    const range = {start:start.toISOString(),end:end.toISOString()};
+    try {
+      const form = await api('/api/projects/'+current.id+'/overview?' + new URLSearchParams(range));
+      if (view !== current || version !== current.formRequest) return;
+      const target = form.destination;
+      label.textContent = target ? [target.name,target.model,'Reasoning: '+target.effort,target.endpoint,
+        form.included+' summaries'].join(' · ') : 'No usable saved summaries for this period.';
+      current.form = {...range, formVersion:form.formVersion};
+      $('overview-generate').disabled = !!form.included && !form.formVersion;
+    } catch (error) {
+      if (view === current && version === current.formRequest) feedback(label,error.message,true);
+    }
+  }
+  function updateRange(event) {
     $('overview-feedback').textContent = '';
     const custom = $('overview-period').value === 'custom';
     for (const id of ['overview-start','overview-end']) {
@@ -25,6 +49,7 @@ const ProjectOverview = (() => {
       $(id).parentElement.hidden = !custom;
     }
     $('overview-end').min = $('overview-start').value;
+    if (view && event?.target !== $('overview-question')) void loadForm(view);
   }
   function open(id) {
     if (view?.id === id) return;
@@ -199,11 +224,8 @@ const ProjectOverview = (() => {
   async function generate(event) {
     event.preventDefault();
     const current=view;
-    if (!current || current.busy) return;
-    const {start,end}=$('overview-period').value==='custom'
-      ?{start:localDate($('overview-start').value),end:localDate($('overview-end').value)}:lastWeek();
-    end.setDate(end.getDate()+1); end.setHours(0,0,0,0);
-    const request={start:start.toISOString(),end:end.toISOString(),question:$('overview-question').value};
+    if (!current?.form || current.busy) return;
+    const request={...current.form,question:$('overview-question').value};
     current.busy=true; $('overview-controls').disabled=true;
     feedback($('overview-feedback'),'Answering…');
     try {
@@ -229,7 +251,10 @@ const ProjectOverview = (() => {
         renderHistory(current);
       }
     } catch (error) {
-      if (view===current) feedback($('overview-feedback'),error.message,true);
+      if (view===current) {
+        feedback($('overview-feedback'),error.message,true);
+        if (error.status === 409) void loadForm(current);
+      }
     } finally {
       current.busy=false;
       if (view===current) $('overview-controls').disabled=false;

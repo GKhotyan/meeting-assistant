@@ -77,14 +77,16 @@
 
   enabled.addEventListener("change", () => { autoRule.disabled = !enabled.checked; });
 
-  function showPreview(preview, scheduled, action) {
-    get("storage-preview-title").textContent = scheduled ? "Review automatic cleanup" : "Review files to delete";
+  function showPreview(preview, scheduled, action, recovery = false) {
+    if (dialog.open) return;
+    get("storage-preview-title").textContent = recovery ? "Review recovery chunks" : scheduled ? "Review automatic cleanup" : "Review files to delete";
     get("storage-preview-total").textContent = preview.files
       ? count(preview.files, "file") + " in " + count(preview.meetings.length, "meeting") + " · " +
-        space(preview.bytes) + " · retention started before " + formatDate(preview.cutoff)
-      : "No files match this rule today.";
+        space(preview.bytes) + (recovery ? " potentially freed" : " · retention started before " + formatDate(preview.cutoff))
+      : recovery ? "No recovery chunks qualify for cleanup." : "No files match this rule today.";
     const skipped = [];
     if (preview.protectedAudio) skipped.push(count(preview.protectedAudio, "audio file") + " kept because no usable transcript is available");
+    if (preview.protectedFinalAudio) skipped.push(count(preview.protectedFinalAudio, "final audio file") + " kept after recovery cleanup");
     if (preview.busyMeetings) skipped.push(count(preview.busyMeetings, "meeting") + " in use");
     get("storage-preview-skips").textContent = skipped.join(" · ");
     const review = get("storage-review");
@@ -94,6 +96,10 @@
     const list = get("storage-preview-list");
     list.replaceChildren(...preview.meetings.map(meeting => {
       const item = document.createElement("li");
+      if (recovery) {
+        item.textContent = meeting.name + " · " + count(meeting.files, "chunk") + " · " + space(meeting.bytes);
+        return item;
+      }
       const types = Object.entries({ audio: "audio file", screen: "video", screenshot: "screenshot" })
         .filter(([type]) => meeting.counts[type])
         .map(([type, label]) => count(meeting.counts[type], label));
@@ -103,7 +109,9 @@
       return item;
     }));
     list.hidden = !preview.files;
-    get("storage-preview-help").textContent = scheduled
+    get("storage-preview-help").textContent = recovery
+      ? "Delete the listed chunks after verifying the saved audio. The saved audio will be kept by media cleanup."
+      : scheduled
       ? "The daily rule applies to future matches too. If you enable or change the rule, the first run is in about 24 hours."
       : "This permanently deletes the listed recording media. The meeting and its saved results remain.";
     get("storage-preview-error").textContent = "";
@@ -119,6 +127,7 @@
     if (result.error) return result.error;
     const parts = [count(result.deletedFiles, "file") + " deleted", space(result.freedBytes) + " freed"];
     if (result.skippedFiles) parts.push(count(result.skippedFiles, "file") + " skipped");
+    if (result.protectedFinalAudio) parts.push(count(result.protectedFinalAudio, "final audio file") + " kept after recovery cleanup");
     if (result.protectedAudio) parts.push(count(result.protectedAudio, "audio file") + " protected");
     if (result.busyMeetings) parts.push(count(result.busyMeetings, "meeting") + " in use");
     if (result.manualReviewCount) parts.push(count(result.manualReviewCount, "meeting") + " kept for manual review. Open Preview cleanup for details");
@@ -155,6 +164,55 @@
     });
   });
 
+  const measure = get("storage-usage-refresh");
+  measure.addEventListener("click", async () => {
+    const feedback = get("storage-usage-feedback");
+    const values = get("storage-usage-values");
+    measure.disabled = true;
+    feedback.textContent = "Measuring storage…";
+    try {
+      const usage = await api(base + "/usage");
+      const rows = usage.volumes.flatMap(volume => [
+        [volume.name + " filesystem capacity", volume.totalBytes],
+        [volume.name + " free space", volume.availableBytes],
+      ]);
+      for (const [label, key] of [
+        ["Final audio", "finalAudioBytes"], ["Recovery chunks", "recoveryChunkBytes"],
+        ["Video", "screenBytes"], ["Screenshots", "screenshotBytes"], ["Transcripts", "transcriptBytes"],
+        ["Summaries", "summaryBytes"], ["Plugin results", "pluginResultBytes"], ["Temporary files", "temporaryBytes"],
+      ]) rows.push([label, usage[key]]);
+      values.replaceChildren(...rows.flatMap(([label, bytes]) => {
+        const name = document.createElement("dt");
+        const value = document.createElement("dd");
+        name.textContent = label;
+        value.textContent = Number.isFinite(bytes) ? space(bytes) : "Unavailable";
+        return [name, value];
+      }));
+      values.hidden = false;
+      measure.textContent = "Refresh disk usage";
+      feedback.textContent = "Measured " + formatDate(Date.now()) + ".";
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally { measure.disabled = false; }
+  });
+
+  const recoveryPreview = get("storage-recovery-preview");
+  recoveryPreview.addEventListener("click", async () => {
+    const feedback = get("storage-recovery-feedback");
+    recoveryPreview.disabled = true;
+    feedback.textContent = "Checking recovery chunks…";
+    try {
+      const preview = await api(base + "/recovery/preview", "POST", {});
+      feedback.textContent = "";
+      if (location.hash === "#settings/storage") showPreview(preview, false, async () => {
+        const result = await api(base + "/recovery/cleanup", "POST", { token: preview.token });
+        feedback.textContent = outcome(result);
+      }, true);
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally { recoveryPreview.disabled = false; }
+  });
+
   async function save(rule, active) {
     const result = await api(base, "PUT", { ...rule, enabled: active });
     savedRule = result;
@@ -181,12 +239,15 @@
     if (busy) return;
     busy = confirm.disabled = cancel.disabled = true;
     get("storage-preview-error").textContent = "";
+    const label = confirm.textContent;
+    confirm.textContent = "Working…";
     try {
       await onConfirm();
       dialog.close();
     } catch (error) {
       get("storage-preview-error").textContent = error.message;
     } finally {
+      confirm.textContent = label;
       busy = confirm.disabled = cancel.disabled = false;
     }
   });

@@ -22,6 +22,7 @@ export interface Session {
     meetingName: string;
     scheduleId?: string;
     summaryScheduleId?: string;
+    automationUnavailable?: boolean;
     projectId?: string | null;
     summaryPrompt?: string;
     summaryPromptSource?: "default" | "custom";
@@ -54,6 +55,7 @@ export const terminal = (s: Status) => ["completed", "failed", "interrupted"].in
 
 /** Read-only session access shared by recording and derived-data services. */
 export interface MeetingReader {
+    recoveryPending?(id: string): boolean;
     hasSession?(id: string): boolean;
     getSession(id: string): Session | undefined;
     getSessionDirectory(id: string): string;

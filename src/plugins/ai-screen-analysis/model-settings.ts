@@ -19,11 +19,11 @@ function readModelSelection(input: unknown) {
     return { provider: value.provider, selection: value.selection };
 }
 
-function modelSettings(context: PluginContext) {
+export function modelSettings(context: { storage: Pick<PluginContext['storage'], 'read'>; imageAnalysis?: PluginContext['imageAnalysis'] }) {
     const saved = context.storage.read(storageKey) as SavedModel | undefined;
     if (saved !== undefined && (!saved || typeof saved.id !== 'string' || typeof saved.model !== 'string' ||
         (saved.connectionRevision !== undefined && typeof saved.connectionRevision !== 'string')))
-        throw new PluginRouteConflict('The saved AI Screen Analysis model settings could not be read.');
+        throw new PluginRouteConflict('AI Screen Analysis: Invalid configuration in plugins/ai-screen-analysis/model-settings.json. Restore a known-good copy from backup.');
     const models = context.imageAnalysis?.models(saved) ?? [];
     const configuredModel = models.find(model => model.id === saved?.id && model.model === saved.model &&
         model.connectionRevision === saved.connectionRevision) ?? null;
@@ -31,7 +31,7 @@ function modelSettings(context: PluginContext) {
 }
 
 function publicSettings({ models, configuredModel, savedModel }: ReturnType<typeof modelSettings>) {
-    const publicModel = ({ id, name, model, selection }: typeof models[number]) => ({ id, name, model, selection });
+    const publicModel = ({ id, name, model, endpoint, selection }: typeof models[number]) => ({ id, name, model, endpoint, selection });
     return {
         models: models.map(publicModel),
         configuredModel: configuredModel && publicModel(configuredModel),
@@ -74,11 +74,11 @@ function prepareConfiguredModel(context: PluginContext, choice?: ReturnType<type
     if (!configuredModel)
         throw new PluginRouteConflict('Save an available image-capable model in AI Screen Analysis settings first.');
     if (choice && (configuredModel.id !== choice.provider || configuredModel.selection !== choice.selection))
-        throw new PluginRouteConflict('The configured analysis model has changed. Refresh the analysis tab.');
+        throw new PluginRouteConflict('The configured analysis model or credentials have changed. Refresh status and review the destination.');
     const model = context.imageAnalysis?.prepare(configuredModel.id, configuredModel.selection, configuredModel.model);
     if (!model)
         throw new PluginRouteConflict('The configured analysis model is unavailable. Check AI Screen Analysis settings.');
-    return { model, modelFingerprint: fingerprint(configuredModel) };
+    return { model, modelFingerprint: fingerprint(configuredModel), selection: configuredModel.selection };
 }
 
 export const modelSettingsRoutes: readonly PluginRoute[] = [

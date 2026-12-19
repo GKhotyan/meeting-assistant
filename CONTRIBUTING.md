@@ -11,12 +11,13 @@ npm run test:vendor
 npm run build
 npm run test:smoke
 npx playwright install chromium
-npm run test:browser
 docker compose config --quiet
 docker compose build
 ```
 
 For browser checks with a system Chrome, set `PLAYWRIGHT_CHANNEL=chrome`. Browser tests and API fixtures use temporary directories with anonymous data and mock transports. Never use real credentials, paid API calls or live Zoom meetings in automated tests.
+
+Use the Docker `standard` target for routine local verification. Run the browser scripts relevant to the change. The full `npm run test:browser` suite includes the dedicated Screen OCR scenario. Follow the [Screen OCR maintenance policy](AGENTS.md#screen-ocr--maintenance-only) when selecting local checks and reporting their scope.
 
 Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and root/local AGENTS.md before changing module boundaries. Add new providers through their public interfaces and composition-root registration. Keep plugin work inside its own directory and Plugin SDK; amend registration and build resources only as required.
 

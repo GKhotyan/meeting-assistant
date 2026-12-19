@@ -1,9 +1,11 @@
+import { WorkLifecycle } from '../core/work-lifecycle';
 import type { Plugin, PluginContext, PluginEvent, ContextFragment, SummaryContext, AutomationStepDescriptor } from '../plugin-sdk';
 import { PluginRouteConflict } from '../plugin-sdk';
 import { PluginRegistry } from './registry';
 import { PluginStateStore, type PluginState } from './state-store';
 import { bounded } from './hook-runner';
 import { AppError } from '../core/meetings/types';
+import { ConfigurationLoadError } from '../core/configuration-load';
 
 function fragmentMetadata(item: Omit<ContextFragment, 'pluginId'>) {
     return {
@@ -24,15 +26,25 @@ export class PluginManager {
     private queue: Promise<unknown> = Promise.resolve();
     private startup?: Promise<void>;
     private shutdown?: Promise<void>;
-    private closing = false;
-    constructor(root: string, plugins: Plugin[], private context: (id: string) => PluginContext, private timeout = 3000) {
+    private closed = false;
+    private get closing() { return this.closed || this.work.stopping.aborted; }
+
+    private invoke<T>(operation: (signal: AbortSignal) => Promise<T> | T, timeout: number) {
+        return this.work.track(bounded(signal => {
+            if (this.closing) throw new AppError(503, 'Plugins are shutting down');
+            return operation(AbortSignal.any([signal, this.work.cancellation]));
+        }, timeout));
+    }
+    constructor(root: string, plugins: Plugin[], private context: (id: string) => PluginContext, private timeout = 3000,
+        private assertMeetingWritable?: (meetingId: string) => void, private work = new WorkLifecycle()) {
         this.registry = new PluginRegistry(plugins);
         this.store = new PluginStateStore(root);
         try {
             this.states = this.store.read();
         }
-        catch {
-            this.stateError = 'Plugin settings are unavailable. Restore settings/plugins.json and restart the application.';
+        catch (error) {
+            if (!(error instanceof ConfigurationLoadError)) throw error;
+            this.stateError = error.message;
         }
     }
     private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -64,11 +76,14 @@ export class PluginManager {
         const plugin = this.plugin(id);
         try {
             const context = this.context(id);
-            await bounded(async (signal) => {
+            const activated = await this.invoke(async (signal) => {
                 await plugin.validateConfiguration?.(context, signal);
                 signal.throwIfAborted();
+                if (this.closing) return false;
                 await plugin.activate?.(context, signal);
+                return true;
             }, this.timeout);
+            if (!activated) return;
             this.active.set(id, new AbortController());
             this.errors.delete(id);
         }
@@ -102,7 +117,8 @@ export class PluginManager {
             try {
                 this.store.write(next);
             }
-            catch {
+            catch (error) {
+                if (error instanceof ConfigurationLoadError) throw error;
                 throw new AppError(409, 'Cannot save plugin settings. Check storage and restore settings/plugins.json if damaged.');
             }
             this.states = next;
@@ -132,21 +148,26 @@ export class PluginManager {
             if (this.closing || !this.active.has(id))
                 continue;
             try {
-                await bounded(signal => this.plugin(id).onEvent?.(structuredClone(event), this.context(id), signal), this.timeout);
+                await this.invoke(signal => this.plugin(id).onEvent?.(structuredClone(event), this.context(id), signal), this.timeout);
             }
             catch { /* Optional observers cannot fail an already persisted operation. */ }
         }
     }
+    summarySources() {
+        return [...this.active.keys()].sort().filter(id => this.plugin(id).beforeSummaryGeneration)
+            .map(id => ({ id, revision: this.revisions.get(id) ?? 0 }));
+    }
     async beforeSummaryGeneration(meetingId: string): Promise<SummaryContext> {
         const fragments: ContextFragment[] = [], warnings = new Set<string>();
         let bytes = 0;
-        for (const id of [...this.active.keys()].sort()) {
-            if (this.closing || !this.active.has(id))
+        for (const { id, revision } of this.summarySources()) {
+            if (this.closing || !this.active.has(id) || (this.revisions.get(id) ?? 0) !== revision)
                 continue;
-            const revision = this.revisions.get(id);
             try {
-                const items = await bounded(signal => this.plugin(id).beforeSummaryGeneration?.(meetingId, this.context(id), signal) ?? [], this.timeout);
-                if (this.closing || !this.active.has(id) || this.revisions.get(id) !== revision)
+                // Form previews and generation both read saved data only.
+                const context = { ...this.context(id), imageAnalysis: undefined, summaryTextAnalysis: undefined, outgoingWebhooks: undefined };
+                const items = await this.invoke(signal => this.plugin(id).beforeSummaryGeneration?.(meetingId, context, signal) ?? [], this.timeout);
+                if (this.closing || !this.active.has(id) || (this.revisions.get(id) ?? 0) !== revision)
                     continue;
                 if (!Array.isArray(items))
                     throw Error('Invalid hook result');
@@ -189,7 +210,7 @@ export class PluginManager {
             ];
         });
     }
-    async runAutomationStep(id: string, meetingId: string, choice: string | undefined, workflowSignal: AbortSignal): Promise<ContextFragment[]> {
+    async runAutomationStep(id: string, meetingId: string, choice: string | undefined, workflowSignal: AbortSignal, verify?: () => void): Promise<ContextFragment[]> {
         const [pluginId, stepId] = id.split(':');
         const plugin = this.plugin(pluginId), activation = this.active.get(pluginId);
         if (this.closing || !activation) throw new AppError(409, 'Plugin is disabled.');
@@ -197,14 +218,16 @@ export class PluginManager {
         if (!step || (step.choices ? !step.choices.some(item => item.id === choice) : choice !== undefined))
             throw new AppError(409, 'This automation step or scenario is unavailable.');
         const context = this.context(pluginId);
+        this.assertMeetingWritable?.(meetingId);
         if (!context.meetings.get(meetingId)) throw new AppError(404, 'Session not found');
         try {
-            const result = await bounded(signal => {
+            const result = await this.invoke(signal => {
                 const taskSignal = AbortSignal.any([signal, workflowSignal, activation.signal]);
                 taskSignal.throwIfAborted();
+                verify?.();
                 return step.run(context, meetingId, choice, taskSignal);
             }, step.timeoutMs ?? this.timeout);
-            if (this.closing || activation.signal.aborted) throw new AppError(409, 'Plugin is disabled.');
+            if (this.closed || activation.signal.aborted) throw new AppError(409, 'Plugin is disabled.');
             workflowSignal.throwIfAborted();
             let bytes = 0;
             return result.slice(0, 64).flatMap(item => {
@@ -263,21 +286,22 @@ export class PluginManager {
         if (!route)
             throw new AppError(405, 'Method not allowed');
         const context = this.context(id);
+        if (route.scope !== 'settings' && method !== 'GET') this.assertMeetingWritable?.(meetingId);
         if (route.scope !== 'settings' && (!/^[a-zA-Z0-9-]+$/.test(meetingId) || !context.meetings.get(meetingId)))
             throw new AppError(404, 'Session not found');
         try {
-            const result = await bounded(signal => {
+            const result = await this.invoke(signal => {
                 const requestSignal = AbortSignal.any([signal, activation.signal]);
                 requestSignal.throwIfAborted();
                 return route.scope === 'settings' ? route.handle(context, input, requestSignal) :
                     route.handle(context, meetingId, requestSignal, route.acceptsInput ? input : undefined);
             }, route.timeoutMs ?? this.timeout);
-            if (this.closing || activation.signal.aborted)
+            if (this.closed || activation.signal.aborted)
                 throw new AppError(409, 'Plugin is disabled');
             return result;
         }
         catch (error) {
-            if (this.closing || activation.signal.aborted)
+            if (this.closed || activation.signal.aborted)
                 throw new AppError(409, 'Plugin is disabled');
             if (error instanceof PluginRouteConflict)
                 throw new AppError(409, error.message);
@@ -287,9 +311,9 @@ export class PluginManager {
         }
     }
     close(): Promise<void> {
-        this.closing = true;
+        this.closed = true;
         return this.shutdown ??= this.enqueue(async () => {
-            for (const [id, activation] of this.active) {
+            await Promise.all([...this.active].map(async ([id, activation]) => {
                 this.active.delete(id);
                 activation.abort();
                 this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
@@ -297,7 +321,7 @@ export class PluginManager {
                     await bounded(signal => this.plugin(id).deactivate?.(this.context(id), signal), this.timeout);
                 }
                 catch { }
-            }
+            }));
         });
     }
 }

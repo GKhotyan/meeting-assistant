@@ -42,6 +42,7 @@
   <div class="sidebar-bottom"><span class="local-dot"></span> Your files, your storage<p>Self-hosted. Always yours.</p></div>
 </aside>
 <main>
+  <p id="archive-warning" class="summary-notice" role="alert" hidden></p>
   <header class="page-header"><div><div class="eyebrow">YOUR WORKSPACE</div><h1 id="page-title" tabindex="-1">Meetings</h1><p id="page-description">Every conversation, ready to revisit.</p></div><button id="record-meeting" type="button"><span aria-hidden="true">＋</span> Record a meeting</button></header>
   <div id="active-session" class="active-session" hidden role="region" aria-label="Active meeting">
     <span class="record-dot" aria-hidden="true"></span><div class="active-copy"><strong id="active-name"></strong><p><span id="active-status"></span> <span aria-hidden="true">·</span> <span id="active-timer"></span> elapsed</p></div><button id="stop" type="button" class="stop-button" disabled>Stop recording</button>
@@ -80,7 +81,8 @@
           </div>
           <label class="overview-question" for="overview-question">Ask about this project</label>
           <textarea id="overview-question" rows="4" maxlength="8000" required aria-describedby="overview-help" placeholder="What did the team work on, and what is still blocked?"></textarea>
-          <button type="submit" id="overview-generate">Ask</button>
+          <p id="overview-destination" class="muted" role="status"></p>
+          <button type="submit" id="overview-generate" disabled>Ask</button>
         </fieldset>
         <p id="overview-help" class="muted">Each question uses saved meeting summaries for the selected period and is sent to your configured AI provider. Previous questions are not included.</p>
       </form>
@@ -103,6 +105,11 @@
     <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
     <p id="meeting-meta" class="muted"></p>
     <p id="meeting-automation" class="muted" role="status" hidden></p>
+    <details id="automation-history" hidden>
+      <summary>Automation history</summary>
+      <p class="muted"></p>
+      <ol></ol>
+    </details>
     <div id="meeting-project-area" hidden>
       <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
       <p id="meeting-project-inherited" hidden>
@@ -119,7 +126,10 @@
       <button id="meeting-tab-summary" role="tab" aria-selected="false" aria-controls="meeting-panel-summary" tabindex="-1">Summary</button>
     </nav>
     <div id="meeting-player" class="meeting-player" hidden><label for="meeting-audio">Meeting audio</label><audio id="meeting-audio" controls preload="metadata"></audio></div>
-    <section id="meeting-panel-recording" role="tabpanel" aria-labelledby="meeting-tab-recording"><h2>Recording files</h2><div id="meeting-files" class="meeting-files"></div></section>
+    <section id="meeting-panel-recording" role="tabpanel" aria-labelledby="meeting-tab-recording"><h2>Recording files</h2><div id="meeting-files" class="meeting-files"></div>
+      <button id="meeting-storage-check" type="button" class="secondary">Check storage usage</button>
+      <p class="muted" id="meeting-storage-usage" role="status"></p>
+    </section>
     <section id="meeting-panel-transcription" role="tabpanel" aria-labelledby="meeting-tab-transcription" hidden>
       <h2>Transcription</h2>
       <p id="transcription-status" class="muted" role="status" aria-live="polite"></p>
@@ -140,11 +150,12 @@
     <section id="meeting-panel-summary" role="tabpanel" aria-labelledby="meeting-tab-summary" hidden>
       <h2>Meeting summary</h2>
       <p id="summary-provider" class="muted"></p>
+      <p id="summary-sources" class="muted" hidden></p>
       <p id="summary-status" class="muted" role="status" aria-live="polite">Loading summary…</p>
       <p id="summary-instructions-origin" class="muted"></p>
       <details id="summary-next-instructions" class="summary-used-instructions" hidden><summary>Instructions (prompt) for next generation</summary><pre id="summary-next-prompt" tabindex="0" role="region" aria-label="Instructions (prompt) for next generation"></pre></details>
       <button id="summary-edit-prompt" type="button" class="secondary" hidden>Edit instructions (prompt)</button>
-      <p class="muted">Generate a summary from the saved transcript using this meeting's instructions. Sends transcript text and instructions to your selected AI provider. Long meetings may require multiple requests. Provider charges may apply; processing continues when you leave this page.</p>
+      <p class="muted">Your AI provider receives the transcript, instructions and additional data from the listed sources as space allows. Long meetings may require multiple requests. Provider charges may apply; processing continues when you leave this page.</p>
       <div class="actions summary-controls"><button id="summary-submit" type="button" disabled>Generate summary</button><a id="summary-settings" href="#settings" hidden>Configure AI in Settings</a></div>
       <p id="summary-feedback" role="status" aria-live="polite"></p>
       <p id="summary-previous" class="muted" hidden>Previous successful summary</p>
@@ -290,7 +301,12 @@
     </form>
     <section class="integration-settings settings-card storage-settings" data-settings-section="storage" aria-labelledby="storage-title" hidden>
       <h2 id="storage-title">Storage</h2>
-      <p class="muted">Free up space by deleting recording media. Meetings, transcripts, and summaries are kept. Deletion also affects Meeting Analyzer if it shares this storage.</p>
+      <section class="ai-provider-card storage-card storage-usage" aria-labelledby="storage-usage-title">
+        <h3 id="storage-usage-title">Disk usage</h3>
+        <dl id="storage-usage-values" hidden></dl>
+        <div class="actions"><button type="button" class="secondary" id="storage-usage-refresh">Check disk usage</button></div>
+        <p class="muted" id="storage-usage-feedback" role="status"></p>
+      </section>
       <div class="storage-grid">
         <form id="storage-manual" class="ai-provider-card storage-card" aria-labelledby="storage-manual-title">
           <h3 id="storage-manual-title">Manual cleanup</h3>
@@ -324,6 +340,12 @@
           <p class="muted" id="storage-schedule" role="status"></p>
           <p id="storage-automatic-feedback" role="status"></p>
         </form>
+        <section class="ai-provider-card storage-card" aria-labelledby="storage-recovery-title">
+          <h3 id="storage-recovery-title">Recovery chunks</h3>
+          <p>Remove redundant chunks from completed recordings. Confirmed cleanup verifies the final audio and protects it from media cleanup.</p>
+          <div class="actions"><button type="button" id="storage-recovery-preview">Preview recovery cleanup</button></div>
+          <p class="muted" id="storage-recovery-feedback" role="status"></p>
+        </section>
       </div>
       <dialog id="storage-preview" class="storage-preview" aria-labelledby="storage-preview-title">
         <h2 id="storage-preview-title"></h2>
@@ -483,6 +505,7 @@
           <div id="record-preset-buttons"></div>
           <p id="record-preset-feedback" class="error" role="status" hidden></p>
         </fieldset>
+        <p class="muted" id="record-space" role="status"></p>
         <p id="record-notice" role="status" aria-live="polite" hidden></p>
         <form id="join">
           <label

@@ -20,7 +20,17 @@ export async function providerSettingsRoutes(context: RouteContext): Promise<boo
         else if (id && req.method === 'PUT') json(200, compatibleModels.save(id, await body()));
         else if (id && req.method === 'DELETE') {
             await body();
-            if (ai.metadata().provider === id)
+            const selected = ai.metadata().provider === id;
+            const rules = options.scheduler?.list() ?? [];
+            const usesImages = (rule: typeof rules[number]) =>
+                rule.automation?.steps.some(step => step.id === 'ai-screen-analysis:analyze');
+            const imageDependency = rules.some(usesImages) && context.imageProvider() === id;
+            const dependent = rules.filter(rule => rule.summaryModel?.provider === id ||
+                (selected && !rule.summaryModel) || (imageDependency && usesImages(rule)));
+            if (dependent.length)
+                throw new AppError(409, 'Change the summary or image model before removal. Dependent schedules: ' +
+                    dependent.map(rule => rule.name + ' (' + rule.id + ')').join(', '));
+            if (selected)
                 throw new AppError(409, 'Select another summary provider before removing this model.');
             compatibleModels.remove(id);
             res.writeHead(204).end();

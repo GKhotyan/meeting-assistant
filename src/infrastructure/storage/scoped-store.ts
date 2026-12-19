@@ -1,6 +1,12 @@
-import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, lstatSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { unlinkSync, mkdirSync, lstatSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { readJsonFile } from '../../core/read-file';
+import { syncDirectory, writeJsonAtomic } from '../../core/write-json';
+
+const maxBytes = 1024 * 1024;
+// Only the lowercase UUIDv4 suffix produced by writeJsonAtomic.
+const temporaryName = /^(.+\.json)\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+
 /** Trusted root, fixed relative segments; reject symlinks at every descendant. Single-process writer. */
 export class ScopedStore {
     constructor(private root: string) { }
@@ -17,33 +23,35 @@ export class ScopedStore {
     }
     read(parts: string[]): unknown {
         const path = this.path(parts);
-        let fd: number | undefined;
         try {
-            fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-            const stat = fstatSync(fd);
-            if (!stat.isFile() || stat.size > 1024 * 1024)
-                throw Error('Invalid stored data');
-            return JSON.parse(readFileSync(fd, 'utf8'));
-        }
-        catch (e) {
-            if ((e as NodeJS.ErrnoException).code === 'ENOENT')
-                return undefined;
+            return readJsonFile(path, maxBytes);
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
             throw e;
-        }
-        finally {
-            if (fd !== undefined)
-                closeSync(fd);
         }
     }
     /** Validate the entire selection before unlinking. Missing files are already clean. */
     removeFiles(files: string[][]) {
-        const paths: string[] = [];
+        const directories = new Map<string, Set<string>>();
         for (const parts of files) {
             const path = this.path(parts);
-            const stat = lstatSync(path, { throwIfNoEntry: false });
-            if (!stat) continue;
-            if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe storage file');
-            paths.push(path);
+            const directory = dirname(path);
+            if (!directories.has(directory)) directories.set(directory, new Set());
+            directories.get(directory)!.add(basename(path));
+        }
+        const paths: string[] = [];
+        for (const [directory, keys] of directories) {
+            if (!lstatSync(directory, { throwIfNoEntry: false })) continue;
+            for (const name of readdirSync(directory)) {
+                if (!keys.has(name)) {
+                    const match = temporaryName.exec(name);
+                    if (!match || !keys.has(match[1])) continue;
+                }
+                const path = join(directory, name);
+                const stat = lstatSync(path);
+                if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe storage file');
+                paths.push(path);
+            }
         }
         for (const path of paths) {
             try { unlinkSync(path); }
@@ -52,24 +60,13 @@ export class ScopedStore {
             }
         }
     }
-    write(parts: string[], value: unknown) {
-        const text = JSON.stringify(value);
-        if (text === undefined || Buffer.byteLength(text) > 1024 * 1024)
-            throw Error('Stored data exceeds limit');
+    write(parts: string[], value: unknown, durable = false) {
         for (let i = 1; i < parts.length; i++) {
             const dir = this.path(parts.slice(0, i));
             mkdirSync(dir, { recursive: true, mode: 0o700 });
         }
-        const path = this.path(parts), tmp = path + '.' + randomUUID() + '.tmp';
-        try {
-            writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
-            renameSync(tmp, path);
-        }
-        finally {
-            try {
-                unlinkSync(tmp);
-            }
-            catch { }
-        }
+        writeJsonAtomic(this.path(parts), value, { compact: true, maxBytes, durable });
+        // Persist the directory entries for the plugin namespace too, including on retry.
+        if (durable) for (let i = parts.length - 2; i >= 0; i--) syncDirectory(this.path(parts.slice(0, i)));
     }
 }

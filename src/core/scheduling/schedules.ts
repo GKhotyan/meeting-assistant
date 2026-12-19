@@ -1,5 +1,8 @@
+import { PublishedWriteError, writeJsonAtomic } from '../write-json';
+import { readOptionalJsonFile } from '../read-file';
+import { loadConfiguration, restoreAndRestart } from '../configuration-load';
 import { Projects } from '../projects/projects';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseAutomation, type AutomationConfig } from '../automation/workflow';
@@ -8,6 +11,8 @@ import { parseSummaryModel, type SummaryModelSelection } from "../summary/instru
 import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
 import { AppError, type RecordingMode } from "../meetings/types";
+
+const maxBytes = 32 * 1024 * 1024;
 export interface ScheduleInput {
     projectId?: string | null;
     botName?: string;
@@ -23,6 +28,7 @@ export interface ScheduleInput {
     enabled?: boolean;
 }
 export interface Schedule extends ScheduleInput {
+    revision?: string;
     botName: string;
     summaryPrompt: string;
     id: string;
@@ -102,9 +108,40 @@ function validate(value: ScheduleInput): ScheduleInput & {
         time: value.time, timeZone, recordingMode: input.recordingMode!, enabled: value.enabled ?? true,
     };
 }
+
+function storedSchedules(value: unknown): Schedule[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) throw Error();
+    const ids = new Set<string>();
+    return value.map((rule: Schedule) => {
+        if (typeof rule?.id !== 'string' || !/^[a-zA-Z0-9-]+$/.test(rule.id) || ids.has(rule.id) ||
+            typeof rule.meetingUrl !== 'string' || (rule.timeZone !== undefined && typeof rule.timeZone !== 'string') ||
+            (rule.projectId != null && typeof rule.projectId !== 'string') ||
+            (rule.revision !== undefined && typeof rule.revision !== 'string') ||
+            (rule.nextRunAt !== undefined && typeof rule.nextRunAt !== 'string'))
+            throw Error();
+        const { id, projectId, revision, nextRunAt, lastRun } = rule;
+        if (lastRun !== undefined && (!lastRun || !['starting', 'started', 'skipped', 'failed'].includes(lastRun.status) ||
+            typeof lastRun.scheduledAt !== 'string' || !Number.isFinite(Date.parse(lastRun.scheduledAt)) ||
+            (lastRun.sessionId !== undefined && typeof lastRun.sessionId !== 'string') ||
+            (lastRun.reason !== undefined && typeof lastRun.reason !== 'string')))
+            throw Error();
+        ids.add(id);
+        const run = lastRun && { status: lastRun.status, scheduledAt: lastRun.scheduledAt,
+            sessionId: lastRun.sessionId, reason: lastRun.reason };
+        return { id, projectId, revision, nextRunAt, lastRun: run, ...validate(rule) };
+    });
+}
+
+export function readSchedules(root: string) {
+    return loadConfiguration({ file: 'schedules.json', subsystem: 'Scheduler', recovery: restoreAndRestart },
+        () => readOptionalJsonFile(join(root, 'schedules.json'), maxBytes), storedSchedules);
+}
+
 export class Scheduler {
     private projects: Projects;
     private rules: Schedule[];
+    private stopped = false;
     private timer?: ReturnType<typeof setInterval>;
     private running?: Promise<void>;
     private file: string;
@@ -117,13 +154,12 @@ export class Scheduler {
             id: string;
         }>;
         associateSchedule?(sessionId: string, scheduleId: string, purpose: "legacy-summary"): void;
-    }, private now: () => Date = () => new Date()) {
+    }, private now: () => Date = () => new Date(), rules = readSchedules(root)) {
         mkdirSync(root, { recursive: true });
         this.projects = controller.projects ?? new Projects(root);
         this.file = join(root, "schedules.json");
-        this.rules = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : [];
+        this.rules = rules;
         for (const rule of this.rules) {
-            Object.assign(rule, validate(rule));
             if (rule.lastRun?.status === "started" && rule.lastRun.sessionId)
                 this.controller.associateSchedule?.(rule.lastRun.sessionId, rule.id, "legacy-summary");
             if (rule.lastRun?.status === "starting") {
@@ -132,9 +168,8 @@ export class Scheduler {
             }
         }
     }
-    private save() {
-        writeFileSync(this.file + ".tmp", JSON.stringify(this.rules, null, 2), { mode: 0o600 });
-        renameSync(this.file + ".tmp", this.file);
+    private save(durable = false) {
+        writeJsonAtomic(this.file, this.rules, { maxBytes, durable });
     }
     projectRule(id?: string) {
         const rule = id && this.rules.find(r => r.id === id);
@@ -143,7 +178,7 @@ export class Scheduler {
     list(): Schedule[] { return structuredClone(this.rules); }
     create(input: ScheduleInput): Schedule {
         const value = validate(input);
-        const rule: Schedule = { ...value, id: randomUUID(),
+        const rule: Schedule = { ...value, id: randomUUID(), revision: randomUUID(),
             ...(input.projectId !== undefined ? { projectId: this.projects.assignment(input.projectId) } : {}),
             nextRunAt: value.enabled ? nextOccurrence(value, this.now()) : undefined };
         this.rules.push(rule);
@@ -174,7 +209,7 @@ export class Scheduler {
         const value = validate({ ...old, ...input });
         const changed = !old.enabled || old.time !== value.time || old.timeZone !== value.timeZone ||
             JSON.stringify(old.weekdays) !== JSON.stringify(value.weekdays);
-        const rule: Schedule = { ...old, ...value,
+        const rule: Schedule = { ...old, ...value, revision: randomUUID(),
             ...(input.projectId !== undefined && input.projectId !== old.projectId
                 ? { projectId: this.projects.assignment(input.projectId) } : {}),
             nextRunAt: !value.enabled ? undefined : changed ? nextOccurrence(value, this.now()) : old.nextRunAt };
@@ -210,10 +245,15 @@ export class Scheduler {
     }
     private async runDue() {
         for (const rule of [...this.rules]) {
+            if (this.stopped) return;
             if (!this.rules.includes(rule) || !rule.enabled || !rule.nextRunAt)
                 continue;
             const now = this.now();
             const scheduled = Date.parse(rule.nextRunAt);
+            if (typeof rule.nextRunAt !== "string" || !Number.isFinite(scheduled)) {
+                console.warn("Skipping schedule with invalid nextRunAt");
+                continue;
+            }
             if (scheduled > now.getTime())
                 continue;
             const missed = now.getTime() - scheduled >= 60000;
@@ -224,9 +264,10 @@ export class Scheduler {
             rule.nextRunAt = nextOccurrence(rule, now);
             // Persist the claim before spawning a worker. Never retry an uncertain launch on restart.
             try {
-                this.save();
+                this.save(!missed);
             }
             catch (e) {
+                if (e instanceof PublishedWriteError) throw e;
                 rule.lastRun = previousRun;
                 rule.nextRunAt = previousNext;
                 throw e;
@@ -251,12 +292,14 @@ export class Scheduler {
     start() {
         if (this.timer)
             return;
+        this.stopped = false;
         const poll = () => { void this.tick().catch(() => console.error("Scheduler could not persist or process scheduled meetings")); };
         this.timer = setInterval(poll, 10000);
         this.timer.unref();
         poll();
     }
     async stop() {
+        this.stopped = true;
         clearInterval(this.timer);
         this.timer = undefined;
         await this.running;

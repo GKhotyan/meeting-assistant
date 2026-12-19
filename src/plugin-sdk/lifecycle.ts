@@ -7,6 +7,12 @@ import type { PlannedAutomationStep, PluginAutomationStep } from './automation';
 /** A route conflict with a message safe to display to the caller. */
 export class PluginRouteConflict extends Error {}
 
+export class ImageRequestError extends PluginRouteConflict {
+    constructor(message: string, readonly outcome: 'failed' | 'unknown', readonly isTimeout: boolean) {
+        super(message);
+    }
+}
+
 export interface MeetingPluginRoute {
     /** Fixed endpoint for a validated meeting. GET is read-only. POST requires an empty JSON object by default. */
     path: string;

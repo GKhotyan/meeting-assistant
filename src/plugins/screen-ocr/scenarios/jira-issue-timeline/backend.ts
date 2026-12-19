@@ -51,7 +51,7 @@ function python(args: string[], signal: AbortSignal, progress?: (processed: numb
     });
 }
 
-async function analyze(frames: readonly ReadyScreenshot[], signal: AbortSignal, progress: (processed: number, total: number) => void) {
+async function analyze(frames: readonly ReadyScreenshot[], signal: AbortSignal, progress: (processed: number, total: number) => void, stopping?: AbortSignal) {
     const directory = await mkdtemp(join(tmpdir(), 'screen-ocr-'));
     try {
         for (const frame of frames) {
@@ -63,6 +63,7 @@ async function analyze(frames: readonly ReadyScreenshot[], signal: AbortSignal, 
             const sidecar = frame.readSidecar();
             if (sidecar !== undefined) await writeFile(path + '.json', sidecar, { flag: 'wx', mode: 0o600 });
         }
+        stopping?.throwIfAborted();
         const result: unknown = JSON.parse(await python([directory], signal, progress));
         if (!isJiraTimelineReport(result)) throw new InvalidOcrReport();
         return result;
@@ -95,6 +96,7 @@ export function createJiraTimeline(onActivity?: (id: string, busy: boolean) => v
         if (running) return { status: status(context, id, true) };
         const available = await probe(signal, true);
         signal.throwIfAborted();
+        context.stopping?.throwIfAborted();
         if (current !== activation || !available || running) return { status: status(context, id, available) };
         const frames = context.screenshots?.list(id) ?? [];
         if (!frames.length) return { status: { ...status(context, id, true), status: 'no-frames' } };
@@ -105,7 +107,7 @@ export function createJiraTimeline(onActivity?: (id: string, busy: boolean) => v
         const done = analyze(frames, jobSignal, (processed, total) => {
             if (total === progress.total && processed >= progress.processed && processed <= total)
                 progress.processed = processed;
-        }).then(result => {
+        }, context.stopping).then(result => {
             jobSignal.throwIfAborted();
             context.storage.write(jiraTimelineReportKey(id), result);
             return result;

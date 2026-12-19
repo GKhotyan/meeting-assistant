@@ -60,11 +60,18 @@ test('stop during the polling interval closes the browser without expiring the a
   await assert.rejects(task,{name:'AbortError'});
   assert.equal(f.closed(),1);assert.deepEqual(f.settings.session(),state);
 });
-test('rejected credentials stop recovery immediately',async()=>{
+test('rejected recovery credentials stop the attempt and remain saved for a later recovery',async()=>{
   const f=fixture();f.driver.verify=async()=>false;
   f.driver.problem=async()=> 'Zoom did not accept the credentials.';
-  await assert.rejects(recoverZoomSession(f.settings,f.signal.signal,async()=>f.driver,undefined,{pollMs:1,timeoutMs:1000}),/Settings/);
-  assert.equal(f.closed(),1);assert.equal(f.submissions(),1);
+  for (const attempt of [1, 2]) {
+    await assert.rejects(recoverZoomSession(f.settings,f.signal.signal,async()=>f.driver,undefined,{pollMs:1,timeoutMs:1000}),/Settings/);
+    assert.equal(f.closed(),attempt);
+    assert.equal(f.submissions(),attempt);
+    assert.equal(f.settings.metadata().status,'sign_in_required');
+    assert.equal(f.settings.recoveryAccount()?.password,'private-password');
+  }
+  f.settings.disconnect();
+  assert.equal(f.settings.recoveryAccount(),undefined);
 });
 test('recovery diagnostics report a safe stage without raw browser error contents',async(t)=>{
   const f=fixture();const lines:unknown[][]=[];

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { addAbortSignal } from 'node:stream';
 import { PluginRouteConflict, type ContextFragment, type PluginContext, type ReadyScreenshot } from '../../../plugin-sdk';
+import type { AnalysisStatistics } from '../request-policy';
 import { createScenario, scenarioStorageKey, type RunCheckpoint } from '../scenario';
 import { buildJiraTimeline, captureTiming, hasOriginalCaptureSequence, legacyJiraTimeline, type CaptureTiming, type JiraDetection, type JiraTimeline } from './jira-timeline';
 
@@ -20,7 +21,7 @@ const maxImageBytes = 8 * 1024 * 1024;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 // Screen OCR uses the upper 30% for the address bar and issue header.
 const cropFilter = 'crop=iw:max(1\\,floor(ih*0.3)):0:0:exact=1';
-const analysisFingerprint = createHash('sha256').update(JSON.stringify([1, instructions, cropFilter])).digest('hex');
+export const analysisFingerprint = createHash('sha256').update(JSON.stringify([1, instructions, cropFilter])).digest('hex');
 
 async function readImage(frame: ReadyScreenshot, signal: AbortSignal): Promise<Buffer> {
     const chunks: Buffer[] = [];
@@ -123,7 +124,9 @@ interface JiraReport {
     name: string;
     model: string;
     screenshots: number;
+    /** Historical unique-image count, retained for consumers of old reports. */
     requests: number;
+    statistics?: AnalysisStatistics;
     duplicates?: { screenshots: number; crops: number };
     detections: JiraDetection[];
     timeline?: JiraTimeline;
@@ -161,8 +164,9 @@ function presentReport(result: JiraReport, screenshots: readonly ReadyScreenshot
 }
 
 export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => void) {
-    const scenario = createScenario<JiraReport>(jiraIssueKeysScenario, async (frames, model, signal, processed, checkpoint) => {
+    const scenario = createScenario<JiraReport>(jiraIssueKeysScenario, async (frames, model, signal, processed, checkpoint, budget) => {
         const saved = screenshotCheckpoints(checkpoint);
+        const { statistics } = budget;
         const screenshotResults = new Map<string, string | null>();
         const headerResults = new Map<string, string | null>();
         const duplicates = { screenshots: 0, crops: 0 };
@@ -181,16 +185,20 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
                     const headerDigest = createHash('sha256').update('jira-header\0').update(bytes).digest('hex');
                     key = headerResults.get(headerDigest);
                     if (key === undefined) {
+                        statistics.uniqueImages++;
                         key = saved.read(headerDigest);
                         if (key === undefined) {
                             key = saved.read(digest);
-                            if (key === undefined)
-                                key = parseIssueKey(await model.analyze({ bytes, mime: 'image/jpeg' }, instructions, signal));
+                            if (key === undefined) {
+                                key = await budget.request(beforeRequest =>
+                                    model.analyze({ bytes, mime: 'image/jpeg' }, instructions, signal, beforeRequest), parseIssueKey, signal);
+                            } else statistics.checkpointHits++;
                             saved.save(headerDigest, key);
-                        }
+                        } else statistics.checkpointHits++;
                         headerResults.set(headerDigest, key);
                     } else {
                         duplicates.crops++;
+                        statistics.cacheHits++;
                     }
                 } catch (error) {
                     if (error instanceof PluginRouteConflict)
@@ -200,6 +208,7 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
                 screenshotResults.set(digest, key);
             } else {
                 duplicates.screenshots++;
+                statistics.cacheHits++;
             }
             signal.throwIfAborted();
             const timing = captureTiming(frame);
@@ -215,7 +224,7 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
         const issues = Array.from(detections, ([issueKey, frames]) => ({ issueKey, frames }));
         return {
             provider: model.id, name: model.name, model: model.model,
-            screenshots: frames.length, requests: headerResults.size, duplicates,
+            screenshots: frames.length, requests: headerResults.size, duplicates, statistics: { ...statistics },
             detections: issues, timeline: buildJiraTimeline(issues, timings),
         };
     }, onActivity, (context, meetingId, result) => presentReport(result, context.screenshots?.list(meetingId) ?? []));

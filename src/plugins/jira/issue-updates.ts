@@ -33,9 +33,11 @@ export interface JiraIssueUpdatePlan extends JiraIssueUpdateDraft {
 
 type Sources = ReturnType<ReturnType<typeof createMeetingIssues>['savedSources']>;
 type Source = Sources[number];
-type State = { version: string } & (
-    { status: 'running' } | { status: 'failed'; error: string } | { status: 'completed'; draft: JiraIssueUpdateDraft }
-);
+type Completed = { status: 'completed'; version: string; draft: JiraIssueUpdateDraft };
+// Keep one successful snapshot, never a chain of previous attempts.
+type State = Completed | ({ version: string; previous?: Completed } & (
+    { status: 'running' } | { status: 'failed' | 'interrupted'; error: string }
+));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const draftKey = (meetingId: string, sourceId: string) => 'issue-update-draft-' + digest(JSON.stringify([meetingId, sourceId]));
 const instructions = `Compare the saved meeting summary with the supplied Jira issue titles, statuses, and descriptions.
@@ -82,15 +84,22 @@ function parseDraft(text: string, input: DraftInput): JiraIssueUpdateDraft['issu
 
 export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingIssues>, 'savedSources'>,
     onActivity?: (id: string, busy: boolean) => void) {
+    const interrupted = 'Preview preparation was interrupted. The provider may have processed and charged for the request. No automatic retry was made.';
     let active: { key: string; abort: AbortController; done: Promise<void> } | undefined;
 
     function saved(context: PluginContext, key: string, version?: string) {
         const state = context.storage.read(key) as State | undefined;
-        if (state?.status === 'completed' && state.version !== version) return { status: 'stale', draft: state.draft } as const;
-        if (!state || state.version !== version) return;
-        if (state.status === 'running' && active?.key !== key)
-            return { status: 'failed', error: 'Preview preparation was interrupted. You can try again.' } as const;
-        return state;
+        const previous = state?.status === 'completed' ? state : state?.previous;
+        const stale = !!previous && previous.version !== version;
+        const result = { previous, stale, draft: version ? previous?.draft : undefined };
+        if (previous && !stale) return { ...result, status: 'completed' };
+        if (state?.status === 'running' && state.version === version) {
+            if (active?.key === key) return { ...result, status: 'running' };
+            return { ...result, status: 'failed', error: interrupted };
+        }
+        if ((state?.status === 'failed' || state?.status === 'interrupted') && state.version === version)
+            return { ...result, status: 'failed', error: state.error };
+        return { ...result, status: stale ? 'stale' : 'idle' };
     }
 
     function status(context: PluginContext, meetingId: string) {
@@ -105,10 +114,9 @@ export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingI
                 formVersion: input?.issues.length && target?.selection
                     ? formVersion(meetingId, source.id, input, target.selection) : undefined,
                 skipped: input?.skipped ?? 0,
-                status: state?.status ?? 'idle',
-                stale: state?.status === 'stale',
-                ...((state?.status === 'completed' || (state?.status === 'stale' && input)) && { draft: state.draft }),
-                ...(state?.status === 'failed' && { error: state.error }),
+                status: state.status, stale: state.stale,
+                ...(state.draft && { draft: state.draft }),
+                ...('error' in state && { error: state.error }),
             };
         });
         const destination = target && { endpoint: target.endpoint, model: target.model, confirmation: target.confirmation };
@@ -138,7 +146,8 @@ export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingI
         };
         const { input, target } = checkForm();
         const key = draftKey(meetingId, sourceId);
-        if (saved(context, key, input.version)?.status === 'completed') return status(context, meetingId);
+        const { previous, stale } = saved(context, key, input.version);
+        if (previous && !stale) return status(context, meetingId);
         if (active) throw new PluginRouteConflict('A Jira update preview is already being prepared.');
         if (confirmation !== target.confirmation)
             throw new PluginRouteConflict('Reload the preview and confirm the current AI destination.');
@@ -150,10 +159,14 @@ export function createIssueUpdates(issues: Pick<ReturnType<typeof createMeetingI
         const fail = (error: unknown) => {
             const message = error instanceof PluginRouteConflict ? error.message :
                 'The Jira update preview could not finish. Check AI settings and try again.';
-            try { save({ version, status: 'failed', error: message }); }
+            try {
+                save(context.stopping?.aborted
+                    ? { version, previous, status: 'interrupted', error: interrupted }
+                    : { version, previous, status: 'failed', error: message });
+            }
             catch { context.log('operation-failed'); }
         };
-        save({ version, status: 'running' });
+        save({ version, previous, status: 'running' });
         let response: Promise<string>;
         try {
             checkForm();

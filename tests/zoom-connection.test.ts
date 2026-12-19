@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ZoomConnection, LoginDriver } from '../src/providers/meeting/zoom/connection';
@@ -159,3 +159,60 @@ for (const valid of [false, true]) {
     });
   }
 }
+
+for (const stage of ['factory', 'verify', 'state'] as const) {
+  test(`D10 a late ${stage} error preserves the recovered account`, async () => {
+    const dir = root(), settings = new ZoomSettings(dir), d = driver(true);
+    settings.save('bot@example.com', state, 'secret');
+    const original = settings.recoveryAccount()!;
+    const recovered = structuredClone(state);
+    recovered.cookies[0].value = 'fresh';
+    const started = Promise.withResolvers<void>();
+    const failure = Promise.withResolvers<never>();
+    const failLater = () => {
+      started.resolve();
+      return failure.promise;
+    };
+    if (stage === 'verify') d.verify = failLater;
+    if (stage === 'state') d.state = failLater;
+    const service = new ZoomConnection(dir, async () => stage === 'factory' ? failLater() : d);
+    service.check();
+    await started.promise;
+    assert.equal(settings.saveRecovered(original, recovered), true);
+    failure.reject(Error('Browser unavailable'));
+    await new Promise(resolve => setImmediate(resolve));
+    if (stage !== 'factory') assert.equal(d.closed, true);
+    assert.equal(service.metadata().status, 'connected');
+    assert.deepEqual(settings.session(), recovered);
+  });
+}
+
+test('D10 a failed check of the current revision reports an error', async () => {
+  const dir = root(), d = driver(true);
+  new ZoomSettings(dir).save('bot@example.com', state);
+  d.verify = async () => { throw Error('Browser unavailable'); };
+  const service = new ZoomConnection(dir, async () => d);
+  service.check();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(d.closed, true);
+  assert.equal(service.metadata().status, 'error');
+});
+
+test('D10 an unreadable account during check remains an error', async () => {
+  const dir = root(), d = driver(true);
+  new ZoomSettings(dir).save('bot@example.com', state);
+  const file = join(dir, 'settings', 'api-keys.json');
+  const saved = readFileSync(file);
+  d.verify = async () => {
+    writeFileSync(file, 'damaged');
+    return true;
+  };
+  const service = new ZoomConnection(dir, async () => d);
+  service.check();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(d.closed, true);
+  assert.throws(() => service.metadata(), /Cannot decrypt credentials/);
+  assert.equal(readFileSync(file, 'utf8'), 'damaged');
+  writeFileSync(file, saved);
+  assert.equal(service.metadata().status, 'error');
+});

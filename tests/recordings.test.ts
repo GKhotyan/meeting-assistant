@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -30,9 +30,11 @@ test("audio finalization preserves ordered chunks including the final short tail
   w.append(1, data.subarray(200, -50));
   w.append(2, data.subarray(-50));
   w.append(3, Buffer.alloc(0));
+  assert.equal(statSync(join(root, "audio-parts", "000000.webm")).mode & 0o777, 0o600);
   const out = await w.finalize();
   assert.equal(out.name, "audio.webm");
   assert.equal(out.status, "ready");
+  assert.equal(statSync(join(root, out.name)).mode & 0o777, 0o600);
   assert.equal(existsSync(join(root, "audio-stream.partial.webm")), false);
   const probe = JSON.parse(
     execFileSync(
@@ -81,8 +83,10 @@ test("screen recorder stops gracefully with a playable silent MP4", async () => 
   const r = await recordScreen(root, {
     inputArgs: ["-re", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15"],
   });
+  assert.equal(statSync(join(root, "screen.partial.mp4")).mode & 0o777, 0o600);
   await new Promise((r) => setTimeout(r, 550));
   const out = await r.stop();
+  assert.equal(statSync(join(root, out.name)).mode & 0o777, 0o600);
   const probe = JSON.parse(
     execFileSync(
       "ffprobe",
@@ -99,6 +103,7 @@ test("screen recorder stops gracefully with a playable silent MP4", async () => 
     ),
   );
   assert.equal(out.status, "ready");
+  assert.equal(statSync(join(root, out.name)).mode & 0o777, 0o600);
   assert.deepEqual(
     probe.streams.map((s: any) => s.codec_type),
     ["video"],

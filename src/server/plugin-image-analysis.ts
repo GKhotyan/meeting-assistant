@@ -1,12 +1,12 @@
+import { untilCancelled } from '../core/work-lifecycle';
 import { createHmac, randomBytes } from 'node:crypto';
 import type { AISettings } from '../infrastructure/settings/ai';
-import type { CompatibleModelSettings } from '../infrastructure/settings/compatible-models';
-import { PluginRouteConflict, type ImageAnalysis, type ImageAnalysisModel } from '../plugin-sdk';
+import { isCompatibleModelId } from '../infrastructure/settings/compatible-models';
+import { ImageRequestError, PluginRouteConflict, type ImageAnalysis, type ImageAnalysisModel } from '../plugin-sdk';
 import { ProviderError } from '../providers/errors';
 import type { LLMRegistry } from '../providers/llm/registry';
 
 const imageRequestTimeoutMs = 90000;
-const maxImageRequestAttempts = 3;
 const imageHttpAdvice: Partial<Record<number, string>> = {
     400: 'Check whether the selected model accepts images and the requested output format.',
     401: 'Check the provider API key.',
@@ -26,60 +26,71 @@ function imageProviderFailure(error: ProviderError): string {
     return 'The image model did not return a usable response. Check the provider connection and the selected model.';
 }
 
-export function createPluginImageAnalysis(settings: AISettings, compatibleModels: CompatibleModelSettings, providers: LLMRegistry): ImageAnalysis {
+export function createPluginImageAnalysis(settings: AISettings, providers: LLMRegistry, stopping?: AbortSignal): ImageAnalysis {
     const processKey = randomBytes(32);
-    function models(saved?: Pick<ImageAnalysisModel, 'id' | 'model'>) {
-        const revisions = compatibleModels.connectionRevisions();
-        return Object.entries(settings.metadata().providers).flatMap(([id, selected]) => {
-            if (!selected.configured) return [];
+
+    function* offers(saved?: Pick<ImageAnalysisModel, 'id' | 'model'>, onlyProvider?: string) {
+        for (const [id, selected] of Object.entries(settings.metadata().providers)) {
+            if (!selected.configured || (onlyProvider !== undefined && id !== onlyProvider)) continue;
             const provider = providers.get(id);
+            const apiKey = settings.key(id) || undefined;
+            const destination = provider.destination;
+            // Keep the durable connection identity of legacy compatible profiles.
+            const connectionRevision = destination?.revision ?? (isCompatibleModelId(id) ? id : undefined);
             const candidates = new Set([selected.model, ...(provider.imageModels ?? [])]);
             // Built-in providers can keep a previously selected model when their summary model changes.
             if (provider.imageModels && saved?.id === id) candidates.add(saved.model);
-            return [...candidates].filter(model => provider.supportsImageInput?.(model)).map(model => {
-                const entry = { id, name: provider.name, model };
-                const connectionRevision = revisions.get(id);
+            for (const model of candidates) {
+                if (!provider.supportsImageInput?.(model)) continue;
+                const entry = { id, name: provider.name, model, endpoint: destination?.endpoint };
                 const selection = createHmac('sha256', processKey)
-                    .update(JSON.stringify([entry, connectionRevision])).digest('hex');
-                return { ...entry, selection, connectionRevision };
-            });
-        });
+                    .update(JSON.stringify([entry, connectionRevision, provider.credentialVersion, apiKey])).digest('hex');
+                yield { choice: { ...entry, selection, connectionRevision }, provider, apiKey };
+            }
+        }
     }
+
     return {
-        models,
+        models(saved) {
+            return Array.from(offers(saved), ({ choice }) => choice);
+        },
         prepare(id, selection, model) {
-            const choice = models(model === undefined ? undefined : { id, model })
-                .find(entry => entry.id === id && entry.selection === selection);
-            if (!choice) return undefined;
-            const provider = providers.get(id);
-            const apiKey = settings.key(id) || undefined;
+            const offer = Array.from(offers(model === undefined ? undefined : { id, model }, id))
+                .find(({ choice }) => choice.selection === selection);
+            if (!offer) return undefined;
+            const { choice, provider, apiKey } = offer;
             return {
                 id, name: choice.name, model: choice.model,
-                async analyze(image, instructions, signal) {
-                    for (let attempt = 1; attempt <= maxImageRequestAttempts; attempt++) {
-                        signal.throwIfAborted();
-                        const timeout = AbortSignal.timeout(imageRequestTimeoutMs);
-                        try {
-                            const result = await provider.generate({
-                                model: choice.model, effort: 'default', apiKey,
-                                signal: AbortSignal.any([signal, timeout]),
-                                messages: [{ role: 'user', content: instructions, image }],
-                                ...(provider.supportsImageJsonOutput?.(choice.model) && { responseFormat: 'json' }),
-                            });
-                            return result.text;
-                        } catch (error) {
-                            signal.throwIfAborted();
-                            if (timeout.aborted) continue;
-                            if (error instanceof ProviderError) {
-                                if (error.code === 'timeout' || error.upstreamStatus === 408 || error.upstreamStatus === 504)
-                                    continue;
-                                const retryNote = attempt === 1 ? ' No automatic retry was made.' : '';
-                                throw new PluginRouteConflict(imageProviderFailure(error) + retryNote);
-                            }
-                            throw error;
-                        }
+                async analyze(image, instructions, signal, beforeRequest) {
+                    signal.throwIfAborted();
+                    stopping?.throwIfAborted();
+                    const timeout = AbortSignal.timeout(imageRequestTimeoutMs);
+                    const requestSignal = AbortSignal.any([signal, timeout]);
+                    try {
+                        const result = await untilCancelled(provider.generate({
+                            model: choice.model, effort: 'default', apiKey, signal: requestSignal,
+                            messages: [{ role: 'user', content: instructions, image }],
+                            ...(provider.supportsImageJsonOutput?.(choice.model) && { responseFormat: 'json' }),
+                            beforeRequest: () => {
+                                stopping?.throwIfAborted();
+                                requestSignal.throwIfAborted();
+                                beforeRequest?.();
+                            },
+                        }), requestSignal);
+                        return result.text;
+                    } catch (error) {
+                        if (error instanceof PluginRouteConflict) throw error;
+                        const failure = error instanceof ProviderError ? error : undefined;
+                        const status = failure?.upstreamStatus;
+                        const isTimeout = !signal.aborted &&
+                            (timeout.aborted || failure?.code === 'timeout' || status === 408 || status === 504);
+                        const unknown = isTimeout || signal.aborted || failure?.outcomeUnknown ||
+                            (status !== undefined && status >= 500);
+                        const message = isTimeout
+                            ? (status === undefined ? 'The image model request timed out.' : `The image model returned HTTP ${status}.`)
+                            : failure ? imageProviderFailure(failure) : 'The image model request could not finish.';
+                        throw new ImageRequestError(message, unknown ? 'unknown' : 'failed', isTimeout);
                     }
-                    throw new PluginRouteConflict('The image model request timed out three times. Select Continue to try this screenshot again.');
                 },
             };
         },

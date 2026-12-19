@@ -27,6 +27,12 @@ export class GigaAMProvider implements STTProvider {
 
     constructor(private readonly address: () => string, private readonly transport?: typeof fetch) {}
 
+    snapshot() {
+        const origin = this.address();
+        if (!origin) throw new ProviderError(this.id, 'configuration', this.configurationHint, 400);
+        return { endpoint: origin + '/v1/transcribe', provider: new GigaAMProvider(() => origin, this.transport) };
+    }
+
     availability() {
         try {
             return { configured: !!this.address() };
@@ -36,7 +42,7 @@ export class GigaAMProvider implements STTProvider {
         }
     }
 
-    private async readiness(origin: string, signal: AbortSignal) {
+    private async readiness(origin: string, signal: AbortSignal, stopping?: AbortSignal) {
         const get = this.transport ?? fetch;
         const health = await get(origin + '/health', { redirect: 'error', signal });
         const engine = await readBoundedJSON(health, 4096);
@@ -44,6 +50,7 @@ export class GigaAMProvider implements STTProvider {
         if (engine.model === 'loading') return { ready: false, message: loading };
         if (engine.model !== model) return { ready: false, message: wrongModel };
 
+        stopping?.throwIfAborted();
         const probe = await get(origin + '/ready', { redirect: 'error', signal });
         const status = await readBoundedJSON(probe, 4096);
         if (probe.ok && status?.status === 'ready') return ready;
@@ -73,7 +80,8 @@ export class GigaAMProvider implements STTProvider {
         const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
         try {
             signal.throwIfAborted();
-            const availability = await this.readiness(origin, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+            const availability = await this.readiness(origin, AbortSignal.any([signal, AbortSignal.timeout(5000)]), input.stopping);
+            input.stopping?.throwIfAborted();
             if (!availability.ready) throw new ProviderError(this.id, 'request', availability.message);
             const query = new URLSearchParams({ variant, segments: 'true', diarization: 'false' });
             const target = origin + '/v1/transcribe?' + query;

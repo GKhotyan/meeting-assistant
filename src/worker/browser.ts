@@ -1,3 +1,4 @@
+import { chromiumEnvironment } from "../infrastructure/recording-environment";
 import type { ZoomState } from "../infrastructure/settings/zoom-settings";
 import { hydrateSession, verifyContext } from "../providers/meeting/zoom/authentication";
 import { AdmissionError } from "../../third-party/vexa/join/shared/admission";
@@ -12,6 +13,7 @@ export async function launchZoomBrowser(state?: ZoomState, onAuthFailure?: (page
   try {
     const { context, page } = owned = await launchPersistentBrowser({
       dataDir: profile.path,
+      env: chromiumEnvironment(),
       args: [...getAuthenticatedBrowserArgs(), ...getJoinBrowserArgs().filter(arg => !state || arg !== "--incognito")],
     });
     if (state) {
