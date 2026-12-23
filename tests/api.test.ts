@@ -575,6 +575,130 @@ test("named folder recordings download and delete through UUID API routes after 
   } finally { await restored?.close(); await a.close(); }
 });
 
+test("manual recordings from a reviewed schedule inherit automation and summary settings and keep their own project", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ea-preset-"));
+  const meetingUrl = "https://zoom.us/j/12345678901";
+  const summaryModel = { provider: "zai", model: "glm-5.3-flash", effort: "low" };
+  writeFileSync(join(root, "schedules.json"), JSON.stringify([{
+    id: "weekly", name: "Weekly", meetingUrl, botName: "Notes", recordingMode: "video",
+    enabled: false, weekdays: [1], time: "09:00", timeZone: "UTC",
+    summaryPrompt: "Weekly instructions\nKeep this formatting.", summaryModel,
+    automation: { enabled: true, steps: [{ id: "core:deepgram" }] },
+  }]));
+  let deepgramCalls = 0;
+  const summaries: { host: string; model: string; effort: string; prompt: string }[] = [];
+  const a = await app(undefined, root, undefined, async () => {
+    deepgramCalls++;
+    return Response.json({ results: { channels: [{ alternatives: [{ transcript: "Meeting notes." }] }] } });
+  }, async (url, options) => {
+    const body = JSON.parse(String(options?.body));
+    summaries.push({ host: new URL(String(url)).host, model: body.model, effort: body.reasoning_effort,
+      prompt: body.messages[0].content });
+    return Response.json({ choices: [{ message: { content: "Summary." }, finish_reason: "stop" }] });
+  });
+  const request = (path: string, method = "GET", data?: object) => fetch(a.base + "/api/" + path, {
+    method, headers: { "Content-Type": "application/json" }, body: data && JSON.stringify(data),
+  });
+  const start = (data: object) => request("sessions", "POST", { meetingUrl, botName: "One-off bot", ...data });
+  function finish(id: string) {
+    const worker = a.workers.at(-1);
+    writeFileSync(join(a.c.getSessionDirectory(id), "audio.webm"), "audio");
+    worker.emit("message", { type: "status", status: "recording" });
+    worker.emit("message", { type: "done", files: [
+      { id: "audio", name: "audio.webm", kind: "audio", status: "ready", bytes: 5, startedAtMs: 0 },
+    ] });
+    worker.emit("exit", 0);
+  }
+  try {
+    assert.equal((await request("settings/deepgram", "PUT", { apiKey: "fixture-key" })).status, 200);
+    assert.equal((await request("settings/ai", "PUT", {
+      provider: "zai", model: "glm-5.3", effort: "max", apiKey: "fixture-zai", activate: false,
+    })).status, 200);
+    assert.equal((await start({ scheduleId: "weekly" })).status, 400);
+    assert.equal((await start({ scheduleId: "weekly", scheduleRevision: "old-revision" })).status, 412);
+    const { schedules: [rule] } = await (await request("schedules")).json();
+    assert.ok(rule.revision);
+    const selection = { scheduleId: rule.id, scheduleRevision: rule.revision };
+    assert.equal((await start({ ...selection, meetingUrl: "https://zoom.us/j/12345678902" })).status, 412);
+    assert.equal((await start({ ...selection, scheduleId: "removed" })).status, 412);
+    assert.equal(a.workers.length, 0);
+
+    const project = a.c.projects.create("One-off project");
+    const response = await start({ ...selection, projectId: project.id, recordingMode: "audio",
+      summaryPrompt: "Client draft", summaryModel: { provider: "openai" } });
+    assert.equal(response.status, 201);
+    const session = await response.json();
+    assert.equal(session.scheduleId, rule.id);
+    assert.equal(session.meetingName, rule.name);
+    assert.equal(session.botName, "One-off bot");
+    assert.equal(session.recordingMode, "audio");
+    assert.equal(session.summaryPrompt, rule.summaryPrompt);
+    assert.deepEqual(session.summaryModel, summaryModel);
+    assert.equal(session.projectId, project.id);
+    assert.equal(session.projectFromSchedule, false);
+    const { schedules: [afterStart] } = await (await request("schedules")).json();
+    assert.deepEqual(afterStart, rule);
+    assert.equal(deepgramCalls, 0);
+    assert.equal((await request("schedules/weekly", "PUT", { automation: { enabled: false, steps: [] } })).status, 200);
+
+    finish(session.id);
+    let detail;
+    for (let i = 0; i < 100; i++) {
+      detail = await (await request("sessions/" + session.id)).json();
+      if (detail.automation?.status === "completed" || detail.automation?.status === "failed") break;
+      await delay(10);
+    }
+    assert.equal(detail.automation?.status, "completed", detail.automation?.error);
+    assert.equal(detail.automation.scheduleRevision, rule.revision);
+    assert.deepEqual(detail.automation.completed, ["core:deepgram"]);
+    assert.equal(deepgramCalls, 1);
+    const summaryPath = "sessions/" + session.id + "/summary";
+    const fromTemplate = await (await request(summaryPath)).json();
+    assert.equal(fromTemplate.instructions.promptOrigin, "schedule");
+    assert.equal(fromTemplate.instructions.prompt, rule.summaryPrompt);
+    assert.deepEqual(fromTemplate.instructions.summaryModel, summaryModel);
+    assert.equal((await request("sessions/" + session.id + "/project", "PUT", { projectId: null })).status, 200);
+
+    assert.equal((await start(selection)).status, 412);
+    const { schedules: [disabled] } = await (await request("schedules")).json();
+    for (const data of [{ ...selection, scheduleRevision: disabled.revision }, {}]) {
+      const response = await start(data);
+      assert.equal(response.status, 201);
+      const { id } = await response.json();
+      finish(id);
+      const detail = await (await request("sessions/" + id)).json();
+      assert.equal(detail.automation, undefined);
+      assert.equal(detail.scheduleId, "scheduleId" in data ? rule.id : undefined);
+    }
+    assert.equal(deepgramCalls, 1);
+    assert.equal((await request("schedules/weekly", "DELETE", {})).status, 200);
+    const fromSnapshot = await (await request(summaryPath)).json();
+    assert.equal(fromSnapshot.instructions.promptOrigin, "recording");
+    assert.equal(fromSnapshot.instructions.prompt, rule.summaryPrompt);
+    assert.deepEqual(fromSnapshot.instructions.summaryModel, summaryModel);
+    assert.equal((await request(summaryPath, "POST", { formVersion: fromSnapshot.formVersion })).status, 202);
+    let result;
+    for (let i = 0; i < 100; i++) {
+      result = await (await request(summaryPath)).json();
+      if (result.status !== "processing") break;
+      await delay(10);
+    }
+    assert.equal(result.status, "completed", result.error);
+    assert.equal(result.result.prompt, rule.summaryPrompt);
+    assert.equal(result.result.provider, summaryModel.provider);
+    assert.equal(result.result.model, summaryModel.model);
+    assert.equal(result.result.effort, summaryModel.effort);
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].host, "api.z.ai");
+    assert.equal(summaries[0].model, summaryModel.model);
+    assert.equal(summaries[0].effort, summaryModel.effort);
+    assert.ok(summaries[0].prompt.includes(rule.summaryPrompt));
+  } finally {
+    await a.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('transcription API runs in background, protects uploads/deletion and supports seek ranges', async()=>{
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});

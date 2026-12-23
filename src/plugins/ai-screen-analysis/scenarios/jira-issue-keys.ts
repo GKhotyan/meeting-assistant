@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { addAbortSignal } from 'node:stream';
-import { PluginRouteConflict, type ContextFragment, type PluginContext, type ReadyScreenshot } from '../../../plugin-sdk';
-import type { AnalysisStatistics } from '../request-policy';
-import { createScenario, scenarioStorageKey, type RunCheckpoint } from '../scenario';
+import { PluginRouteConflict, type ContextFragment, type MeetingPluginRoute, type PluginContext, type ReadyScreenshot } from '../../../plugin-sdk';
+import { InvalidImageAnalysisResponse, type AnalysisStatistics } from '../request-policy';
+import { createScenario, scenarioStorageKey, skipStorageKey, type RunCheckpoint } from '../scenario';
 import { buildJiraTimeline, captureTiming, hasOriginalCaptureSequence, legacyJiraTimeline, type CaptureTiming, type JiraDetection, type JiraTimeline } from './jira-timeline';
 
 const instructions = [
@@ -61,8 +61,15 @@ function cropJiraHeader(image: Buffer, signal: AbortSignal): Promise<Buffer> {
     });
 }
 
+async function jiraHeader(image: Buffer, signal: AbortSignal) {
+    const bytes = await cropJiraHeader(image, signal);
+    // Keep these keys distinct from legacy full-screenshot digests.
+    const digest = createHash('sha256').update('jira-header\0').update(bytes).digest('hex');
+    return { bytes, digest };
+}
+
 function parseIssueKey(text: string): string | null {
-    const invalid = () => new PluginRouteConflict('The model returned invalid Jira issue data. Choose a different model or run the analysis again.');
+    const invalid = () => new InvalidImageAnalysisResponse('The model returned invalid Jira issue data. Choose a different model or run the analysis again.');
     const fenced = /^\s*```(?:json)?\s+([\s\S]*?)\s*```\s*$/i.exec(text);
     let response: { addressBarKey?: unknown; issueHeaderKey?: unknown } | null;
     try { response = JSON.parse(fenced?.[1] ?? text); }
@@ -74,10 +81,13 @@ function parseIssueKey(text: string): string | null {
 }
 
 const frameKey = (key: string, digest: string) => key + '-frames-' + digest.slice(0, 2);
+const partialKey = (key: string) => key + '-partial';
+const checkpointShards = (key: string) =>
+    Array.from({ length: 256 }, (_, i) => frameKey(key, i.toString(16).padStart(2, '0')));
 
 export function analysisKeys(meetingId: string) {
     const key = scenarioStorageKey(jiraIssueKeysScenario, meetingId);
-    return [key, ...Array.from({ length: 256 }, (_, i) => frameKey(key, i.toString(16).padStart(2, '0')))];
+    return [key, partialKey(key), skipStorageKey(key), ...checkpointShards(key)];
 }
 
 function screenshotCheckpoints({ id, key, storage }: RunCheckpoint) {
@@ -97,6 +107,13 @@ function screenshotCheckpoints({ id, key, storage }: RunCheckpoint) {
         return shard;
     }
     return {
+        snapshot() {
+            try {
+                for (const file of checkpointShards(key)) load(file);
+            } catch {
+                throw new PluginRouteConflict('Could not read saved screenshot progress.');
+            }
+        },
         read(digest: string) {
             try {
                 const value = load(shardKey(digest))[digest];
@@ -117,6 +134,66 @@ function screenshotCheckpoints({ id, key, storage }: RunCheckpoint) {
             }
         },
     };
+}
+
+function jiraObservations() {
+    const detections = new Map<string, JiraDetection['frames']>();
+    const timings = new Map<number, CaptureTiming>();
+    return {
+        record(frame: ReadyScreenshot, number: number, key: string | null) {
+            const timing = captureTiming(frame);
+            if (timing) timings.set(number, timing);
+            if (!key) return;
+            let matching = detections.get(key);
+            if (!matching) detections.set(key, matching = []);
+            matching.push({ number, capturedAtMs: timing?.capturedAtMs, fileId: frame.id });
+        },
+        report() {
+            const issues = Array.from(detections, ([issueKey, frames]) => ({ issueKey, frames }));
+            return { detections: issues, timeline: buildJiraTimeline(issues, timings) };
+        },
+    };
+}
+
+async function partialReport(frames: readonly ReadyScreenshot[], checkpoint: RunCheckpoint, signal: AbortSignal) {
+    const saved = screenshotCheckpoints(checkpoint);
+    saved.snapshot();
+    const observations = jiraObservations();
+    const results = new Map<string, string | null>();
+    let processed = 0;
+    for (const frame of frames) {
+        const image = await readImage(frame, signal);
+        const digest = createHash('sha256').update(image).digest('hex');
+        let key = results.get(digest);
+        if (key === undefined) {
+            const header = await jiraHeader(image, signal);
+            key = saved.read(header.digest);
+            if (key === undefined) key = saved.read(digest);
+            // Checkpoints are written in frame order. Later duplicates may never have been visited.
+            if (key === undefined) break;
+            results.set(digest, key);
+        }
+        observations.record(frame, ++processed, key);
+    }
+    return { processed, total: frames.length, ...observations.report() };
+}
+
+type PartialReport = Awaited<ReturnType<typeof partialReport>>;
+
+export function readPartial(checkpoint: Pick<RunCheckpoint, 'id' | 'key'> & {
+    storage: Pick<RunCheckpoint['storage'], 'read'>;
+}): PartialReport | undefined {
+    const saved = checkpoint.storage.read(partialKey(checkpoint.key)) as { checkpointId: string; report: PartialReport } | undefined;
+    if (saved === undefined) return;
+    if (!saved || typeof saved.checkpointId !== 'string')
+        throw new PluginRouteConflict('Could not read the saved partial Jira timeline.');
+    if (saved.checkpointId !== checkpoint.id) return;
+    const { report } = saved;
+    if (!report || !Number.isSafeInteger(report.processed) || !Number.isSafeInteger(report.total) ||
+        report.processed <= 0 || report.processed > report.total ||
+        !Array.isArray(report.timeline?.intervals) || !Array.isArray(report.detections))
+        throw new PluginRouteConflict('Could not read the saved partial Jira timeline.');
+    return report;
 }
 
 interface JiraReport {
@@ -170,8 +247,7 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
         const screenshotResults = new Map<string, string | null>();
         const headerResults = new Map<string, string | null>();
         const duplicates = { screenshots: 0, crops: 0 };
-        const detections = new Map<string, JiraDetection['frames']>();
-        const timings = new Map<number, CaptureTiming>();
+        const observations = jiraObservations();
         let number = 0;
         for (const frame of frames) {
             number++;
@@ -180,9 +256,7 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
             let key = screenshotResults.get(digest);
             if (key === undefined) {
                 try {
-                    const bytes = await cropJiraHeader(image, signal);
-                    // Keep the new checkpoint keys distinct from legacy full-screenshot digests.
-                    const headerDigest = createHash('sha256').update('jira-header\0').update(bytes).digest('hex');
+                    const { bytes, digest: headerDigest } = await jiraHeader(image, signal);
                     key = headerResults.get(headerDigest);
                     if (key === undefined) {
                         statistics.uniqueImages++;
@@ -211,37 +285,58 @@ export function createJiraIssueKeys(onActivity?: (id: string, busy: boolean) => 
                 statistics.cacheHits++;
             }
             signal.throwIfAborted();
-            const timing = captureTiming(frame);
-            if (timing) timings.set(number, timing);
-            if (key) {
-                const evidence = { number, capturedAtMs: timing?.capturedAtMs, fileId: frame.id };
-                let matching = detections.get(key);
-                if (!matching) detections.set(key, matching = []);
-                matching.push(evidence);
-            }
+            observations.record(frame, number, key);
             processed();
         }
-        const issues = Array.from(detections, ([issueKey, frames]) => ({ issueKey, frames }));
         return {
             provider: model.id, name: model.name, model: model.model,
             screenshots: frames.length, requests: headerResults.size, duplicates, statistics: { ...statistics },
-            detections: issues, timeline: buildJiraTimeline(issues, timings),
+            ...observations.report(),
         };
-    }, onActivity, (context, meetingId, result) => presentReport(result, context.screenshots?.list(meetingId) ?? []));
+    }, onActivity, (context, meetingId, result) => presentReport(result, context.screenshots?.list(meetingId) ?? []), readPartial);
+    const partialRoute: MeetingPluginRoute = {
+        path: jiraIssueKeysScenario + '-partial', timeoutMs: 30_000,
+        handle(context, meetingId, signal) {
+            const checkpoint = scenario.savedCheckpoint(context, meetingId);
+            if (!checkpoint) throw new PluginRouteConflict('This recording has no unfinished analysis to preview.');
+            return partialReport(context.screenshots?.list(meetingId) ?? [], checkpoint, signal);
+        },
+    };
+    const savePartialRoute: MeetingPluginRoute = {
+        path: partialRoute.path, method: 'POST', timeoutMs: partialRoute.timeoutMs,
+        async handle(context, meetingId, signal) {
+            const checkpoint = scenario.savedCheckpoint(context, meetingId);
+            if (!checkpoint) throw new PluginRouteConflict('This recording has no unfinished analysis to save.');
+            const report = await partialReport(context.screenshots?.list(meetingId) ?? [], checkpoint, signal);
+            signal.throwIfAborted();
+            if (scenario.savedCheckpoint(context, meetingId)?.id !== checkpoint.id)
+                throw new PluginRouteConflict('The analysis changed. Refresh its status before saving a partial timeline.');
+            const saved = readPartial(checkpoint);
+            if (saved && saved.processed > report.processed) return saved;
+            if (!report.processed) throw new PluginRouteConflict('No saved results match the first screenshot.');
+            checkpoint.storage.write(partialKey(checkpoint.key), { checkpointId: checkpoint.id, report });
+            return report;
+        },
+    };
     return {
         ...scenario,
+        routes: [...scenario.routes, partialRoute, savePartialRoute],
         summaryContext(context: PluginContext, meetingId: string) {
-            const timeline = scenario.savedResult(context, meetingId)?.timeline;
+            const checkpoint = scenario.savedCheckpoint(context, meetingId);
+            const partial = checkpoint && readPartial(checkpoint);
+            const timeline = partial ? partial.timeline : scenario.savedResult(context, meetingId)?.timeline;
             if (!timeline?.intervals.length) return [];
             const fragments: Omit<ContextFragment, 'pluginId'>[] = [];
             for (let offset = 0; offset < timeline.intervals.length && fragments.length <= 64; offset += 20) {
                 fragments.push({
-                    source: 'AI Screen Analysis · Jira issue timeline',
+                    source: partial ? 'AI Screen Analysis · Partial Jira issue timeline' : 'AI Screen Analysis · Jira issue timeline',
                     kind: 'jira-timeline',
                     finalOnly: true,
                     includeTranscriptTiming: true,
                     content: JSON.stringify({
                         firstCaptureUnixMs: timeline.firstCaptureUnixMs,
+                        ...(partial && { coverage: { processedScreenshots: partial.processed, totalScreenshots: partial.total },
+                            coverageNote: 'Partial screen analysis. Only the processed prefix is covered. Jira keys are unverified observations.' }),
                         timingNote: 'These intervals describe issues visible on screen. Audio offsets align with the transcript when present. Last-seen times are observations. Estimated ends are upper bounds from the next screenshot. Visibility across capture gaps is unknown.',
                         intervalOffset: offset,
                         totalIntervals: timeline.intervals.length,

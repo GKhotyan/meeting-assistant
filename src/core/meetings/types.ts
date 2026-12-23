@@ -17,6 +17,11 @@ export interface ConnectionAttempt {
     outcome: "connecting" | "connected" | "failed" | "cancelled";
     error?: string;
 }
+export interface SummaryModelSelection {
+    provider: string;
+    model?: string; // Saved connection profiles supply their own model ID.
+    effort?: string;
+}
 export interface Session {
     id: string;
     meetingName: string;
@@ -26,6 +31,7 @@ export interface Session {
     projectId?: string | null;
     summaryPrompt?: string;
     summaryPromptSource?: "default" | "custom";
+    summaryModel?: SummaryModelSelection;
     botName: string;
     nameWarning?: string;
     recordingMode?: RecordingMode;

@@ -12,7 +12,7 @@ const metadata = (config?: JiraCloudConnection) => ({
 
 export function createJira(transport: typeof fetch = fetch, onActivity?: (id: string, busy: boolean) => void): Plugin {
     const issues = createMeetingIssues(transport, onActivity);
-    const updates = createIssueUpdates(issues, onActivity);
+    const updates = createIssueUpdates(issues, transport, onActivity);
     return {
         manifest,
         beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),
@@ -29,7 +29,6 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
             },
         }],
         plannedAutomationSteps: [prepareIssueUpdates],
-        async deactivate() { await updates.stop(); },
         meetingTabAvailable: (context, meetingId, tabId) => tabId === 'issues' ||
             (Boolean(context.summaries.get(meetingId)?.text.trim()) && issueSources(context, meetingId).some(source => source.keys.length > 0)),
         routes: [

@@ -8,7 +8,7 @@ import type { PlannedAutomationStep, PluginAutomationStep } from './automation';
 export class PluginRouteConflict extends Error {}
 
 export class ImageRequestError extends PluginRouteConflict {
-    constructor(message: string, readonly outcome: 'failed' | 'unknown', readonly isTimeout: boolean) {
+    constructor(message: string, readonly outcome: 'failed' | 'unknown', readonly isTimeout: boolean, readonly status?: number) {
         super(message);
     }
 }

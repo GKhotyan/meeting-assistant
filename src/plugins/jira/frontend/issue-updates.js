@@ -7,75 +7,123 @@ function node(tag, text, className) {
 
 export function mountIssueUpdates({ element, meetingId, api, signal }) {
   const path = '/api/plugins/jira/issue-updates?meetingId=' + encodeURIComponent(meetingId);
+  const publishPath = '/api/plugins/jira/publish-issue-update?meetingId=' + encodeURIComponent(meetingId);
   const picker = node('select', '', 'jira-issue-source');
   picker.setAttribute('aria-label', 'Issue source');
-  const prepare = node('button', 'Prepare updates');
-  prepare.type = 'button';
   const reload = node('button', 'Refresh form');
   reload.type = 'button';
   const actions = node('div', '', 'jira-fetch-actions');
-  actions.append(picker, prepare, reload);
+  actions.append(picker, reload);
   const help = node('p', '', 'muted');
   const feedback = node('p', '', 'muted');
   feedback.setAttribute('role', 'status');
   const skipped = node('p', '', 'muted');
   const warning = node('p', '', 'error');
-  const review = node('p', 'Check that each quote supports the proposed update. The app checks only that the quote appears in the summary. Nothing is posted to Jira.', 'muted');
+  const review = node('p', '', 'muted');
   const results = node('ul', '', 'jira-issues');
-  element.append(actions, help, warning, feedback, skipped, review, results);
+  const sendAll = node('button', 'Send all to Jira');
+  sendAll.type = 'button';
+  const batchStatus = node('p', '', 'muted');
+  batchStatus.setAttribute('role', 'status');
+  const batchActions = node('div', '', 'jira-fetch-actions');
+  batchActions.append(sendAll, batchStatus);
+  element.append(actions, help, warning, feedback, skipped, review, results, batchActions);
 
-  let state, timer, error = '', starting = false, displayed, action = 0;
+  let state, timer, error = '', displayed, batch;
+  const publications = new Map();
   const selected = () => state?.sources.find(source => source.id === picker.value);
+  const pending = source => (source?.publish ?? []).filter(({ formVersion }) => !publications.get(formVersion)?.sent);
+  async function send(source, selection) {
+    const { issueKey, formVersion } = selection;
+    if (signal.aborted || publications.get(formVersion)?.busy || publications.get(formVersion)?.sent) return;
+    publications.set(formVersion, { busy: true, message: 'Sending to Jira…' });
+    render();
+    try {
+      await api(publishPath, 'POST', { source, issueKey, formVersion }, signal);
+      publications.set(formVersion, { sent: true, message: 'Sent to Jira.' });
+    } catch (failure) {
+      publications.set(formVersion, { error: true, message: failure.message });
+    }
+    if (!signal.aborted) render();
+    return !!publications.get(formVersion)?.sent;
+  }
+
+  function publicationControls(row, source, issueKey) {
+    const selection = source.publish?.find(item => item.issueKey === issueKey);
+    if (!selection) return;
+    const progress = publications.get(selection.formVersion);
+    const label = node('p', selection.destination.field + ' · ' + selection.destination.url, 'muted');
+    const button = node('button', 'Send to Jira');
+    button.type = 'button';
+    button.setAttribute('aria-label', 'Send to Jira for ' + selection.destination.issueKey);
+    button.disabled = !!batch?.running || !!progress?.busy || !!progress?.sent;
+    button.addEventListener('click', () => void send(source.id, selection));
+    const message = node('p', progress?.message, progress?.error ? 'error' : 'muted');
+    message.setAttribute('role', 'status');
+    message.hidden = !progress;
+    row.append(label, button, message);
+  }
+
   function render() {
     const source = selected();
     picker.hidden = !state || state.sources.length < 2;
-    picker.disabled = starting || !!error;
+    picker.disabled = !!error || !!batch?.running;
     reload.hidden = !error;
-    const target = state?.destination;
-    prepare.disabled = starting || !!error || !!state?.busy || !source?.ready || !source.formVersion || !target || source.status === 'completed';
-    help.textContent = target ?
-      'Send the saved summary and cached Jira details to ' + target.model + ' at ' + target.endpoint + '. Provider charges may apply.' :
-      state?.hasSummary ? 'Configure the saved summary provider in AI settings.' : '';
+    help.textContent = state?.copiedFromSummary ? 'These updates are copied from the saved summary.' : '';
     help.hidden = !help.textContent;
     feedback.className = error || source?.status === 'failed' ? 'error' : 'muted';
     const draft = source?.draft;
     warning.textContent = [
       state?.summaryStale && 'The saved summary is out of date. Review the transcript and summary instructions.',
       source?.stale && 'This preview is out of date. The saved summary or Jira issues changed or are unavailable.',
+      source?.partial && 'Some issues were outside the Jira context used for this summary.',
     ].filter(Boolean).join(' ');
     warning.hidden = !warning.textContent;
     review.hidden = !draft?.issues.length;
-    const message = error || (starting || source?.status === 'running' ? 'Preparing Jira updates…' :
-      !state ? 'Loading saved Jira issues…' :
+    review.textContent = (state?.copiedFromSummary ? 'Review the copied text and its destination.' :
+      'Check that each quote supports the proposed update.') + ' Sending writes the text to an empty Meeting Assistant Comment field.';
+    const message = error || (!state ? 'Loading saved Jira issues…' :
       !state.hasSummary ? 'Generate a summary for this meeting first.' :
-      source?.error || (draft && !source.stale ? draft.issues.length ? '' : 'No new updates found for these issues.' :
-        state.busy ? 'Another Jira update preview is being prepared.' :
-        !source?.ready ? 'Use Fetch issues on the Jira tab to load issues with complete descriptions.' : ''));
+      state.summaryProcessing ? 'Waiting for summary generation to finish…' :
+      source?.error || (!source?.ready && !draft?.issues.length ? 'Use Fetch issues on the Jira tab to load the issue destinations.' :
+        !draft?.issues.length ? 'The saved summary has no Jira additions for the issues in this source.' : ''));
     if (feedback.textContent !== message) feedback.textContent = message;
     feedback.hidden = !message;
-    skipped.textContent = source?.skipped ? 'Skipped issues without a complete saved description: ' + source.skipped : '';
+    skipped.textContent = source?.skipped ?
+      (state?.copiedFromSummary ? 'Issues unavailable in Jira: ' : 'Skipped issues without a complete saved description: ') + source.skipped : '';
     skipped.hidden = !skipped.textContent;
-    const key = draft ? JSON.stringify(draft) : '';
+    sendAll.hidden = !source?.publish?.length;
+    const queue = pending(source);
+    sendAll.disabled = !!batch?.running || !queue.length || queue.some(({ formVersion }) => publications.get(formVersion)?.busy);
+    const outcome = batch?.source === source?.id && batch;
+    const batchMessage = !outcome ? '' : outcome.running ?
+      'Sending to Jira… ' + outcome.completed + ' of ' + outcome.total + ' processed.' :
+      'Sent to Jira: ' + outcome.sent + ' of ' + outcome.total + '.';
+    if (batchStatus.textContent !== batchMessage) batchStatus.textContent = batchMessage;
+    batchStatus.hidden = !batchMessage;
+    const key = draft ? JSON.stringify([source.id, draft, source.publish, !!batch?.running,
+      source.publish?.map(selection => publications.get(selection.formVersion))]) : '';
     if (key !== displayed) {
       displayed = key;
       results.replaceChildren(...(draft?.issues ?? []).map(({ issueKey, text, evidence }) => {
         const row = node('li');
         row.append(node('strong', issueKey), node('p', text, 'jira-update-text'));
-        if (evidence) {
+        if (evidence && evidence !== text) {
           row.append(node('span', 'Quote from the saved summary', 'muted'),
             node('blockquote', evidence, 'jira-update-text'));
-        } else {
+        } else if (!evidence) {
           row.append(node('span', 'No quote was saved with this older preview.', 'muted'));
         }
+        publicationControls(row, source, issueKey);
         return row;
       }));
     }
   }
-  const watching = () => state?.busy || state?.sources.some(source => source.draft || source.stale);
+  const watching = () => state?.hasSummary || state?.summaryProcessing;
   function schedule() {
     clearTimeout(timer);
     if (!signal.aborted && !document.hidden && watching())
-      timer = setTimeout(refresh, state.busy ? 1500 : 2500);
+      timer = setTimeout(refresh, 2500);
   }
   function apply(next) {
     const previous = picker.value;
@@ -91,29 +139,26 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
     }
     state = next;
     picker.value = (next.sources.find(source => source.id === previous) ??
-      next.sources.find(source => source.status === 'running') ??
-      next.sources.find(source => source.draft) ??
+      next.sources.find(source => source.draft?.issues.length) ??
       next.sources.find(source => source.ready) ?? next.sources[0])?.id ?? '';
     schedule();
     render();
   }
   async function refresh() {
-    if (signal.aborted || document.hidden || starting || reload.disabled) return;
-    const current = action;
+    if (signal.aborted || document.hidden || reload.disabled) return;
     clearTimeout(timer);
     reload.disabled = true;
     try {
       const next = await api(path, 'GET', undefined, signal);
-      if (!signal.aborted && current === action) { error = ''; apply(next); }
+      if (!signal.aborted) { error = ''; apply(next); }
     } catch (failure) {
-      if (!signal.aborted && current === action) {
+      if (!signal.aborted) {
         error = failure.message;
         schedule();
         render();
       }
     } finally {
       reload.disabled = false;
-      if (current !== action && state?.busy) schedule();
     }
   }
   document.addEventListener('visibilitychange', () => {
@@ -122,25 +167,22 @@ export function mountIssueUpdates({ element, meetingId, api, signal }) {
   }, { signal });
   reload.addEventListener('click', refresh, { signal });
   picker.addEventListener('change', render, { signal });
-  prepare.addEventListener('click', async () => {
-    if (prepare.disabled || signal.aborted) return;
-    const { id: source, formVersion } = selected();
-    const { endpoint, model, confirmation } = state.destination;
-    if (confirmation && !window.confirm('The original AI connection is unknown or has changed. Send the saved summary and cached Jira details to ' +
-      model + ' at ' + endpoint + '? Provider charges may apply.')) return;
-    // A status read started before this POST must not overwrite its response.
-    action++;
-    clearTimeout(timer);
-    starting = true;
-    error = '';
+  sendAll.addEventListener('click', async () => {
+    if (sendAll.disabled || signal.aborted) return;
+    const source = selected();
+    // Each request uses the version displayed when the button was clicked.
+    const queue = pending(source);
+    batch = { source: source.id, total: queue.length, completed: 0, sent: 0, running: true };
     render();
     try {
-      const next = await api(path, 'POST', { source, formVersion, confirmation }, signal);
-      if (!signal.aborted) apply(next);
-    } catch (failure) {
-      if (!signal.aborted) error = failure.message;
+      for (const selection of queue) {
+        if (signal.aborted) break;
+        if (await send(source.id, selection)) batch.sent++;
+        batch.completed++;
+        if (!signal.aborted) render();
+      }
     } finally {
-      starting = false;
+      batch.running = false;
       if (!signal.aborted) render();
     }
   }, { signal });

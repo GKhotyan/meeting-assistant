@@ -8,7 +8,11 @@ import { AppError } from '../core/meetings/types';
 import { ConfigurationLoadError } from '../core/configuration-load';
 
 function fragmentMetadata(item: Omit<ContextFragment, 'pluginId'>) {
+    const links = Array.isArray(item.links)
+        ? item.links.filter(link => typeof link === 'string' && link.length <= 2048 && /^https?:\/\//.test(link)).slice(0, 8)
+        : undefined;
     return {
+        ...(links?.length && { links }),
         ...(typeof item.kind === 'string' && /^[a-z][a-z0-9-]{0,79}$/.test(item.kind) && { kind: item.kind }),
         ...(item.finalOnly === true && { finalOnly: true as const }),
         ...(item.includeTranscriptTiming === true && { includeTranscriptTiming: true as const }),
@@ -176,10 +180,9 @@ export class PluginManager {
                 for (const item of items.slice(0, 64)) {
                     if (!item || typeof item.source !== 'string' || typeof item.content !== 'string' || !item.content.trim())
                         continue;
-                    const links = Array.isArray(item.links) ? item.links.filter(link => typeof link === 'string' && link.length <= 2048 && /^https?:\/\//.test(link)).slice(0, 8) : undefined;
                     const fragment: ContextFragment = {
                         pluginId: id, source: item.source, content: item.content,
-                        ...(links?.length ? { links } : {}), ...fragmentMetadata(item),
+                        ...fragmentMetadata(item),
                     };
                     const size = Buffer.byteLength(JSON.stringify(fragment));
                     if (size > 8192 || bytes + size > 16384) {

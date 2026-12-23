@@ -99,6 +99,13 @@ export async function mountSettings({ element, api, signal }) {
 
   const policyForm = document.createElement('form');
   policyForm.className = 'settings-form';
+  const budgetLabel = document.createElement('label');
+  budgetLabel.textContent = 'Request budget';
+  const budget = document.createElement('select');
+  budget.add(new Option('Automatic, based on the number of screenshots', 'automatic'));
+  budget.add(new Option('Fixed limit', 'fixed'));
+  budgetLabel.append(budget);
+
   const limitLabel = document.createElement('label');
   limitLabel.textContent = 'Maximum network attempts per operation';
   const limit = document.createElement('input');
@@ -113,39 +120,50 @@ export async function mountSettings({ element, api, signal }) {
   retryLabel.textContent = 'Automatic retries';
   const retry = document.createElement('select');
   retry.add(new Option('Off', 'none'));
+  retry.add(new Option('Up to two on temporary errors or invalid model replies (60-second pause)', 'transient-errors'));
+  retry.add(new Option('Up to two on HTTP 429 or timeouts (including HTTP 408 / 504)', 'rate-limits-and-timeouts'));
+  retry.add(new Option('Up to two on HTTP 429 rate limits', 'rate-limits'));
   retry.add(new Option('Up to two on timeout or HTTP 408 / 504', 'timeouts'));
   retryLabel.append(retry);
 
   const help = document.createElement('p');
   help.className = 'muted';
-  help.textContent = 'The limit includes retries and applies to manual and scheduled analysis. A timeout can leave the outcome unknown.';
+  help.textContent = 'The budget includes retries and applies to manual and scheduled analysis. A timeout can leave the outcome unknown.';
   const savePolicy = document.createElement('button');
   savePolicy.type = 'submit';
   savePolicy.textContent = 'Save request policy';
   const policyFeedback = document.createElement('p');
   policyFeedback.setAttribute('role', 'status');
-  policyForm.append(limitLabel, retryLabel, help, savePolicy, policyFeedback);
+  policyForm.append(budgetLabel, limitLabel, retryLabel, help, savePolicy, policyFeedback);
   element.append(policyForm);
 
   let savingPolicy = false;
   function showPolicy() {
+    budget.value = policy.automaticLimit ? 'automatic' : 'fixed';
     limit.value = policy.maxAttempts;
     retry.value = policy.retryPolicy;
     updatePolicyControls();
   }
 
   function updatePolicyControls() {
-    limit.disabled = retry.disabled = savingPolicy;
-    savePolicy.disabled = savingPolicy || !limit.validity.valid ||
-      (limit.valueAsNumber === policy.maxAttempts && retry.value === policy.retryPolicy);
+    const automatic = budget.value === 'automatic';
+    limitLabel.hidden = automatic;
+    budget.disabled = retry.disabled = savingPolicy;
+    limit.disabled = savingPolicy || automatic;
+    savePolicy.disabled = savingPolicy || (!automatic && !limit.validity.valid) ||
+      (automatic === Boolean(policy.automaticLimit) && (automatic || limit.valueAsNumber === policy.maxAttempts) &&
+        retry.value === policy.retryPolicy);
   }
 
+  budget.addEventListener('change', updatePolicyControls, { signal });
   limit.addEventListener('input', updatePolicyControls, { signal });
   retry.addEventListener('change', updatePolicyControls, { signal });
   policyForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (signal.aborted || savePolicy.disabled) return;
-    const input = { maxAttempts: limit.valueAsNumber, retryPolicy: retry.value };
+    const input = budget.value === 'automatic'
+      ? { maxAttempts: policy.maxAttempts, automaticLimit: true, retryPolicy: retry.value }
+      : { maxAttempts: limit.valueAsNumber, retryPolicy: retry.value };
     savingPolicy = true;
     updatePolicyControls();
     try {

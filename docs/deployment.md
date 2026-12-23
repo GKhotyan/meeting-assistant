@@ -59,7 +59,8 @@ Open **Automation history** on a meeting to check the plan, step outcomes and ti
 | Jira reads | Issue or project keys, account email and token | Configured Jira Cloud site | Fetch issues, project actions, scheduled OCR lookup or legacy list recovery | Issue snapshots and project links |
 | Summary | Transcript, prompt, optional screen timelines and Jira details | OpenAI, z.ai or compatible endpoint | Manual or workflow | `summary.json` with provenance |
 | Project Overview | Question, meeting IDs and saved summaries | Selected text model | Submit question | Project answer history |
-| Jira Issue Updates | Saved summary and cached issue keys, titles, statuses and descriptions | Model endpoint displayed before generation | Manual **Prepare updates** | Drafts with supporting quotes |
+| Jira Issue Updates | Summary inputs, including cached issue keys, titles, statuses and descriptions | Summary model endpoint | Part of the final summary request. Historical summaries also support a separate manual **Prepare updates** action | Local drafts with supporting quotes |
+| Jira draft publishing | Reviewed draft text and issue identifier | Meeting Assistant Comment on the configured Jira Cloud issue | Select **Send to Jira** | Draft text in the previously empty field |
 | Webhook | Mapped fields and API token. Defaults include meeting key, summary and model | Configured n8n URL | **Send to n8n** or workflow | Saved summary and delivery tracking |
 
 **AI Screen Analysis** shows the maximum network requests before launch and counts retries separately from reused results. Its plugin settings control the per-operation limit and retry policy. Checkpoints let you explicitly continue unfinished analysis. [Request limits and outcomes](plugin-development.md#request-preview-limits-and-outcomes).

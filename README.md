@@ -94,7 +94,7 @@ A transcript records **what was said**. A summary condenses the transcript into 
 | GigaAM-v3 via gigastt | Russian batch speech-to-text with timestamps | Built-in adapter for a separately run [gigastt server](docs/gigaam.md). |
 | OpenAI and z.ai | AI summaries, project answers, Jira draft generation, and image analysis with eligible models | Built-in cloud adapters. Require provider keys and model access. AI Screen Analysis uses a separately selected image model, such as OpenAI GPT-4.1 or z.ai GLM-4.6V-Flash. |
 | OpenAI-compatible endpoint | Local or hosted text and vision models | Built-in configurable adapter. Requires a reachable chat-completions endpoint and model. Image analysis requires actual image input support. Supply a key if the endpoint requires one. |
-| Jira Cloud | Issue lookups, project linking, context enrichment and local update drafts | Optional built-in plugin. Requires a Jira Cloud site, account email, and API token with read permissions. Apply reviewed drafts manually in Jira. |
+| Jira Cloud | Issue lookups, project linking, context enrichment and reviewed updates to Meeting Assistant Comment | Optional built-in plugin. Requires a Jira Cloud site, account email and token. Publishing requires edit access to an empty Meeting Assistant Comment field. |
 | n8n | Route saved summaries into external workflows | Optional built-in Outgoing Webhooks plugin with an n8n profile. Requires a separately configured webhook URL and token. |
 | Host filesystem | Recordings, transcripts, summaries and application state | Built-in file storage. Default archive is `./data/recordings/`. No separate database service is required. |
 

@@ -21,7 +21,7 @@ interface Connections {
     compatibleModels: CompatibleModelSettings;
     sttModel: string;
     sttKey(): string;
-    image(): { provider: string; model: string; instructionsRevision: string; maxAttempts: number; retryPolicy: string };
+    image(): { provider: string; model: string; instructionsRevision: string; maxAttempts?: number; retryPolicy: string };
     jira(): unknown;
     webhook(): unknown;
 }

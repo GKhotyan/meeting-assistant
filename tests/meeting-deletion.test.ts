@@ -10,6 +10,8 @@ import { Controller } from '../src/core/meetings/controller';
 import { ScopedStore } from '../src/infrastructure/storage/scoped-store';
 import { createApp } from '../src/server/app';
 import { composeServices } from '../src/server/composition';
+import { transcriptFingerprint } from '../src/core/summary/source';
+import { DEFAULT_SUMMARY_PROMPT } from '../src/core/summary/prompt';
 
 const folder = 'Review_target';
 const rule = { days: 1, types: ['audio'], protectAudio: false };
@@ -18,7 +20,7 @@ function meetingPaths(id: string) {
     const ai = 'jira-issue-keys-' + hash(id);
     return [
         ['screen-ocr', 'jira-' + hash(id)],
-        ...['', '-frames-00', '-frames-7e', '-frames-ff'].map(suffix => ['ai-screen-analysis', ai + suffix]),
+        ...['', '-summary-skip', '-frames-00', '-frames-7e', '-frames-ff'].map(suffix => ['ai-screen-analysis', ai + suffix]),
         ['jira', 'meeting-issues-' + hash(id)],
         ['jira', 'meeting-issues-' + hash(JSON.stringify([id, 'ai-screen-analysis']))],
         ['jira', 'meeting-issues-' + hash(JSON.stringify([id, 'transcript']))],
@@ -34,7 +36,7 @@ async function listen(t: TestContext, server: Server) {
     return 'http://127.0.0.1:' + address.port;
 }
 
-async function fixture(t: TestContext, secondId?: string) {
+async function fixture(t: TestContext, secondId?: string, jiraFetch: typeof fetch = async () => assert.fail('Unexpected Jira request')) {
     const root = mkdtempSync(join(tmpdir(), 'meeting-deletion-'));
     const dir = join(root, 'recordings', folder);
     const audio = join(dir, 'audio.webm');
@@ -54,7 +56,7 @@ async function fixture(t: TestContext, secondId?: string) {
     const controller = new Controller(root, () => { throw Error('Unexpected worker'); });
     const services = composeServices(controller, {
         aiFetch: async () => assert.fail('Unexpected model request'),
-        jiraFetch: async () => assert.fail('Unexpected Jira request'),
+        jiraFetch,
     });
     const base = await listen(t, createApp(controller, { publicDir: 'public', services }));
     t.after(async () => { await services.close(); rmSync(root, { recursive: true, force: true }); });
@@ -233,8 +235,16 @@ test('cleanup repeats after plugin files are gone but the recording folder could
     assert.equal((await remove()).status, 404);
 });
 
-test('a background Jira draft blocks both deletions until its final write, including cancellation on disable', async t => {
-    const { root, services, dir, store, remove, preview, audio } = await fixture(t);
+test('an active Jira publication blocks both deletions, including cancellation on disable', async t => {
+    let entered!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const jiraFetch: typeof fetch = async (_, options) => {
+        assert.notEqual(options?.method, 'PUT');
+        const signal = options!.signal!;
+        entered();
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    };
+    const { root, services, dir, store, remove, preview, audio } = await fixture(t, undefined, jiraFetch);
     const baseUrl = 'https://example.atlassian.net', email = 'test@example.org';
     jiraConnection(root).save({ baseUrl, email, apiToken: 'fixture' });
     const keys = meetingPaths('target');
@@ -243,23 +253,24 @@ test('a background Jira draft blocks both deletions until its final write, inclu
         scope: hash(JSON.stringify([baseUrl, email, ['DEMO-1']])), unavailable: [],
         issues: [{ key: 'DEMO-1', summary: 'Example', status: null, description: 'Example', url: baseUrl + '/browse/DEMO-1' }],
     });
+    const transcript = { audioFileId: 'audio', audioFile: 'audio.webm', language: 'en', diarize: false,
+        model: 'nova-3', createdAt: '2021-01-03', text: 'Example', segments: [] };
+    writeFileSync(join(dir, 'transcription.json'), JSON.stringify({ status: 'completed', transcript }));
     writeFileSync(join(dir, 'summary.json'), JSON.stringify({ status: 'completed', result: {
-        text: 'Example', provider: 'openai', model: 'gpt-4.1', prompt: 'Summarize', createdAt: '2021-01-03', transcriptHash: 'abc',
+        text: '## DEMO-1\n**Jira additions:**\nExample', provider: 'openai', model: 'gpt-4.1',
+        prompt: DEFAULT_SUMMARY_PROMPT, createdAt: '2021-01-03', transcriptHash: transcriptFingerprint(transcript),
     } }));
-    const provider = services.llm.get('openai');
-    t.mock.method(provider, 'availability', () => ({ configured: true }));
-    t.mock.method(provider, 'generate', ({ signal }: { signal: AbortSignal }) =>
-        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
     await services.ready;
     await services.plugins.setEnabled('jira', true);
     const previewState = await services.plugins.route('jira', 'issue-updates', 'target') as {
-        destination: { confirmation: string }; sources: { id: string; formVersion: string }[];
+        sources: { id: string; publish?: { formVersion: string }[] }[];
     };
-    assert.ok(previewState.destination.confirmation);
-    await services.plugins.route('jira', 'issue-updates', 'target', 'POST', async () => ({
-        source: 'screen-ocr', formVersion: previewState.sources.find(source => source.id === 'screen-ocr')!.formVersion,
-        confirmation: previewState.destination.confirmation,
-    }));
+    const formVersion = previewState.sources.find(source => source.id === 'screen-ocr')?.publish?.[0]?.formVersion;
+    assert.ok(formVersion);
+    const publication = assert.rejects(services.plugins.route('jira', 'publish-issue-update', 'target', 'POST', async () => ({
+        source: 'screen-ocr', issueKey: 'DEMO-1', formVersion,
+    })));
+    await reading;
     assert.equal((await remove()).status, 409);
     assert.equal((await preview()).busyMeetings, 1);
     const automatic = await services.cleanup.automatic({ ...rule, types: ['audio'] }, Date.now(), () => true);
@@ -267,6 +278,7 @@ test('a background Jira draft blocks both deletions until its final write, inclu
     assert.equal(automatic?.deletedFiles, 0);
     assert.equal(readFileSync(audio, 'utf8'), 'old');
     await services.plugins.setEnabled('jira', false);
+    await publication;
     assert.equal((await remove()).status, 200);
     for (const parts of keys) assert.equal(store.read(parts), undefined);
 });

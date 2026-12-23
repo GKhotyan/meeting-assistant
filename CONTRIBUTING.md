@@ -8,22 +8,13 @@ Search [open issues](https://github.com/GKhotyan/meeting-assistant/issues) befor
 
 ## Local development
 
-Use Node.js 22+, Python 3 with Unix `fcntl`, npm and FFmpeg/ffprobe. Install dependencies with `npm ci`. Run:
+Use Node.js 22+, Python 3 with Unix `fcntl`, npm and FFmpeg/ffprobe. Install dependencies with `npm ci`.
 
-```sh
-npm run typecheck
-npm test
-npm run test:vendor
-npm run build
-npm run test:smoke
-npx playwright install chromium
-docker compose config --quiet
-docker compose build
-```
+Select local checks using the [project verification rules](AGENTS.md#checks). For an isolated change, run the relevant module tests and typecheck TypeScript changes. Add integration or browser checks when a user workflow crosses the changed boundary. Changes to shared contracts, persistence, security, or startup warrant the full unit suite and checks for affected consumers. CI runs the broader checks defined in the repository workflows.
 
-For browser checks with a system Chrome, set `PLAYWRIGHT_CHANNEL=chrome`. Browser tests and API fixtures use temporary directories with anonymous data and mock transports. Never use real credentials, paid API calls or live Zoom meetings in automated tests.
+For browser checks with a system Chrome, set `PLAYWRIGHT_CHANNEL=chrome`. The alternative is to install Playwright Chromium with `npx playwright install chromium`. Browser tests and API fixtures use temporary directories with anonymous data and mock transports. Never use real credentials, paid API calls or live Zoom meetings in automated tests.
 
-Use the Docker `standard` target for routine local verification. Run the browser scripts relevant to the change. The full `npm run test:browser` suite includes the dedicated Screen OCR scenario. Follow the [Screen OCR maintenance policy](AGENTS.md#screen-ocr--maintenance-only) when selecting local checks and reporting their scope.
+Use the Docker `standard` target for routine container verification. The full `npm run test:browser` suite includes the dedicated Screen OCR scenario. Follow the [Screen OCR maintenance policy](AGENTS.md#screen-ocr--maintenance-only) when selecting local checks and reporting their scope.
 
 Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and root/local AGENTS.md before changing module boundaries. Add new providers through their public interfaces and composition-root registration. Keep plugin work inside its own directory and Plugin SDK; amend registration and build resources only as required.
 

@@ -8,6 +8,7 @@ import { createScreenOcr } from './screen-ocr/backend';
 import { createAiScreenAnalysis } from './ai-screen-analysis/backend';
 import { createJira } from './jira/backend';
 import { createOutgoingWebhooks } from './outgoing-webhooks/backend';
+export { jiraSummaryFormatting } from './jira/summary-additions';
 
 export const createBuiltInPlugins = (jiraFetch?: typeof fetch, onActivity?: (id: string, busy: boolean) => void) => [
     transcriptStatistics, createScreenOcr(onActivity), createAiScreenAnalysis(onActivity), createJira(jiraFetch, onActivity), createOutgoingWebhooks(onActivity),

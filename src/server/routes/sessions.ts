@@ -29,7 +29,21 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
             json(200, { sessions, readOnly: controller.readOnly, ...(conflicts.length ? { conflicts } : {}) });
         }
         else if (req.method === "POST") {
-            const session = await controller.startSession(await body());
+            const input = await body();
+            const { scheduleId, scheduleRevision } = input ?? {};
+            if (scheduleId === undefined && scheduleRevision === undefined) {
+                json(201, present(await controller.startSession(input)));
+                return true;
+            }
+            if (typeof scheduleId !== 'string' || !/^[a-zA-Z0-9-]+$/.test(scheduleId) ||
+                typeof scheduleRevision !== 'string' || !scheduleRevision)
+                throw new AppError(400, 'Choose a saved schedule and its current version.');
+            const rule = context.options.scheduler?.list().find(item => item.id === scheduleId);
+            if (!rule || rule.revision !== scheduleRevision || input.meetingUrl !== rule.meetingUrl)
+                throw new AppError(412, 'The schedule or Zoom link changed. Select the schedule again before starting.');
+            const session = await controller.startSession({
+                ...input, meetingUrl: rule.meetingUrl, meetingName: rule.name, summaryPrompt: rule.summaryPrompt,
+            }, rule.id, { summaryModel: rule.summaryModel ?? undefined });
             json(201, present(session));
         }
         else
@@ -67,7 +81,7 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
         if (!session)
             throw new AppError(404, "Session not found");
         const pluginTabs = context.plugins.meetingTabs(session.id);
-        const automationRun = session.scheduleId ? automation.status(session.id) : undefined;
+        const automationRun = session.scheduleId || session.summaryScheduleId ? automation.status(session.id) : undefined;
         const automationStepIds = automationRun?.plannedSteps ?? (automationRun
             ? [...automationRun.completed, ...(automationRun.currentStep ? [automationRun.currentStep] : [])]
             : []);

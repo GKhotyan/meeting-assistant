@@ -684,6 +684,7 @@ window.addEventListener("automation-catalog-changed", () => {
   $("schedules").querySelectorAll(".schedule-automation-line").forEach((line, index) => {
     line.textContent = ScheduleAutomation.describe(schedules[index].automation);
   });
+  renderRecordPresetAutomation();
 });
 document.querySelector(".summary-settings-link").addEventListener("click", event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -737,7 +738,7 @@ $("join").addEventListener("submit", async (event) => {
   try {
     await api("/api/sessions", "POST", {
       ...Projects.assignment($("record-project")),
-      meetingName: recordPreset?.name,
+      ...(recordPreset && { scheduleId: recordPreset.id, scheduleRevision: recordPreset.revision }),
       meetingUrl: $("meetingUrl").value,
       botName: $("record-bot").value,
       recordingMode: $("record-mode").value,
@@ -753,6 +754,8 @@ $("join").addEventListener("submit", async (event) => {
     );
   } catch (e) {
     notice(e.message, true);
+    if (e.status === 412 && $("record-dialog").open)
+      await loadRecordPresets(Promise.resolve(), recordPresetsRequest.signal);
   } finally {
     busy = false;
     await refresh(true);
@@ -885,9 +888,16 @@ $("meetings-next").addEventListener("click", () => {
   render(latestSessions);
 });
 let recordPresetsRequest;
+function renderRecordPresetAutomation() {
+  const preview = $("record-preset-automation");
+  preview.hidden = !recordPreset;
+  preview.textContent = recordPreset ? ScheduleAutomation.describe(recordPreset.automation) : "";
+}
 function clearRecordPreset() {
+  if (recordPreset) $("record-preset-feedback").hidden = true;
   recordPreset = null;
   $("record-preset-buttons").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+  renderRecordPresetAutomation();
 }
 async function loadRecordPresets(projectsReady, signal) {
   const section = $("record-presets");
@@ -900,17 +910,23 @@ async function loadRecordPresets(projectsReady, signal) {
       api("/api/schedules", "GET", undefined, signal),
       projectsReady,
     ]);
-    if (signal.aborted || !rules.length) return;
+    if (signal.aborted) return;
+    const selected = recordPreset && rules.find(rule => rule.id === recordPreset.id && rule.revision === recordPreset.revision);
+    if (recordPreset && !selected) {
+      feedback.textContent = "The selected schedule changed or was removed. Select it again or edit the Zoom link to clear the selection.";
+      feedback.hidden = false;
+    }
     for (const rule of rules) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "secondary";
       button.textContent = rule.name;
-      button.setAttribute("aria-pressed", String(recordPreset?.id === rule.id));
+      button.setAttribute("aria-pressed", String(selected === rule));
       button.addEventListener("click", () => {
         clearRecordPreset();
-        recordPreset = { id: rule.id, name: rule.name };
+        recordPreset = rule;
         button.setAttribute("aria-pressed", "true");
+        renderRecordPresetAutomation();
         $("meetingUrl").value = rule.meetingUrl;
         const bot = $("record-bot");
         bot.value = rule.botName ?? bot.defaultValue;
@@ -925,7 +941,7 @@ async function loadRecordPresets(projectsReady, signal) {
       });
       buttons.append(button);
     }
-    section.hidden = false;
+    section.hidden = !rules.length && feedback.hidden;
   } catch {
     if (signal.aborted) return;
     feedback.textContent = "Could not load saved schedules.";
@@ -944,6 +960,7 @@ $("record-meeting").addEventListener("click", () => {
   recordPresetsRequest?.abort();
   recordPresetsRequest = new AbortController();
   void loadRecordPresets(projectsReady, recordPresetsRequest.signal);
+  void ScheduleAutomation.refresh();
   void loadRecordingCapacity(recordPresetsRequest.signal);
   $("record-dialog").showModal();
   $("meetingUrl").focus();

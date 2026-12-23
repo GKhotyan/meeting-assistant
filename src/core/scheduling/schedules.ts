@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseAutomation, type AutomationConfig } from '../automation/workflow';
 import { summaryPrompt } from "../summary/prompt";
-import { parseSummaryModel, type SummaryModelSelection } from "../summary/instructions";
+import { parseSummaryModel } from "../summary/instructions";
 import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
-import { AppError, type RecordingMode } from "../meetings/types";
+import { AppError, type RecordingMode, type SummaryModelSelection } from "../meetings/types";
 
 const maxBytes = 32 * 1024 * 1024;
 export interface ScheduleInput {
@@ -158,7 +158,8 @@ export class Scheduler {
         mkdirSync(root, { recursive: true });
         this.projects = controller.projects ?? new Projects(root);
         this.file = join(root, "schedules.json");
-        this.rules = rules;
+        // Legacy rules need a version for preset selection before their next save.
+        this.rules = rules.map(rule => rule.revision ? rule : { ...rule, revision: randomUUID() });
         for (const rule of this.rules) {
             if (rule.lastRun?.status === "started" && rule.lastRun.sessionId)
                 this.controller.associateSchedule?.(rule.lastRun.sessionId, rule.id, "legacy-summary");

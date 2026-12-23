@@ -2,7 +2,8 @@ import { ZoomSettings, ZoomState, RecoveryAccount } from '../../../infrastructur
 import type { LoginDriver } from './types';
 import { createLoginBrowser } from './login-browser';
 import { setTimeout as delay } from 'node:timers/promises';
-const signInRequired = () => new Error('Zoom sign-in required. Automatic sign-in could not complete. Reconnect your account in Settings; Zoom may require a verification code or CAPTCHA.');
+const signInRequired = (detail = 'Automatic sign-in could not complete.') =>
+    new Error(`Zoom sign-in required. ${detail} Reconnect your account in Settings.`);
 /** One credential submission, with cancellation and protection against stale account writes. */
 export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSignal, factory: () => Promise<LoginDriver> = createLoginBrowser, persist: (account: RecoveryAccount, state?: ZoomState) => Promise<boolean> = async (account, state) => {
     if (!settings.isCurrent(account))
@@ -46,18 +47,23 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
     try {
         browser = await factory();
         ensureActive();
+        let onTimeout!: () => void;
         const expired = new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => {
+            onTimeout = () => {
                 reason = 'timeout';
                 finished = true;
                 reject(signInRequired());
-            }, timeoutMs);
+            };
         });
         const login = async () => {
             stage = 'submitting';
+            deadline = setTimeout(onTimeout, timeoutMs);
             await browser!.start(account.email, account.password);
             ensureActive();
             stage = 'verifying';
+            // Form navigation and submission have their own time budget.
+            clearTimeout(deadline);
+            deadline = setTimeout(onTimeout, timeoutMs);
             while (true) {
                 const verified = await browser!.verify();
                 ensureActive();
@@ -109,6 +115,15 @@ export async function recoverZoomSession(settings: ZoomSettings, signal: AbortSi
         signal.throwIfAborted();
         await persist(account).catch(() => false);
         // Browser errors can include credential field contents. Return only fixed copy.
+        if (reason === 'timeout') {
+            throw signInRequired(stage === 'verifying'
+                ? 'Automatic sign-in verification timed out.'
+                : 'Automatic sign-in form submission timed out.');
+        }
+        if (reason === 'action_required')
+            throw signInRequired('Zoom requested an additional verification step.');
+        if (reason === 'credentials_rejected')
+            throw signInRequired('Zoom rejected the saved credentials.');
         throw signInRequired();
     }
     finally {

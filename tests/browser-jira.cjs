@@ -19,6 +19,9 @@ async function run() {
   const engine = join(root, 'fixture-engine');
   const modeFile = join(root, 'ocr-mode');
   const calls = [];
+  const writes = [];
+  const meetingComments = new Map();
+  let secondIssueAvailable = false;
   const token = 'fixture-token';
   let description = 'Before <script>x</script>';
   let holdIssue, issueStarted, browser, app, mock;
@@ -55,11 +58,10 @@ async function run() {
       name: 'Preview', baseUrl: 'https://preview.invalid/v1', model: 'review-model',
     });
     const summaryPath = join(root, 'recordings', 'with-frames', 'summary.json');
-    const result = { provider: profile.id, model: 'old', text: 'Checkout remains <open>.', prompt: '',
+    const result = { provider: profile.id, model: 'old', text: '## ABC-1 — Checkout\n**Jira additions:**\nKeep checkout <open>.', prompt: '',
       createdAt: '2026-11-30T01:00:00Z', transcriptHash: 'fixture' };
     writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result }));
     const previewCalls = [];
-    let evidence = result.text;
     const analysisDirectory = join(root, 'plugins', 'ai-screen-analysis');
     mkdirSync(analysisDirectory, { recursive: true });
     function saveAiReport(id) {
@@ -96,6 +98,25 @@ async function run() {
       if (req.url === '/rest/api/3/project/10001/statuses')
         return send(200, [{ name: 'Bug', statuses: [{ name: 'Open' }, { name: 'Verified' }] },
           { name: 'Task', statuses: [{ name: 'Open' }] }]);
+      const fieldRead = /^\/rest\/api\/3\/issue\/ABC-([12])\?fields=customfield_17589&expand=names,schema$/.exec(req.url);
+      if (fieldRead) {
+        const id = fieldRead[1] === '1' ? '10042' : '10043';
+        return send(200, { id, key: 'ABC-' + fieldRead[1], fields: { customfield_17589: meetingComments.get(id) ?? null },
+          names: { customfield_17589: 'Meeting Assistant Comment' },
+          schema: { customfield_17589: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:longtext' } },
+        });
+      }
+      const fieldWrite = /^\/rest\/api\/3\/issue\/(1004[23])$/.exec(req.url);
+      if (fieldWrite && req.method === 'PUT') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const update = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (typeof update.fields?.customfield_17589 !== 'string')
+          return send(400, { errors: { customfield_17589: 'Operation value must be a string.' } });
+        writes.push(update);
+        meetingComments.set(fieldWrite[1], update.fields.customfield_17589);
+        return send(204);
+      }
       if (req.url.startsWith('/rest/api/3/issue/ABC-1?')) {
         issueStarted?.();
         await holdIssue;
@@ -107,6 +128,8 @@ async function run() {
       }
       if (req.url.startsWith('/rest/api/3/issue/PIM-4059?'))
         return send(200, { key: 'PIM-4059', fields: { summary: 'Catalog import', description: 'Import all variants' } });
+      if (secondIssueAvailable && req.url.startsWith('/rest/api/3/issue/ABC-2?'))
+        return send(200, { key: 'ABC-2', fields: { summary: 'Secondary checkout', description: 'Keep the secondary checkout available' } });
       if (req.url.startsWith('/rest/api/3/issue/FIX-123?'))
         return send(200, { key: 'FIX-123', fields: { summary: 'Search', status: { name: 'Open' } } });
       return send(404, { message: 'private upstream error' });
@@ -118,8 +141,12 @@ async function run() {
     const hrm = controller.projects.create('HRM');
     app = createApp(controller, { publicDir: join(__dirname, '../public'), password: 'app-fixture',
       aiFetch: async (target, init) => {
-        previewCalls.push([String(target), JSON.parse(init.body).model]);
-        const content = JSON.stringify({ issues: [{ issueKey: 'ABC-1', text: 'Keep checkout open.', evidence }] });
+        const { model, messages } = JSON.parse(init.body);
+        previewCalls.push([String(target), model]);
+        assert.match(messages[0].content, /Jira additions/);
+        const first = '## ABC-1 — Checkout\n**Jira additions:**\nKeep checkout open through Friday.';
+        const second = '## ABC-2 — Secondary checkout\n**Jira additions:**\nReview secondary checkout.';
+        const content = secondIssueAvailable ? first + '\n\n' + second : first;
         return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
       },
       jiraFetch: (url, init) => {
@@ -355,53 +382,27 @@ async function run() {
     await page.getByText('Checkout', { exact: true }).waitFor();
 
     const previewTab = page.getByRole('tab', { name: 'Prepare Jira updates', exact: true });
-    await previewTab.click();
+    const meetingTabs = page.getByRole('tablist', { name: 'Meeting information' });
+    const available = await meetingTabs.getByRole('tab').allTextContents();
+    assert.equal(available[available.indexOf('Summary') + 1], 'Prepare Jira updates');
+    await meetingTabs.getByRole('tab', { name: 'Summary', exact: true }).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForURL('**/plugin-jira-prepare-updates');
+    await meetingTabs.getByRole('tab', { name: 'Prepare Jira updates', exact: true, selected: true }).waitFor();
     const prepare = page.getByRole('button', { name: 'Prepare updates', exact: true });
-    await page.getByText(/https:\/\/preview.invalid\/v1\/chat\/completions/).waitFor();
-    const dialogs = [];
-    page.once('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
-    await prepare.click();
-    assert.match(dialogs[0], /preview.invalid/);
-    assert.match(dialogs[0], /review-model/);
-    assert.deepEqual(previewCalls, []);
-
-    const other = await context.newPage();
-    await other.goto(url);
-    const changed = await other.request.put(url + '/api/settings/ai/compatible-models/' + profile.id, {
-      data: { name: 'Preview', baseUrl: 'https://replacement.invalid/v1', model: 'replacement-model' },
-    });
-    assert.equal(changed.status(), 200);
-    await other.close();
-    page.once('dialog', dialog => dialog.accept());
-    const rejected = page.waitForResponse(response => response.url().includes('/jira/issue-updates?') &&
-      response.request().method() === 'POST');
-    await prepare.click();
-    assert.equal((await rejected).status(), 409);
-    await page.getByText(/Refresh the form and review/).waitFor();
-    assert.equal(await prepare.isEnabled(), false);
-    await page.getByRole('button', { name: 'Refresh form' }).click();
-    await page.getByText(/replacement-model at https:\/\/replacement.invalid/).waitFor();
-    assert.deepEqual(previewCalls, []);
-    page.once('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
-    await prepare.click();
-    await page.getByText('Keep checkout open.', { exact: true }).waitFor();
-    assert.match(dialogs[1], /replacement.invalid/);
-    assert.deepEqual(previewCalls, [['https://replacement.invalid/v1/chat/completions', 'replacement-model']]);
-
-    const update = page.locator('.jira-issues li').filter({ hasText: 'Keep checkout open.' });
-    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
+    assert.equal(await prepare.count(), 0);
+    const update = page.locator('.jira-issues li').filter({ hasText: 'Keep checkout <open>.' });
+    await update.waitFor();
     assert.equal(await update.locator('open').count(), 0);
-    await page.getByText(/Check that each quote supports/).waitFor();
-    await page.getByText(/saved summary is out of date/i).waitFor();
+    assert.deepEqual(previewCalls, []);
+
+    const summaryWarning = page.getByText(/saved summary is out of date/i);
+    await summaryWarning.waitFor();
     writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result: { ...result, text: 'Changed summary' } }));
-    const outdated = page.getByText(/preview is out of date/i);
-    await outdated.waitFor({ timeout: 5000 });
+    await update.waitFor({ state: 'detached', timeout: 5000 });
     await page.reload();
-    await outdated.waitFor();
-    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
-    assert.equal(await prepare.isEnabled(), true);
-    assert.equal(previewCalls.length, 1);
-    assert.equal(calls.length, disabledCalls);
+    await page.getByText(/saved summary has no Jira additions/i).waitFor();
+    assert.deepEqual(previewCalls, []);
 
     const { transcriptFingerprint } = require('../dist/src/core/summary/source');
     const { DEFAULT_SUMMARY_PROMPT } = require('../dist/src/core/summary/prompt');
@@ -411,12 +412,11 @@ async function run() {
     writeFileSync(summaryPath, JSON.stringify({ status: 'completed', result: {
       ...result, transcriptHash: transcriptFingerprint(transcript), prompt: DEFAULT_SUMMARY_PROMPT,
     } }));
-    const summaryWarning = page.getByText(/saved summary is out of date/i);
-    await outdated.waitFor({ state: 'hidden', timeout: 5000 });
+    await update.waitFor({ timeout: 5000 });
     await summaryWarning.waitFor({ state: 'hidden' });
     writeFileSync(transcriptPath, JSON.stringify({ status: 'completed', transcript: { ...transcript, text: 'Changed' } }));
     await summaryWarning.waitFor({ timeout: 5000 });
-    assert.equal(await prepare.isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Send to Jira for ABC-1' }).count(), 0);
 
     const editor = await context.newPage();
     await editor.goto(url + '/' + jiraLink('with-frames'));
@@ -429,34 +429,22 @@ async function run() {
     await editor.getByText('Description', { exact: true }).click();
     await editor.getByText(description, { exact: true }).waitFor();
     await page.bringToFront();
-    await outdated.waitFor({ timeout: 5000 });
-    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
-    assert.equal(await prepare.isEnabled(), true);
-    assert.equal(previewCalls.length, 1);
+    await update.waitFor();
+    assert.deepEqual(previewCalls, []);
     assert.equal(calls.length, disabledCalls + 2);
     await editor.close();
 
-    evidence = '.';
-    page.once('dialog', dialog => dialog.accept());
-    await prepare.click();
-    await page.getByText(/invalid Jira updates/i).waitFor();
-    await outdated.waitFor();
-    await update.getByText('Checkout remains <open>.', { exact: true }).waitFor();
-    assert.equal(await prepare.isEnabled(), true);
-    assert.equal(previewCalls.length, 2);
-
-    // Losing the selected source must not silently switch the form to AI Screen Analysis.
+    // Losing the selected source must not silently switch the preview to AI Screen Analysis.
     const reportPath = join(root, 'plugins', 'screen-ocr', 'jira-' +
       createHash('sha256').update('with-frames').digest('hex') + '.json');
     const report = readFileSync(reportPath);
     writeFileSync(reportPath, JSON.stringify({ ...JSON.parse(report), issueKeys: [], intervals: [] }));
     await update.waitFor({ state: 'detached', timeout: 5000 });
     assert.equal(await page.getByLabel('Issue source', { exact: true }).inputValue(), 'screen-ocr');
-    assert.equal(await outdated.isVisible(), true);
-    assert.equal(await prepare.isDisabled(), true);
+    await page.getByText(/preview is out of date/i).waitFor();
     writeFileSync(reportPath, report);
     await update.waitFor({ timeout: 5000 });
-    assert.equal(previewCalls.length, 2);
+    assert.deepEqual(previewCalls, []);
 
     await open('daily');
     await page.getByText('No full issue keys found.', { exact: false }).waitFor();
@@ -467,6 +455,7 @@ async function run() {
     await page.goto(projectUrl(pim));
     const tabs = page.getByRole('tablist', { name: 'Project information' });
     const projectTab = tabs.getByRole('tab', { name: 'Jira', exact: true });
+    await page.bringToFront();
     await projectTab.click();
     await page.waitForURL(projectUrl(pim) + '/jira');
     const projectKey = page.getByLabel('Jira project key');
@@ -504,6 +493,75 @@ async function run() {
     await source.selectOption('transcript');
     await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
     assert.equal(calls.length, beforeDaily + 1);
+    await open('with-frames');
+    secondIssueAvailable = true;
+    await source.selectOption('screen-ocr');
+    await fetchButton.click();
+    await page.getByRole('link', { name: 'ABC-2', exact: true }).waitFor();
+    const aiSelection = await page.request.put(url + '/api/settings/ai/provider', { data: { provider: profile.id } });
+    assert.equal(aiSelection.status(), 200);
+    const summaryUrl = url + '/api/sessions/with-frames/summary';
+    const { formVersion } = await (await page.request.get(summaryUrl)).json();
+    assert.ok(formVersion);
+    const beforeSummary = previewCalls.length;
+    assert.equal((await page.request.post(summaryUrl, { data: { formVersion, regenerate: true } })).status(), 202);
+    await previewTab.click();
+    const integratedDraft = page.getByRole('tabpanel', { name: 'Prepare Jira updates' })
+      .getByText('Keep checkout open through Friday.', { exact: true });
+    await integratedDraft.waitFor();
+    assert.equal(await prepare.isVisible(), false);
+    await page.reload();
+    await integratedDraft.waitFor();
+    assert.equal(previewCalls.length, beforeSummary + 1);
+    const sendDraft = page.getByRole('button', { name: 'Send to Jira for ABC-1' });
+    const reviewStart = calls.length;
+    await page.getByText('Meeting Assistant Comment · https://team.atlassian.net/browse/ABC-1', { exact: true }).waitFor();
+    assert.equal(calls.length, reviewStart);
+    const publishPath = 'jira/publish-issue-update?meetingId=with-frames';
+    const preview = await (await request('GET', 'jira/issue-updates?meetingId=with-frames')).json();
+    const reviewed = preview.sources.find(source => source.id === 'screen-ocr').publish[0];
+    assert.equal((await request('POST', publishPath, {
+      source: 'screen-ocr', issueKey: 'OTHER-9', formVersion: reviewed.formVersion,
+    })).status(), 409);
+    assert.equal(calls.length, reviewStart);
+    const publicationDialogs = [];
+    const dismissPublicationDialog = dialog => {
+      publicationDialogs.push(dialog.message());
+      return dialog.dismiss();
+    };
+    page.on('dialog', dismissPublicationDialog);
+    await sendDraft.click();
+    assert.deepEqual(publicationDialogs, []);
+    await page.getByText('Sent to Jira.', { exact: true }).waitFor();
+    assert.deepEqual(calls.slice(reviewStart), [
+      '/rest/api/3/issue/ABC-1?fields=customfield_17589&expand=names,schema', '/rest/api/3/issue/10042',
+    ]);
+    assert.deepEqual(writes, [{ fields: { customfield_17589: 'Keep checkout open through Friday.' } }]);
+    await page.reload();
+    await sendDraft.click();
+    assert.deepEqual(publicationDialogs, []);
+    await page.getByText('Meeting Assistant Comment already has a value.', { exact: true }).waitFor();
+    const firstRow = page.locator('.jira-issues li').filter({ has: sendDraft });
+    const secondDraft = page.getByRole('button', { name: 'Send to Jira for ABC-2' });
+    const secondRow = page.locator('.jira-issues li').filter({ has: secondDraft });
+    const sendAll = page.getByRole('button', { name: 'Send all to Jira', exact: true });
+    const batchStart = calls.length;
+    await sendAll.click();
+    await page.getByText('Sent to Jira: 1 of 2.', { exact: true }).waitFor();
+    await firstRow.getByText('Meeting Assistant Comment already has a value.', { exact: true }).waitFor();
+    await secondRow.getByText('Sent to Jira.', { exact: true }).waitFor();
+    assert.deepEqual(calls.slice(batchStart), [
+      '/rest/api/3/issue/ABC-1?fields=customfield_17589&expand=names,schema',
+      '/rest/api/3/issue/ABC-2?fields=customfield_17589&expand=names,schema',
+      '/rest/api/3/issue/10043',
+    ]);
+    assert.deepEqual(publicationDialogs, []);
+    page.off('dialog', dismissPublicationDialog);
+    assert.deepEqual(writes, [
+      { fields: { customfield_17589: 'Keep checkout open through Friday.' } },
+      { fields: { customfield_17589: 'Review secondary checkout.' } },
+    ]);
+    assert.equal(previewCalls.length, beforeSummary + 1);
     await page.goto(projectUrl(hrm) + '/jira');
     await projectKey.waitFor();
     assert.equal(await projectKey.inputValue(), '');

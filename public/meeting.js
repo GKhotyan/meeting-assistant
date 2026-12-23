@@ -78,8 +78,8 @@ window.MeetingView = (() => {
     const pluginTabs = PluginUI.syncTabs(session);
     const pluginTab = pluginTabs.find(tab => tab.key === next && !tab.disabled);
     const tabs = [{ key: 'recording' }, { key: 'transcription' }, ...pluginTabs];
-    const webhook = tabs.findIndex(tab => tab.pluginId === 'outgoing-webhooks');
-    tabs.splice(webhook === -1 ? tabs.length : webhook, 0, { key: 'summary' });
+    const afterSummary = tabs.findIndex(tab => tab.key === 'plugin-jira-prepare-updates' || tab.pluginId === 'outgoing-webhooks');
+    tabs.splice(afterSummary === -1 ? tabs.length : afterSummary, 0, { key: 'summary' });
     const stepIds = session?.automationStepIds ?? [];
     const automated = new Set(stepIds.map(step => coreAutomationTabs[step] ?? step.split(':')[0]));
     const available = tabs.some(tab => tab.key === next && !tab.disabled);

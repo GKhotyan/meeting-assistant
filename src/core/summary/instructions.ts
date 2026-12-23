@@ -1,12 +1,6 @@
-import type { Session } from '../meetings/types';
+import type { Session, SummaryModelSelection } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import { DEFAULT_SUMMARY_PROMPT } from './prompt';
-
-export interface SummaryModelSelection {
-    provider: string;
-    model?: string; // Saved connection profiles supply their own model ID.
-    effort?: string;
-}
 
 export function parseSummaryModel(value: unknown): SummaryModelSelection | null {
     if (value === null) return null;
@@ -48,7 +42,10 @@ export interface SummaryInstructions {
 }
 /** A schedule is a live template; each generation snapshots the resolved text.
  * Legacy linkage uses recorded launch identity, never a guessed meeting name. */
-export function resolveInstructions(session: Pick<Session, 'id' | 'scheduleId' | 'summaryPrompt' | 'summaryPromptSource'>, schedules: SummarySchedule[]): SummaryInstructions {
+export function resolveInstructions(
+    session: Pick<Session, 'id' | 'scheduleId' | 'summaryPrompt' | 'summaryPromptSource' | 'summaryModel'>,
+    schedules: SummarySchedule[],
+): SummaryInstructions {
     const schedule = session.scheduleId
         ? schedules.find(s => s.id === session.scheduleId)
         : schedules.find(s => s.lastRun?.sessionId === session.id);
@@ -63,5 +60,6 @@ export function resolveInstructions(session: Pick<Session, 'id' | 'scheduleId' |
         prompt: session.summaryPrompt || DEFAULT_SUMMARY_PROMPT,
         promptSource: session.summaryPromptSource === 'custom' ? 'custom' : 'default',
         promptOrigin: session.summaryPrompt ? 'recording' : 'default',
+        ...(session.summaryModel && { summaryModel: session.summaryModel }),
     };
 }
