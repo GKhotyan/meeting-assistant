@@ -13,6 +13,7 @@ function descriptionDraft(issue: Issue) {
             source: 'Jira Cloud',
             kind: 'jira-issues',
             finalOnly: true,
+                links: [issue.url],
             content: JSON.stringify({
                 key: issue.key, title: issue.summary, status: issue.status, description,
                 ...(truncated && { descriptionTruncated: true }),

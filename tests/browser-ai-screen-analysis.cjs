@@ -22,6 +22,9 @@ async function run() {
     '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
   ]));
   const screenshots = [firstIssueImage, firstIssueImage, nextIssueImage];
+  const screenshotFiles = screenshots.map((screenshot, index) => ({
+    id: 'screenshot-' + (index + 1), name: 'shot-' + (index + 1) + '.jpg', kind: 'screenshot', status: 'ready', bytes: screenshot.length,
+  }));
   let browser, server;
   try {
     mkdirSync(join(root, 'settings'));
@@ -29,9 +32,8 @@ async function run() {
       version: 1, plugins: { [pluginId]: { enabled: true, settings: {} } },
     }));
     for (const [id, files] of [
-      ['with-frames', screenshots.map((screenshot, index) => ({
-        id: 'screenshot-' + (index + 1), name: 'shot-' + (index + 1) + '.jpg', kind: 'screenshot', status: 'ready', bytes: screenshot.length,
-      }))],
+      ['with-frames', screenshotFiles],
+      ['skip-frames', screenshotFiles.slice(0, 1)],
       ['empty-frames', []],
     ]) {
       const directory = join(root, 'recordings', id);
@@ -40,6 +42,10 @@ async function run() {
         id, meetingName: id, recordingMode: 'screenshots', botName: 'Notes', status: 'completed',
         createdAt: '2026-11-30T00:00:00Z', files,
       }));
+      writeFileSync(join(directory, 'transcription.json'), JSON.stringify({ status: 'completed', transcript: {
+        audioFileId: 'audio', audioFile: 'audio.webm', language: 'en', diarize: false, model: 'nova-3',
+        createdAt: '2026-11-30T00:00:00Z', text: 'Fixture transcript', segments: [],
+      } }));
       for (const [index, file] of files.entries()) {
         writeFileSync(join(directory, file.name), screenshots[index]);
         writeFileSync(join(directory, file.name + '.json'), JSON.stringify({ capturedAtMs: 1795996800000 + index * 15000 }));
@@ -54,7 +60,10 @@ async function run() {
       authorizations.push(new Headers(options.headers).get('authorization'));
       const mode = responseMode;
       await delay(mode === 'pending' ? 6000 : 150, undefined, { signal: options.signal });
-      const content = mode === 'invalid'
+      if (mode === 'partial') responseMode = 'invalid';
+      const content = mode === 'partial'
+        ? '{"addressBarKey":"PART-789","issueHeaderKey":null}'
+        : mode === 'invalid'
         ? 'Не удалось завершить задачу и проверить ответ. Попробуйте ещё раз.'
         : JSON.stringify(completedRequests++ === 0
           ? { addressBarKey: 'FIX-123', issueHeaderKey: 'FIX-53' }
@@ -75,7 +84,7 @@ async function run() {
       const path = new URL(request.url()).pathname;
       if (path.includes('/files/')) downloads.push(path);
       if (path === endpoint) reads++;
-      if (path.startsWith(endpoint + '-')) actions.push([path, request.postDataJSON()]);
+      if (path.startsWith(endpoint + '-') && request.method() === 'POST') actions.push([path, request.postDataJSON()]);
     });
 
     const tab = page.getByRole('tab', { name: 'AI Screen Analysis', exact: true });
@@ -137,10 +146,35 @@ async function run() {
     assert.equal(await providerPicker.inputValue(), 'openai');
     assert.equal(await model.inputValue(), 'gpt-4.1');
 
-    await settings.getByLabel('Maximum network attempts per operation').fill('4');
+    const budget = settings.getByRole('combobox', { name: 'Request budget', exact: true });
+    const limit = settings.getByLabel('Maximum network attempts per operation');
+    assert.equal(await budget.inputValue(), 'automatic');
+    assert.equal(await limit.isVisible(), false);
+    assert.equal(await settings.getByLabel('Automatic retries').inputValue(), 'transient-errors');
+    await budget.selectOption('fixed');
+    await limit.fill('4');
     await settings.getByLabel('Automatic retries').selectOption('timeouts');
     await settings.getByRole('button', { name: 'Save request policy' }).click();
     await status('Request policy saved.');
+    const generate = page.getByRole('button', { name: 'Generate summary', exact: true });
+    const analysisPrerequisite = page.getByRole('link', { name: 'Open AI Screen Analysis', exact: true });
+    await page.goto(url + '/#meeting/skip-frames/summary');
+    await analysisPrerequisite.waitFor();
+    assert.ok(await generate.isDisabled());
+    await analysisPrerequisite.click();
+    await page.getByRole('button', { name: 'Skip AI Screen Analysis', exact: true }).click();
+    await status('Screen analysis skipped for summary generation.');
+    await page.goto(url + '/#meeting/skip-frames/summary');
+    await page.getByText('No summary yet.', { exact: true }).waitFor();
+    assert.ok(await generate.isEnabled());
+    await page.reload();
+    await page.getByText('No summary yet.', { exact: true }).waitFor();
+    assert.ok(await generate.isEnabled(), 'The skipped choice survives reload');
+    assert.equal(authorizations.length, 0);
+    actions.length = 0;
+    await page.goto(url + '/#meeting/with-frames/summary');
+    await analysisPrerequisite.waitFor();
+    assert.ok(await generate.isDisabled(), 'Skipping applies only to the selected meeting');
     await page.goto(url + '/' + analysisLink);
     await status('Ready to analyze.');
     await configuredModel.waitFor();
@@ -214,10 +248,29 @@ async function run() {
       [endpoint + '-cancel', {}],
     ]);
 
-    responseMode = 'invalid';
+    responseMode = 'partial';
     await continueAnalysis.click();
     await status('The model returned invalid Jira issue data.');
     await page.getByText('FIX-123', { exact: true }).waitFor();
+    const callsBeforePreview = authorizations.length;
+    await page.getByRole('button', { name: 'Save partial timeline for summary', exact: true }).click();
+    const partial = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Partial Jira timeline' }) }).last();
+    await partial.getByText('Based on the first 2 of 3 screenshots.', { exact: true }).waitFor();
+    const partialIssue = partial.getByRole('listitem').filter({ hasText: 'PART-789' });
+    await partialIssue.getByText('· 00:00:00–00:00:15 UTC', { exact: true }).waitFor();
+    await partialIssue.getByText('2 screenshots', { exact: true }).click();
+    assert.deepEqual(await partialIssue.getByRole('link').allTextContents(), ['Screenshot 1', 'Screenshot 2']);
+    assert.equal(authorizations.length, callsBeforePreview, 'Preview must not call the model');
+    await range.waitFor();
+    assert.equal(await partial.getByRole('link', { name: 'Review and generate summary' }).getAttribute('href'),
+      '#meeting/with-frames/summary');
+    await partial.getByRole('link', { name: 'Review and generate summary' }).click();
+    await page.getByText('No summary yet.', { exact: true }).waitFor();
+    assert.ok(await generate.isEnabled(), 'Saved screen results with a Jira key unlock summary');
+    await tab.click();
+    await page.reload();
+    await partial.getByText('PART-789', { exact: true }).waitFor();
+    await range.waitFor();
 
     responseMode = 'pending';
     await continueAnalysis.click();
@@ -228,7 +281,7 @@ async function run() {
     await delay(1200);
     assert.equal(reads, readsOnExit, 'Polling must stop after leaving the tab');
     await tab.click();
-    await status('Analyzing screenshots… 0 / 3');
+    await status('Analyzing screenshots… 2 / 3');
     await page.getByText('FIX-123', { exact: true }).waitFor();
     await configuredModel.waitFor();
     await cancel.click();
@@ -265,6 +318,15 @@ async function run() {
     await configure.click();
     await settings.getByRole('status').filter({ hasText: 'gpt-4.1 is unavailable' }).waitFor();
     assert.equal(await model.inputValue(), '');
+    assert.equal(await budget.inputValue(), 'fixed');
+    await budget.selectOption('automatic');
+    await settings.getByRole('button', { name: 'Save request policy' }).click();
+    await status('Request policy saved.');
+    await page.reload();
+    await budget.waitFor();
+    assert.equal(await budget.inputValue(), 'automatic');
+    assert.equal(await limit.isVisible(), false);
+    assert.equal(await settings.getByLabel('Automatic retries').inputValue(), 'timeouts');
 
     await page.goto(url + '/#meeting/empty-frames/plugin-ai-screen-analysis-analysis');
     await page.waitForURL('**/#meeting/empty-frames/recording');

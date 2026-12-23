@@ -10,10 +10,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
   const legacySettings = { botName: 'Workspace bot', recordingMode: 'video' };
   const recordingSettingsRequests = [];
   const savedSchedules = [
-    { id: 'planning', name: 'Weekly planning', meetingUrl: 'https://zoom.us/j/12345678901',
+    { id: 'planning', revision: 'planning-v1', name: 'Weekly planning', meetingUrl: 'https://zoom.us/j/12345678901',
       projectId: 'product', botName: 'Planning bot', recordingMode: 'video', enabled: false,
+      automation: { enabled: true, steps: [{ id: 'core:deepgram' }, { id: 'core:summary' }] },
       weekdays: [1], time: '10:00', timeZone: 'Europe/Moscow' },
-    { id: 'design', name: 'Design sync', meetingUrl: 'https://zoom.us/j/12345678902',
+    { id: 'design', revision: 'design-v1', name: 'Design sync', meetingUrl: 'https://zoom.us/j/12345678902',
       recordingMode: 'audio', enabled: true, weekdays: [2], time: '10:00', timeZone: 'Europe/Moscow' },
   ];
   let sessions = [
@@ -36,13 +37,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
       const model = new URL(request.url()).searchParams.get('model');
       return route.fulfill({ json: { efforts: model === 'glm-4.7' ? ['default', 'high'] : ['default'] } });
     }
-    if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[]}});
+    if (path === '/api/schedules/automation-steps') return route.fulfill({json:{steps:[
+      { id: 'core:deepgram', title: 'Deepgram transcription' }, { id: 'core:summary', title: 'Generate summary' },
+    ]}});
     if (path === '/api/projects') return route.fulfill({json:{projects:[{id:'product',name:'Product'}]}});
     if (path === '/api/schedules') return route.fulfill({json:{schedules:savedSchedules}});
     if (path === '/api/recording-space') return route.fulfill({ json: { availableBytes: 2 * 1024 ** 3, minimumStartBytes: 256 * 1024 ** 2 } });
     if (path === '/api/sessions') {
-      if (request.method() === 'POST' && failStart) return route.fulfill({status:409,json:{error:'A meeting is already active.'}});
-      if (request.method() === 'POST') sessions.unshift({id:'active', ...request.postDataJSON(),status:'joining',createdAt:new Date().toISOString(),files:[]});
+      if (request.method() === 'POST') {
+        const { scheduleRevision, ...input } = request.postDataJSON();
+        const rule = savedSchedules.find(rule => rule.id === input.scheduleId);
+        if (input.scheduleId && scheduleRevision !== rule?.revision)
+          return route.fulfill({status:412,json:{error:'The schedule or Zoom link changed. Select the schedule again before starting.'}});
+        if (failStart) return route.fulfill({status:409,json:{error:'A meeting is already active.'}});
+        sessions.unshift({id:'active', ...input, meetingName:rule?.name, status:'joining',createdAt:new Date().toISOString(),files:[]});
+      }
       return route.fulfill({json:{sessions}});
     }
     if (path.endsWith('/stop')) {sessions[0].status='completed'; return route.fulfill({json:{}});}
@@ -84,6 +93,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     const design = dialog.getByRole('button',{name:'Design sync',exact:true});
     await planning.click({timeout:3000});
     assert.equal(await planning.getAttribute('aria-pressed'),'true');
+    const automation = dialog.locator('#record-preset-automation');
+    await automation.filter({hasText:'Automation: Deepgram transcription → Generate summary'}).waitFor();
     assert.equal(await bot.inputValue(),'Planning bot');
     assert.equal(await page.locator('#meetingUrl').inputValue(),'https://zoom.us/j/12345678901');
     assert.equal(await page.locator('#record-project').inputValue(),'product');
@@ -91,12 +102,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     await design.press('Enter');
     assert.equal(await planning.getAttribute('aria-pressed'),'false');
     assert.equal(await design.getAttribute('aria-pressed'),'true');
+    assert.equal(await automation.textContent(),'Automation: Off');
     assert.equal(await bot.inputValue(),'Assistant');
     assert.equal(await page.locator('#meetingUrl').inputValue(),'https://zoom.us/j/12345678902');
     assert.equal(await page.locator('#record-project').inputValue(),'');
     assert.equal(await mode.inputValue(),'audio');
     await page.locator('#meetingUrl').fill('https://zoom.us/j/12345678903');
     assert.equal(await design.getAttribute('aria-pressed'),'false');
+    assert.equal(await automation.isVisible(),false);
+    await planning.click();
+    savedSchedules[0].revision = 'planning-v2';
+    await page.getByRole('button',{name:'Join and record',exact:true}).click();
+    await dialog.locator('#record-preset-feedback').filter({hasText:'The selected schedule changed'}).waitFor();
+    assert.equal(await planning.getAttribute('aria-pressed'),'false');
+    assert.equal(sessions.length,2);
     await planning.click();
     await bot.fill('One-off assistant');
     await mode.selectOption('screenshots');
@@ -113,7 +132,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/app/node_modules
     assert.equal(sessions[0].meetingName,'Weekly planning');
     assert.equal(sessions[0].meetingUrl,'https://zoom.us/j/12345678901');
     assert.equal(sessions[0].projectId,'product');
-    assert.equal(sessions[0].scheduleId,undefined);
+    assert.equal(sessions[0].scheduleId,'planning');
     assert.deepEqual(recordingSettingsRequests,[]);
     const settings = page.getByRole('tab',{name:'Settings',exact:true});
     const sections = page.getByRole('navigation', { name: 'Settings sections' });

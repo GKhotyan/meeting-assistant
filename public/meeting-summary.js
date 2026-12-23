@@ -48,14 +48,18 @@ window.MeetingSummary = (() => {
     const running = isRunning(), result = state?.result;
     const selection = state?.instructions?.summaryModel;
     const selected = state?.destination;
+    const blocker = state?.blockedBy;
     const matches = state?.sourceHash && state.sourceHash === (transcription?.previousTranscriptHash ?? transcription?.sourceHash);
     const previous = ['failed','interrupted'].includes(transcription?.status) && !!transcription.previousTranscriptHash;
     const ready = !meeting?.recoveryWarning && meeting?.status === 'completed' && !transcription?.summaryUnavailable &&
       (transcription?.status === 'completed' || previous) && !!transcription.transcript?.text?.trim();
-    el('submit').disabled = !loaded || running || !selected || !state.formVersion || !matches || !ready;
+    el('submit').disabled = !loaded || running || !!blocker || !selected || !state.formVersion || !matches || !ready;
     el('submit').textContent = running ? 'Generating…' : previous ? 'Generate from previous transcript' :
       result ? 'Generate again' : ['failed','interrupted'].includes(state?.status) ? 'Retry summary' : 'Generate summary';
-    el('settings').hidden = !loaded || !!selected;
+    el('settings').hidden = !loaded || !!selected || !!blocker;
+    el('prerequisite').hidden = !blocker || !!meeting?.readOnly;
+    if (blocker) el('prerequisite').href = '#meeting/' + encodeURIComponent(id) + '/' +
+      encodeURIComponent(blocker.meetingTab) + Projects.meetingSuffix();
     el('provider').textContent = selected ? (selection ? 'Schedule: ' : 'AI settings default: ') + selected.name + ' · ' + selected.model +
       ' · Reasoning: ' + (selected.effort === 'default' ? 'model default' : selected.effort) + ' · ' + selected.endpoint : '';
     el('sources').hidden = !selected;
@@ -65,7 +69,7 @@ window.MeetingSummary = (() => {
     el('status').textContent = !loaded ? 'Loading summary…' : state?.formError ? state.formError :
       state?.status === 'processing' ?
       (progress ? { summarizing:'Summarizing transcript', extracting:'Extracting notes from ' + progress.parts + ' transcript parts', merging:'Merging ordered notes' }[progress.stage] + '… ' + progress.completedRequests + ' requests completed.' : 'Preparing summary…') :
-      state?.error || transcription?.summaryUnavailable ||
+      blocker?.message || state?.error || transcription?.summaryUnavailable ||
       (transcription?.status === 'processing' ? 'Wait for transcription to finish before generating a summary.' :
         !ready ? 'Complete a nonempty transcription before generating a summary.' :
         !matches ? 'Refresh the meeting to review the current transcript.' :

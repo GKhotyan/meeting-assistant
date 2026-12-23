@@ -15,11 +15,19 @@ Self-hosted Zoom recording, batch transcription and AI meeting summaries. Build 
 
 ## Checks
 
-`npm ci`, `npm run typecheck`, `npm test`, `npm run test:vendor`, `npm run build`, `npm run test:browser`, `docker compose config --quiet`, `docker compose build`.
+Start with the checks that cover the change and its direct consumers. Widen local verification when a shared contract changes or a focused check reveals a wider impact.
+
+- For an isolated plugin, provider, or Core module change, run its relevant unit or integration tests directly. Run `npm run typecheck` for TypeScript changes. For example, run `node --import tsx --test tests/plugins/jira-issue-updates.test.ts` for Jira update preview changes.
+- For a UI change, build the assets if needed and run the relevant browser script. If the change crosses module boundaries, verify the affected workflow through its normal entry point.
+- For changes to shared contracts, persistence, security, or application startup, run the full `npm test` suite and the integration checks for affected consumers. Add the build, browser, vendor, or container checks when the changed behavior depends on them.
+- Verify Compose or Docker changes with the applicable configuration, build, and runtime checks. Use the `standard` target for routine verification. Rebuild and restart the running local app when the task calls for applying the change to that instance.
+- For documentation-only changes, check the diff, links, and any changed commands or examples.
+
+CI remains the broad verification gate. Preserve existing regression tests and CI checks.
 
 Browser tests require Playwright Chromium (`npx playwright install chromium`) or `PLAYWRIGHT_CHANNEL=chrome`. FFmpeg/ffprobe is required for media tests. `npm test` recursively discovers nested `.test.ts` files. Keep all existing regression tests. Use mock transports, anonymous fixtures and temporary directories; never make paid requests or join live meetings automatically.
 
-For local browser checks, use `PLAYWRIGHT_CHANNEL=chrome`. Run the relevant scripts directly for focused verification. Use `PLAYWRIGHT_CHANNEL=chrome node tests/browser-projects.cjs` for Projects and Overview. The full suite (`PLAYWRIGHT_CHANNEL=chrome npm run test:browser`) includes the Screen OCR browser scenario. Apply the scope below when choosing local checks. Run the required tests autonomously, read their output in the terminal, and continue until the task's acceptance criteria are met. If Codex displays a system approval prompt to run a command, suggest saving permission for that specific command.
+For local browser checks, use `PLAYWRIGHT_CHANNEL=chrome`. Use `PLAYWRIGHT_CHANNEL=chrome node tests/browser-projects.cjs` for Projects and Overview. The full suite (`PLAYWRIGHT_CHANNEL=chrome npm run test:browser`) includes the Screen OCR browser scenario. Apply the scope below when choosing local checks. Run the required tests autonomously, read their output in the terminal, and continue until the task's acceptance criteria are met. If Codex displays a system approval prompt to run a command, suggest saving permission for that specific command.
 
 ## Screen OCR — Maintenance Only
 
@@ -52,7 +60,9 @@ Preserve AES-256-GCM and both `settings/api-keys.json` and `secrets/master.key`;
 
 Add STT/LLM providers through their public types, local adapter, tests, settings mapping and server registration. Keep HTTP formats/model parameters in providers and orchestration in Core. Add a plugin in its own directory with a typed manifest, SDK-only implementation, explicit registry entry, tests and required allowlisted frontend build resources. Disabling must gate backend calls and clean up UI/resources. API v1 supports registered meeting GET/POST routes, scoped settings GET/POST/PUT routes, meeting tabs, settings contributions, lifecycle and event hooks, summary-context hooks and explicit schedule automation steps. See the [built-in permissions matrix](docs/plugin-development.md#built-in-plugin-permissions). SDK changes require checking every built-in plugin.
 
-Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md), [Refactoring plan](docs/refactoring-plan.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
+Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
+
+Keep working notes, audit reports, draft specs, implementation plans and benchmark results in `docs/local/`. Keep one-off diagnostic scripts in `scripts/local/`. Both directories are gitignored, along with Superpowers output. Put lasting architecture decisions and contributor instructions in the maintained project documentation.
 
 ## Presentation
 

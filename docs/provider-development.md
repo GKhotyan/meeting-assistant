@@ -24,7 +24,7 @@ Core supplies prepared system/user messages, model and effort, and an optional s
 
 `openai-compatible/index.ts` uses the shared Chat Completions transport with the saved profile's base URL, model ID and optional Bearer key. Server composition registers profiles by stable ID. A summary job captures its provider at startup so edits to a profile apply to future jobs. Compatible models use the conservative 16,384/4,096 policy and model-default reasoning.
 
-Providers used for manual Jira previews expose a nonsecret `destination` with the actual endpoint, an optional connection revision and, for profile-bound models, the configured model ID. Core records a fingerprint of the provider ID, endpoint, connection revision, selected model and effort when starting a summary. Keep tokens out of these fields. A provider without destination metadata cannot prepare Jira previews.
+Providers used for standalone Jira previews of historical summaries expose a nonsecret `destination` with the actual endpoint, an optional connection revision and, for profile-bound models, the configured model ID. Core records a fingerprint of the provider ID, endpoint, connection revision, selected model and effort when starting a summary. Keep tokens out of these fields. New summaries prepare drafts through the normal summary request when Jira context is available.
 
 Register an instance with `LLMRegistry` in the composition root. Add persistent preferences through the settings adapter while preserving encrypted data for other providers. A new implementation such as Ollama can use the same prepared-message contract without changing the summary algorithm; it is not implemented here. Connection checks live in `providers/llm/check.ts` and are distinct from generation.
 

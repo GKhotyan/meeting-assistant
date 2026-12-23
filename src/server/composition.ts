@@ -24,8 +24,8 @@ import { OpenAIProvider } from '../providers/llm/openai';
 import { OpenAICompatibleProvider } from '../providers/llm/openai-compatible';
 import { ZaiProvider } from '../providers/llm/zai';
 import { PluginManager } from '../plugin-manager/manager';
-import { AppError } from '../core/meetings/types';
-import { createBuiltInPlugins, meetingDataKeys } from '../plugins';
+import { AppError, type Session } from '../core/meetings/types';
+import { createBuiltInPlugins, jiraSummaryFormatting, meetingDataKeys } from '../plugins';
 import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
 import { createAiScreenIssueKeysV1, imageAutomationSettings, savedImageProvider } from '../plugins/ai-screen-analysis';
 import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
@@ -38,7 +38,6 @@ import { composeAutomation } from './automation';
 import type { PluginEvent } from '../plugin-sdk';
 import { createPluginContext, readPluginStorage } from './plugin-context';
 import { createPluginImageAnalysis } from './plugin-image-analysis';
-import { createPluginSummaryAnalysis } from './plugin-summary-analysis';
 export function meetingAccounts(root: string): MeetingAccountStore {
     const store = new ZoomSettings(root);
     return { connectionSession: () => store.connectionSession(), session: () => store.session(), recoveryAccount: () => store.recoveryAccount(), markExpired: () => store.markExpired(),
@@ -77,15 +76,27 @@ export function composeServices(controller: Controller, options: {
         new ZaiProvider(() => !!ai.key('zai'), options.aiFetch, llmUsage.record),
     ], () => compatibleModels.profiles().map(profile => new OpenAICompatibleProvider(profile, options.aiFetch, llmUsage.record)));
     const imageAnalysis = createPluginImageAnalysis(ai, llm, work.stopping);
+    const aiScreenIssueKeys = createAiScreenIssueKeysV1(storage);
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events, work);
     const extensions = {
         dispatch: (event: PluginEvent) => controller.events.dispatch(event),
         summarySources: () => plugins.summarySources(),
         beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id),
+        finalFormatting: jiraSummaryFormatting,
+        manualBlocker(session: Session) {
+            if (plugins.get('ai-screen-analysis').status !== 'active' ||
+                !session.files.some(file => file.kind === 'screenshot' && file.status === 'ready')) return;
+            try {
+                if (aiScreenIssueKeys.skippedForSummary(session.id) || aiScreenIssueKeys.read(session.id).length) return;
+            } catch { /* Leave the requirement in place when saved screen analysis cannot be read. */ }
+            return {
+                message: 'Save a full or partial AI Screen Analysis report with Jira issue keys, or select Skip AI Screen Analysis before generating a summary.',
+                meetingTab: 'plugin-ai-screen-analysis-analysis',
+            };
+        },
     };
     const summaries = new Summaries(controller, transcriptions, ai, llm, options.schedules, extensions, work);
     const sessionCards = new SessionCards(controller, transcriptions, summaries, options.schedules);
-    const jiraSummaryAnalysis = createPluginSummaryAnalysis(summaries, ai, llm);
     const overviews = new ProjectOverviews({
         savedText(id) {
             controller.assertWritable(id);
@@ -93,7 +104,6 @@ export function composeServices(controller: Controller, options: {
         },
     }, ai, llm, new ProjectAnswerHistory(controller.root), work);
     const screenOcrIssueKeys = createScreenOcrIssueKeysV1(storage);
-    const aiScreenIssueKeys = createAiScreenIssueKeysV1(storage);
     const jiraIssueSources = [
         { id: 'screen-ocr', title: 'Screen OCR', read: screenOcrIssueKeys.read },
         { id: 'ai-screen-analysis', title: 'AI Screen Analysis', read: aiScreenIssueKeys.read },
@@ -101,7 +111,7 @@ export function composeServices(controller: Controller, options: {
     const jira = {
         connection: jiraConnection(controller.root),
         projectId(meetingId: string) {
-            const session = controller.getSession(meetingId);
+            const session = controller.getRecordedSession(meetingId);
             if (!session) return;
             const schedule = session.scheduleId ? options.schedules?.().find(rule => rule.id === session.scheduleId) : undefined;
             return controller.projects.resolve(session, schedule).projectId ?? undefined;
@@ -134,7 +144,7 @@ export function composeServices(controller: Controller, options: {
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
             id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined,
-            id === 'jira' && plugins.get(id).capabilities.includes('llm:analyze-summary') ? jiraSummaryAnalysis : undefined, work.stopping),
+            work.stopping),
         undefined, id => controller.assertWritable(id), work);
     const unsubscribe = controller.events.subscribe(plugins);
     const ready = controller.readOnly ? Promise.resolve() : plugins.start();

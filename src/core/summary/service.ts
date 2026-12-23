@@ -20,7 +20,7 @@ export interface SummarySettings {
     key?(provider: AIProvider): string;
 }
 import type { Transcript, Transcriptions } from '../transcription/service';
-import { generateSummary, type GeneratedSummary, type SummaryProgress } from './generate';
+import { generateSummary, type SummaryFormatting, type GeneratedSummary, type SummaryProgress } from './generate';
 import type { LLMProviders } from '../../providers/llm/types';
 import { resolveInstructions, type SummaryInstructions, type SummarySchedule } from './instructions';
 import { isSummaryRecord, summaryText } from './saved-summary';
@@ -81,9 +81,15 @@ export class SavedSummaryReadError extends AppError {
     constructor() { super(409, 'Cannot read the saved summary. Check the meeting files.'); }
 }
 type GenerationContext = { reviewed: SummaryContext } | { suppliedContext: readonly ContextFragment[]; planned: SummaryInstructions };
+interface SummaryBlocker {
+    message: string;
+    meetingTab: string;
+}
 
 interface SummaryHooks extends EventSink, SummaryExtensions {
     summarySources?(): { id: string; revision: number }[];
+    finalFormatting?: SummaryFormatting;
+    manualBlocker?(session: Session): SummaryBlocker | undefined;
 }
 
 const refreshSummary = 'Refresh the summary and review the transcript, instructions, additional sources and AI destination again.';
@@ -233,16 +239,20 @@ export class Summaries {
     }
 
     async form(id: string): Promise<SummaryState & Partial<ReturnType<typeof llmForm>> & {
-        sourceHash?: string; formError?: string; contextSources?: string[];
+        sourceHash?: string; formError?: string; contextSources?: string[]; blockedBy?: SummaryBlocker;
     }> {
         const before = this.snapshot(id, true);
         if (!before.hash || before.processing || before.state.status === 'processing') return before.state;
+        const blocker = this.extensions?.manualBlocker?.(before.session);
+        if (blocker) return { ...before.state, sourceHash: before.hash, blockedBy: blocker };
         const sources = this.sources();
         const context = await this.readContext(id);
         const { state, session, revision, hash, previous, processing } = this.snapshot(id, true);
         if (!hash || processing || state.status === 'processing') return state;
         if (hash !== before.hash || JSON.stringify(sources) !== JSON.stringify(this.sources()))
             return { ...state, formError: refreshSummary };
+        const blockedBy = this.extensions?.manualBlocker?.(session);
+        if (blockedBy) return { ...state, sourceHash: hash, blockedBy };
         try {
             const target = this.resolveTarget(state.instructions);
             const contextSources = [...new Set(context.fragments.map(item => item.pluginId + ' · ' + item.source))];
@@ -317,6 +327,8 @@ export class Summaries {
             throw new AppError(409, 'Select the previous successful transcript to generate a summary.');
         if (selection && (!previous || selection !== transcriptHash))
             throw new AppError(409, 'The selected transcript has changed. Review it before generating a summary.');
+        const blockedBy = !planned && this.extensions?.manualBlocker?.(session);
+        if (blockedBy) throw new AppError(409, blockedBy.message);
         const { instructions: resolved, revision } = planned
             ? { instructions: planned, revision: undefined } : this.manualInstructions(session);
         const saved = this.recoverState(id);
@@ -354,6 +366,7 @@ export class Summaries {
                 ...job, transcript: source.text, apiKey, stopping: this.work.stopping, signal: this.work.cancellation,
                 transcriptTiming: budget => selectTranscriptTiming(source.transcript, budget),
                 additionalContext: context.fragments, finalContext: suppliedContext, contextWarnings: context.warnings,
+                finalFormatting: this.extensions?.finalFormatting,
             }, provider, progress => {
                 state.progress = progress;
                 this.save(id, state);

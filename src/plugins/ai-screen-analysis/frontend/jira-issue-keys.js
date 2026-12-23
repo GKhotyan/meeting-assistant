@@ -4,6 +4,7 @@ const id = 'jira-issue-keys';
 const endpoint = '/api/plugins/ai-screen-analysis/' + id;
 const pollIntervalMs = 1000;
 const requestTimeoutMs = 10000;
+const partialTimeoutMs = 32000;
 const statusRetryDelayMs = 2000;
 const maxStatusRetries = 3;
 
@@ -77,6 +78,10 @@ function renderReport(element, report, meetingId) {
     legacy.push('Network attempt history unavailable');
     element.append(node('p', legacy.join(' · '), 'muted'));
   }
+  renderIssueList(element, report, meetingId);
+}
+
+function renderIssueList(element, report, meetingId) {
   if (!report.detections.length) {
     element.append(node('p', 'No Jira issue keys were found.'));
     return;
@@ -120,9 +125,10 @@ function renderReport(element, report, meetingId) {
 
 function statusMessage(data) {
   switch (data.status) {
-    case 'running': return data.progress
-      ? 'Analyzing screenshots… ' + data.progress.processed + ' / ' + data.progress.total
-      : 'Analyzing screenshots…';
+    case 'running': {
+      const progress = data.progress ? ' ' + data.progress.processed + ' / ' + data.progress.total : '';
+      return (data.retryAt ? 'Waiting to retry the current screenshot…' : 'Analyzing screenshots…') + progress;
+    }
     case 'busy': return 'Another meeting is being analyzed.';
     case 'completed': return 'Analysis complete.';
     case 'cancelled': return 'Analysis cancelled.';
@@ -151,17 +157,27 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
   const latest = node('div');
   const run = button('Run analysis');
   const cancel = button('Cancel analysis', 'secondary');
+  const savePartial = button('Save partial timeline for summary', 'secondary');
+  const skip = button('Skip AI Screen Analysis', 'secondary');
   const reload = button('Refresh status', 'secondary');
   const actions = node('div', '', 'actions');
-  actions.append(run, cancel, reload, configure);
+  actions.append(run, cancel, savePartial, skip, reload, configure);
   const status = node('p');
   status.setAttribute('role', 'status');
+  const summaryChoice = node('p', 'Screen analysis skipped for summary generation.', 'muted');
+  summaryChoice.setAttribute('role', 'status');
   const result = node('div');
-  element.append(model, screenshots, notice, estimate, actions, status, latest, result);
+  const partial = node('section');
+  const partialStatus = node('p', '', 'muted');
+  partialStatus.setAttribute('role', 'status');
+  const partialResult = node('div');
+  partial.append(partialStatus, partialResult);
+  element.append(model, screenshots, notice, estimate, actions, status, summaryChoice, latest, partial, result);
 
   let data, timer, request, pendingAction, requestError;
+  let loadingPartial = false;
   let statusRetries = 0;
-  let renderedResult, renderedUsage;
+  let renderedResult, renderedUsage, renderedPartial;
 
   function render() {
     const running = data?.status === 'running';
@@ -180,10 +196,17 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
       }
       screenshots.textContent = count(data.screenshotCount, 'ready screenshot');
       const preview = data.requestPreview;
+      const retries = {
+        'transient-errors': 'Up to two retries per image on temporary errors or invalid model replies, with a 60-second pause before each retry.',
+        'rate-limits-and-timeouts': 'Up to two retries per image on HTTP 429 rate limits or timeouts (including HTTP 408 / 504).',
+        'rate-limits': 'Up to two retries per image on HTTP 429 rate limits.',
+        timeouts: 'Up to two retries per image on timeouts.',
+        none: 'Automatic retries are off.',
+      };
       estimate.textContent = preview && configuredModel && data.screenshotCount && !busy
         ? 'Up to ' + count(preview.maximumRequests, 'network request') + ' before accounting for reuse. ' +
-          (preview.maxRetriesPerImage ? 'Up to two retries per image on timeouts. ' : 'Automatic retries are off. ') +
-          'The limit is ' + count(preview.maxAttempts, 'attempt') + ' per operation.'
+          (retries[preview.retryPolicy] ?? '') +
+          (preview.automaticLimit ? '' : ' The limit is ' + count(preview.maxAttempts, 'attempt') + ' per operation.')
         : '';
       const latestUsage = JSON.stringify(data.statistics);
       const usage = latestUsage === JSON.stringify(data.result?.statistics) && !running ? undefined : latestUsage;
@@ -202,6 +225,27 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
     run.disabled = !configuredModel || !data?.screenshotCount || data.recordingInProgress || busy || Boolean(pendingAction || requestError);
     cancel.hidden = !running;
     cancel.disabled = Boolean(pendingAction);
+    skip.hidden = !data?.screenshotCount || data.recordingInProgress || data.summarySkipped ||
+      Boolean((data.partialResult ?? data.result)?.detections?.length);
+    skip.disabled = Boolean(pendingAction || requestError);
+    summaryChoice.hidden = !data?.summarySkipped;
+    savePartial.hidden = !data?.canPreviewPartial;
+    savePartial.disabled = loadingPartial;
+    const savedPartial = data?.partialResult;
+    partial.hidden = !data?.canPreviewPartial && !savedPartial;
+    const partialSnapshot = JSON.stringify(savedPartial);
+    if (partialSnapshot !== renderedPartial) {
+      partialResult.replaceChildren();
+      if (savedPartial) {
+        const viewSummary = node('a', 'Review and generate summary');
+        viewSummary.href = '#meeting/' + encodeURIComponent(meetingId) + '/summary';
+        partialResult.append(node('h3', 'Partial Jira timeline'),
+          node('p', 'Based on the first ' + savedPartial.processed + ' of ' + count(savedPartial.total, 'screenshot') + '.', 'muted'),
+          viewSummary);
+        renderIssueList(partialResult, savedPartial, meetingId);
+      }
+      renderedPartial = partialSnapshot;
+    }
     reload.hidden = !requestError;
     reload.disabled = Boolean(request);
   }
@@ -252,6 +296,32 @@ function mountJiraIssueKeys({ element, meetingId, api, signal }) {
     if (choice) void refresh('run', { provider: choice.id, selection: choice.selection, formVersion: data.formVersion, preview: data.requestPreview });
   }, { signal: active });
   cancel.addEventListener('click', () => void refresh('cancel', {}), { signal: active });
+  skip.addEventListener('click', () => void refresh('skip', {}), { signal: active });
+  savePartial.addEventListener('click', async () => {
+    if (loadingPartial || active.aborted) return;
+    loadingPartial = true;
+    partialStatus.textContent = 'Building the timeline from saved screenshot results…';
+    partialStatus.className = 'muted';
+    render();
+    try {
+      const report = await api(endpoint + '-partial' + query, 'POST', {},
+        AbortSignal.any([active, AbortSignal.timeout(partialTimeoutMs)]));
+      if (active.aborted || !data?.canPreviewPartial) return;
+      data = { ...data, partialResult: report };
+      partialStatus.textContent = 'Partial timeline saved for summary generation.';
+      void refresh();
+    } catch (error) {
+      if (!active.aborted) {
+        partialStatus.textContent = error.name === 'TimeoutError'
+          ? 'The partial timeline request timed out. Refresh status to check whether it was saved.'
+          : error.message || 'Could not save the partial timeline.';
+        partialStatus.className = 'error';
+      }
+    } finally {
+      loadingPartial = false;
+      if (!active.aborted) render();
+    }
+  }, { signal: active });
   reload.addEventListener('click', () => {
     statusRetries = 0;
     void refresh();

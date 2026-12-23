@@ -34,6 +34,27 @@ test('automatic sign-in waits for authentication to finish without submitting cr
   assert.deepEqual(f.settings.session(),fresh);
   assert.equal(f.submissions(),1);assert.equal(f.closed(),1);
 });
+test('slow form submission leaves time to verify the Zoom session', async t => {
+  const f = fixture();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const start = f.driver.start;
+  f.driver.start = async (email, password) => {
+    await new Promise<void>(resolve => setTimeout(resolve, 80));
+    await start(email, password);
+  };
+  f.driver.verify = () => new Promise(resolve => setTimeout(() => resolve(true), 30));
+
+  const recovery = recoverZoomSession(f.settings, f.signal.signal, async () => f.driver, undefined, { timeoutMs: 100 });
+  const verified = assert.doesNotReject(recovery);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(80);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30);
+  await verified;
+
+  assert.deepEqual(f.settings.session(), fresh);
+  assert.equal(f.submissions(), 1);
+});
 test('automatic sign-in stops waiting at its deadline and cannot save a late verification',async()=>{
   const f=fixture();let release!:(valid:boolean)=>void;
   f.driver.verify=()=>new Promise(resolve=>release=resolve);
@@ -45,7 +66,7 @@ test('automatic sign-in stops waiting at its deadline and cannot save a late ver
   };
   await assert.rejects(recoverZoomSession(f.settings,f.signal.signal,async()=>f.driver,undefined,{
     pollMs:1,timeoutMs:20,saveFailureFrame:async frame=>{captured=frame;},
-  }),/Settings/);
+  }),/verification timed out.*Settings/);
   assert.equal(captured, screenshot);
   assert.equal(f.closed(),1);assert.equal(f.settings.metadata().status,'sign_in_required');
   release(true);await new Promise(r=>setImmediate(r));

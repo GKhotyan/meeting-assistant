@@ -29,7 +29,6 @@ export function createPluginContext(
   jira?: PluginContext['jira'],
   outgoingWebhooks?: PluginContext['outgoingWebhooks'],
   imageAnalysis?: PluginContext['imageAnalysis'],
-  summaryTextAnalysis?: PluginContext['summaryTextAnalysis'],
   stopping?: AbortSignal,
 ): PluginContext {
   return {
@@ -37,7 +36,6 @@ export function createPluginContext(
     jira,
     outgoingWebhooks,
     imageAnalysis,
-    summaryTextAnalysis,
     screenshots: canReadScreenshots ? {
       list(meetingId) {
         return (meetings.getSession(meetingId)?.files ?? [])
@@ -84,8 +82,13 @@ export function createPluginContext(
     },
     summaries: {
       get(meetingId) {
-        const { result, stale } = summaries.get(meetingId);
-        return result ? Object.freeze({ text: result.text, createdAt: result.createdAt, ...(stale && { stale }) }) : undefined;
+        const { result, stale, status } = summaries.get(meetingId);
+        if (!result) return;
+        const output = result.pluginOutput;
+        return Object.freeze({ text: result.text, createdAt: result.createdAt, ...(stale && { stale }),
+          ...(status === 'processing' && { processing: true }),
+          ...(output?.pluginId === id && { pluginOutput: { data: structuredClone(output.data) } }),
+        });
       },
     },
     settings: { get: () => Object.freeze(settings()) },

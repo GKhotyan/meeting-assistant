@@ -30,7 +30,7 @@ async function run() {
   process.env.SCREEN_OCR_PYTHON = engine;
   const mark = name => appendFileSync(log, name + '\n');
   const workers = [], delivered = [], llmInputs = [], jiraFields = [];
-  let previewRequests = 0;
+  const summaryWithUpdates = 'Delivery summarized.\n\n## ABC-42 — Delivery\n**Jira additions:**\nRecord the delivery decision. <review>';
   let releaseJira;
   const holdJira = new Promise(resolve => { releaseJira = resolve; });
   let server, receiver, browser;
@@ -81,20 +81,10 @@ async function run() {
         assert.equal(new URL(url).hostname, 'api.z.ai');
         assert.equal(request.model, 'glm-5.3-flashx');
         assert.equal(request.reasoning_effort, 'low');
-        if (request.messages[0].content.startsWith('Compare the saved meeting summary')) {
-          const input = JSON.parse(request.messages[1].content);
-          assert.equal(input.summary, 'Delivery summarized.');
-          assert.deepEqual(input.issues, [{
-            issueKey: 'ABC-42', title: 'Delivery check', status: 'In Progress', description: 'Private fixture description',
-          }]);
-          const issueKey = ++previewRequests === 1 ? 'OTHER-9' : 'ABC-42';
-          return Response.json({ choices: [{ message: { content: JSON.stringify({
-            issues: [{ issueKey, text: 'Record the delivery decision. <review>', evidence: 'Delivery summarized.' }],
-          }) }, finish_reason: 'stop' }] });
-        }
+        const content = request.messages[0].content.includes('Jira additions') ? summaryWithUpdates : 'Delivery summarized.';
         mark('summary');
         llmInputs.push(...request.messages.map(item => item.content));
-        return Response.json({ choices: [{ message: { content: 'Delivery summarized.' }, finish_reason: 'stop' }] });
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
       },
     });
     const base = await listen(server);
@@ -220,24 +210,23 @@ async function run() {
     await page.locator('#meeting-automation').filter({ hasText: 'Completed' }).waitFor();
     assert.deepEqual(await tabWeights(), [
       ['Recording', 400], ['Transcription', 750], ['OCR', 750], ['AI Screen Analysis', 400],
-      ['Jira', 750], ['Prepare Jira updates', 400], ['Summary', 750], ['Webhook', 750],
+      ['Jira', 750], ['Summary', 750], ['Prepare Jira updates', 400], ['Webhook', 750],
     ]);
     const prepare = page.getByRole('button', { name: 'Prepare updates', exact: true });
     const prepareTab = tabs.getByRole('tab', { name: 'Prepare Jira updates', exact: true });
     assert.equal(await prepare.isVisible(), false);
     await prepareTab.click();
-    assert.equal(previewRequests, 0);
-    await prepare.click();
-    await page.getByText('The AI response contained invalid Jira updates. Try preparing the preview again.', { exact: true }).waitFor();
-    assert.equal(await page.getByText('OTHER-9', { exact: true }).count(), 0);
-    await prepare.click();
-    const draftText = page.getByText('Record the delivery decision. <review>', { exact: true });
+    const draftText = page.getByRole('tabpanel', { name: 'Prepare Jira updates' })
+      .getByText('Record the delivery decision. <review>', { exact: true });
     await draftText.waitFor();
+    assert.equal(await prepare.isVisible(), false);
     assert.equal(await draftText.locator('review').count(), 0);
     await page.reload();
     await draftText.waitFor();
-    assert.equal(previewRequests, 2);
+    assert.equal(llmInputs.length, 2, 'The same summary request prepares the Jira draft');
     await tabs.getByRole('tab', { name: 'Summary', exact: true }).press('ArrowRight');
+    await page.waitForURL('**/plugin-jira-prepare-updates');
+    await prepareTab.press('ArrowRight');
     await page.waitForURL('**/plugin-outgoing-webhooks-delivery');
     assert.deepEqual(jiraFields, ['summary,status,description']);
     await page.reload();
@@ -248,7 +237,7 @@ async function run() {
     const context = llmInputs.join('\n');
     for (const data of ['ABC-42', 'Delivery check', 'In Progress', 'Private fixture description', 'firstSeenUnixMs', '1792998002000', 'audioStartOffsetMs', '2000', 'endEstimated']) assert.ok(context.includes(data), data);
     assert.equal(context.split('Private fixture description').length - 1, 1, 'cached Jira details are included once');
-    assert.deepEqual(delivered, [{ summary: 'Delivery summarized.', model: 'glm-5.3-flashx' }]);
+    assert.deepEqual(delivered, [{ summary: summaryWithUpdates, model: 'glm-5.3-flashx' }]);
 
     await toggle('jira', false);
     now = new Date('2026-11-02T07:00:00Z');

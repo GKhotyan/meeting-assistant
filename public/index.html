@@ -155,7 +155,7 @@
       <details id="summary-next-instructions" class="summary-used-instructions" hidden><summary>Instructions (prompt) for next generation</summary><pre id="summary-next-prompt" tabindex="0" role="region" aria-label="Instructions (prompt) for next generation"></pre></details>
       <button id="summary-edit-prompt" type="button" class="secondary" hidden>Edit instructions (prompt)</button>
       <p class="muted">Your AI provider receives the transcript, instructions and additional data from the listed sources as space allows. Long meetings may require multiple requests. Provider charges may apply; processing continues when you leave this page.</p>
-      <div class="actions summary-controls"><button id="summary-submit" type="button" disabled>Generate summary</button><a id="summary-settings" href="#settings" hidden>Configure AI in Settings</a></div>
+      <div class="actions summary-controls"><button id="summary-submit" type="button" disabled>Generate summary</button><a id="summary-prerequisite" hidden>Open AI Screen Analysis</a><a id="summary-settings" href="#settings" hidden>Configure AI in Settings</a></div>
       <p id="summary-feedback" role="status" aria-live="polite"></p>
       <p id="summary-previous" class="muted" hidden>Previous successful summary</p>
       <p id="summary-stale" class="summary-notice" hidden></p>
@@ -510,6 +510,7 @@
         <fieldset id="record-presets" hidden>
           <legend>From Schedule</legend>
           <div id="record-preset-buttons"></div>
+          <p id="record-preset-automation" class="muted" role="status" hidden></p>
           <p id="record-preset-feedback" class="error" role="status" hidden></p>
         </fieldset>
         <p class="muted" id="record-space" role="status"></p>

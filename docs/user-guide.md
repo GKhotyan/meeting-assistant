@@ -65,6 +65,8 @@ Rules and launch claims live in `data/schedules.json` and survive container recr
 
 Open **Schedule → Automation** to choose processing steps. Automation is off by default. Available steps include Deepgram transcription, summary generation and steps from enabled plugins. The Jira fetch step uses a classic Screen OCR timeline. For the AI Screen Analysis and Jira Cloud combination, review the detected keys and fetch issue details manually before generating the summary.
 
+For a manual launch, choose a template under **Record a meeting → From Schedule**. The form shows the template's automation steps. They run after the recording completes if automation is enabled, even if recurring launches are paused. Summary generation uses the template's instructions and model selection. The recording keeps a copy of both from launch in case the template is deleted. The recording uses the project chosen in the form. Editing the Zoom link clears the selected template.
+
 The scheduled **Deepgram transcription** step uses Deepgram’s global language and diarization settings when the step starts. Changes apply to the next transcription, including automation on existing schedules. Whisper and GigaAM-v3 are available for transcription from a completed meeting.
 
 The app saves the workflow plan when recording starts and runs its steps in order after the recording completes. A failure stops subsequent steps. A change to a provider connection can invalidate a pending step. See [data transfers and retention](deployment.md#data-transfers-and-retention) and [schedule automation internals](architecture.md#schedule-automation).
@@ -90,8 +92,9 @@ When a password is saved, its field shows a mask: leave it unchanged to reconnec
 with the server-stored password, or enter a new password. Changing the email requires
 a password for that account. The saved password itself is never sent to the browser.
 When the session expires, the recording worker can attempt automatic sign-in once per
-recording run using the saved password. If Zoom requests a verification code or CAPTCHA,
-or rejects the credentials, reconnect in Settings. A failed automatic sign-in can mark
+recording run using the saved password. It allows up to one minute to submit the sign-in
+form and another minute to confirm access to the profile. If Zoom requests a verification
+code or CAPTCHA or rejects the credentials, reconnect in Settings. A failed automatic sign-in can mark
 the session expired while retaining the saved password, so a later recording can try
 the same password again. Accounts without a saved password require a manual reconnect
 to save one.
@@ -186,6 +189,10 @@ LLM-based AI Screen Analysis is the primary direction for image analysis. Classi
 1. Record using **Screenshots every 15 seconds**. Enable **AI Screen Analysis**, select an image-capable model and use **Extract Jira issue keys** on the meeting. Review the destination and request preview.
 2. Enable and configure **Jira Cloud**. Open the meeting’s **Jira** tab, review the detected keys and fetch issue details from the chosen source. For transcript-based lookups, use **Fetch Jira issues from transcript**. Linking a local project to a Jira project also lets the parser recognize shortened mentions such as “task 214.”
 3. Open **Summary**, review the additional sources and generate notes. The summary can use fetched issue details and screen timing when available. Jira supplies issue metadata, while the transcript supplies evidence of discussion and decisions.
-4. Optionally select **Prepare Jira updates** to generate local drafts with supporting quotes. Review the drafts and apply any changes in Jira yourself.
+4. Open **Prepare Jira updates**, immediately after **Summary**, to review the saved Jira additions and the destination for each task. Use **Send to Jira** for one draft or **Send all to Jira** for the selected source. Each draft is written to an empty **Meeting Assistant Comment** field on its issue. The tab shows the result for each issue.
 
 Screenshot timing can help relate issue visibility to spoken discussion. A visible issue may never have been discussed, and a valid Jira key may still be a misread reference. The app preserves source provenance and can flag omitted context. Use the transcript and Jira details to check the notes. See [Jira Cloud setup](plugin-development.md#jira-cloud) and [AI image request limits](plugin-development.md#request-preview-limits-and-outcomes).
+
+If screen analysis is unfinished, choose **Save partial timeline for summary** in **AI Screen Analysis**. Review the saved coverage and intervals, then follow **Review and generate summary**. The Summary tab lists the partial timeline as a source before you generate notes.
+
+For a meeting with screenshots and AI Screen Analysis enabled, manual summary generation requires a saved full or partial screen report with at least one Jira issue key. Select **Skip AI Screen Analysis** on that meeting if you want to proceed without waiting for keys. The choice is saved for that meeting. Scheduled workflows follow their configured steps.

@@ -17,3 +17,16 @@ export interface SummaryContext {
 export interface SummaryExtensions {
     beforeSummaryGeneration(meetingId: string): Promise<SummaryContext>;
 }
+
+/** Optional output produced by the same model request as the final summary. */
+export interface SummaryOutputExtension {
+    readonly pluginId: string;
+    readonly instructions: string;
+    hasInput(fragments: readonly ContextFragment[]): boolean;
+    parse(summary: string, value: unknown, fragments: readonly ContextFragment[]): unknown;
+}
+
+export interface SummaryPluginOutput {
+    readonly pluginId: string;
+    readonly data?: unknown;
+}

@@ -85,12 +85,14 @@ for (const stage of ['recording', 'upload', 'transcription', 'extract', 'merge',
             await assert.rejects(restarted.plugins.route('outgoing-webhooks', 'send', 'demo', 'POST'), /duplicate/);
         } else if (stage.startsWith('jira')) {
             const status = await restarted.plugins.route('jira', 'issue-updates', 'demo') as {
-                sources: { stale: boolean; draft: { issues: { text: string }[] }; error: string }[];
+                copiedFromSummary: boolean;
+                sources: { stale: boolean; draft: { issues: { text: string }[] } }[];
             };
-            const source = status.sources[0];
-            assert.equal(source.stale, stage === 'jira-timeout');
-            assert.equal(source.draft.issues[0].text, stage === 'jira' ? 'New draft' : 'Old draft');
-            if (stage === 'jira-timeout') assert.match(source.error, /interrupted.*charg/i);
+            assert.equal(status.copiedFromSummary, true);
+            assert.equal(status.sources[0].stale, false);
+            assert.equal(status.sources[0].draft.issues[0].text, 'Saved update');
+            assert.ok(!events.includes('request'));
+            if (stage === 'jira-timeout') assert.ok(!events.includes('jira write'));
         } else if (stage === 'upload' || stage === 'transcription') {
             if (stage === 'upload') assert.ok(events.includes('upload closed'));
             const state = read('recordings', 'demo', 'transcription.json');

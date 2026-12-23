@@ -320,7 +320,7 @@ export class Controller {
     private save(s: Session) {
         this.assertWritable(s.id);
         this.detailVersions.delete(s.id);
-        this.writeSession(this.getSessionDirectory(s.id), s, s.status === "completed" && !!s.scheduleId);
+        this.writeSession(this.getSessionDirectory(s.id), s, s.status === "completed" && !!(s.scheduleId || s.summaryScheduleId));
         this.unsaved.delete(s.id);
     }
     private saveWorkerState(s: Session) {
@@ -494,7 +494,7 @@ export class Controller {
         this.save({ ...session, [field]: scheduleId });
         session[field] = scheduleId;
     }
-    async startSession(raw: StartInput, scheduleId?: string) {
+    async startSession(raw: StartInput, scheduleId?: string, preset?: Pick<Session, "summaryModel">) {
         if (!this.accepting) throw new AppError(503, "The server is shutting down.");
         const input = validateInput({ ...raw, recordingMode: raw?.recordingMode ?? this.config.recordingMode });
         if (this.active)
@@ -507,7 +507,6 @@ export class Controller {
             id: randomUUID(),
             meetingName: input.meetingName!,
             ...(raw.projectId !== undefined ? { projectId: this.projects.assignment(raw.projectId) } : {}),
-            ...(scheduleId ? { scheduleId } : {}),
             summaryPrompt: input.summaryPrompt || DEFAULT_SUMMARY_PROMPT,
             summaryPromptSource: input.summaryPrompt ? "custom" : "default",
             botName: input.botName,
@@ -517,6 +516,15 @@ export class Controller {
             files: [],
             attempts: [],
         };
+        // A preset shares summary settings and automation. Keep its launch
+        // instructions and model available if the schedule is deleted later.
+        if (scheduleId) {
+            if (preset) {
+                s.summaryScheduleId = scheduleId;
+                if (preset.summaryModel) s.summaryModel = { ...preset.summaryModel };
+            }
+            else s.scheduleId = scheduleId;
+        }
         const dir = join(this.recordingsRoot, folderPrefix(s.meetingName) + "_" + s.id);
         let created = false;
         try {

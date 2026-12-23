@@ -15,7 +15,9 @@ HTTP 409 means the operation could not start or needs review. Read the error, re
 | Jira issue lookup | GET `/api/plugins/jira/issue-sources?meetingId={id}`. Display the site and use the selected source's version. | Same URL with `source` and `formVersion`. Legacy `issues` uses its own GET and POST with `formVersion` when there are OCR keys to send. |
 | AI Screen Analysis | GET `/api/plugins/ai-screen-analysis/jira-issue-keys?meetingId={id}`. Show the configured model, its endpoint and the request estimate. | POST `jira-issue-keys-run` with the same meeting query, `provider`, `selection`, `formVersion` and `preview` copied from `requestPreview`. Applies to Continue too. A key change requires a fresh selection, form version and preview. |
 
-Jira Issue Updates keeps its [existing form and confirmation](plugin-development.md). It prepares local drafts. No Jira publishing action is provided.
+When the summary form returns `blockedBy`, disable generation and display its message and meeting tab. The screen analysis tab can save a partial timeline or submit an explicit skip for this meeting. Submit the skip with an empty JSON object to `POST /api/plugins/ai-screen-analysis/jira-issue-keys-skip?meetingId={id}`, then read the current summary form.
+
+Jira draft previews are read from the saved summary using GET `issue-updates`. For publishing, use the row's `publish` entry from GET `issue-updates` and display its `destination` with the draft text. POST `publish-issue-update` with the same meeting query and the reviewed `source`, `issueKey` and `formVersion`. The server validates the draft and connection before checking the Jira field and again before writing. A missing, populated or noneditable field prevents publication. If Jira does not confirm the write, inspect the issue before another attempt.
 
 ## Webhook settings
 

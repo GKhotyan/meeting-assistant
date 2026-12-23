@@ -53,8 +53,11 @@ export interface TranscriptSnapshot {
 }
 export interface SummarySnapshot {
     readonly stale?: boolean;
+    readonly processing?: boolean;
     readonly text: string;
     readonly createdAt: string;
+    /** Present when the host handled output for the reading plugin. */
+    readonly pluginOutput?: { readonly data?: unknown };
 }
 export interface SummaryTextAnalysis {
     /** A confirmation is required when the original destination is unknown or has changed. */

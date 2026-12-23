@@ -3,9 +3,25 @@ dist/
 data/
 .env
 *.log
+
+# Local audit reports, plans, research, and diagnostic scripts
 .superpowers/
-docs/research/artifacts/
-/AUDIT-2026-12-12.ru.md
+superpowers/
+/AUDIT-*.md
+/docs/local/
+/docs/research/
+/docs/audit-*.md
+/docs/*-audit.md
+/docs/*-audit-*.md
+/docs/*-review.md
+/docs/*-review-*.md
+/docs/*-plan.md
+/docs/*-plan-*.md
+/docs/progress.md
+/docs/validation.md
+/scripts/local/
+/scripts/benchmark-sessions.cjs
+/scripts/benchmark-whisper.ts
 
 # Local configuration and operating-system files
 .env.*

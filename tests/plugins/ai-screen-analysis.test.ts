@@ -9,13 +9,28 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { Controller } from '../../src/core/meetings/controller';
 import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
-import { PluginRouteConflict, type AnalysisImage, type MeetingPluginRoute, type PluginContext } from '../../src/plugin-sdk';
+import { ImageRequestError, PluginRouteConflict, type AnalysisImage, type MeetingPluginRoute, type PluginContext } from '../../src/plugin-sdk';
 import { createApp } from '../../src/server/app';
 import { composeServices } from '../../src/server/composition';
-import type { AnalysisStatistics } from '../../src/plugins/ai-screen-analysis/request-policy';
+import { createRequestBudget, requestPreview, type AnalysisStatistics } from '../../src/plugins/ai-screen-analysis/request-policy';
 import { scenarioStorageKey } from '../../src/plugins/ai-screen-analysis/scenario';
 import { createJiraIssueKeys } from '../../src/plugins/ai-screen-analysis/scenarios/jira-issue-keys';
 import { legacyJiraTimeline } from '../../src/plugins/ai-screen-analysis/scenarios/jira-timeline';
+
+test('the default request budget covers every screenshot in a long recording', async () => {
+    const preview = requestPreview({ storage: { read: () => undefined } }, 163);
+    const budget = createRequestBudget(preview, () => {});
+    const signal = new AbortController().signal;
+    for (let frame = 0; frame < 163; frame++) {
+        await budget.request(async beforeRequest => {
+            beforeRequest();
+            return 'valid';
+        }, text => text, signal);
+    }
+    assert.equal(budget.statistics.succeeded, 163);
+    assert.equal(budget.statistics.retries, 0);
+    assert.equal(preview.maximumRequests, 489);
+});
 
 test('Jira screenshot analysis resumes from saved frames after failure and plugin restart', async t => {
     const root = mkdtempSync(join(tmpdir(), 'ma-screen-checkpoints-'));
@@ -38,7 +53,7 @@ test('Jira screenshot analysis resumes from saved frames after failure and plugi
         open: () => Readable.from([screenshots[image]]),
         readSidecar: () => undefined,
     }));
-    const responses: (string | null | Error | ((signal: AbortSignal) => Promise<never>))[] =
+    const responses: (string | null | Error | { raw: string } | ((signal: AbortSignal) => Promise<never>))[] =
         [null, 'DEMO-2', new PluginRouteConflict('Fixture provider failed.')];
     let requests = 0;
     const model = {
@@ -50,6 +65,7 @@ test('Jira screenshot analysis resumes from saved frames after failure and plugi
             const response = responses.shift();
             if (response instanceof Error) throw response;
             if (typeof response === 'function') return response(signal);
+            if (response && typeof response === 'object') return response.raw;
             return JSON.stringify({ addressBarKey: response, issueHeaderKey: null });
         },
     };
@@ -179,6 +195,50 @@ test('Jira screenshot analysis resumes from saved frames after failure and plugi
     };
     await assert.rejects(manual(interrupted, restored), /Could not save request progress/);
     assert.equal(requests, 15, 'A request without a saved attempt marker never reaches transport');
+
+    const retryMeeting = 'retry-meeting';
+    const pollDelay = delay;
+    const waitForRetry = async (retryContext: PluginContext, id: string) => {
+        const deadline = AbortSignal.timeout(5000);
+        for (;;) {
+            const state = await status.handle(retryContext, id, signal) as { status: string; retryAt?: number; error?: string };
+            assert.equal(state.status, 'running', state.error);
+            if (state.retryAt) return;
+            await pollDelay(10, undefined, { signal: deadline });
+        }
+    };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        responses.push(new ImageRequestError('Model request timed out.', 'unknown', true),
+            { raw: '{"addressBarKey":"invalid","issueHeaderKey":null}' }, 'DEMO-9', null, null);
+        const scheduled = assert.doesNotReject(interrupted.automate(context, retryMeeting, signal));
+        for (const attempts of [16, 17]) {
+            await waitForRetry(context, retryMeeting);
+            t.mock.timers.tick(59_999);
+            await Promise.resolve();
+            assert.equal(requests, attempts, 'No new request before the 60-second pause ends');
+            t.mock.timers.tick(1);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        await scheduled;
+        const report = interrupted.savedResult(context, retryMeeting);
+        assert.deepEqual(report?.detections.map(item => item.issueKey), ['DEMO-9']);
+        assert.equal(report?.statistics?.retries, 2);
+        assert.equal(report?.statistics?.unknown, 1);
+        assert.equal(report?.statistics?.failed, 1);
+        assert.equal(report?.statistics?.succeeded, 3);
+
+        const stop = new AbortController();
+        const stoppingContext = { ...context, stopping: stop.signal };
+        responses.push(new ImageRequestError('HTTP 503', 'unknown', false, 503));
+        const duringShutdown = assert.rejects(interrupted.automate(stoppingContext, 'shutdown-retry', signal));
+        await waitForRetry(stoppingContext, 'shutdown-retry');
+        stop.abort();
+        await duringShutdown;
+        assert.equal(requests, 21, 'Shutdown interrupts the wait without another paid request');
+    } finally {
+        t.mock.timers.reset();
+    }
 });
 
 test('AI Screen Analysis reports Jira evidence and records tokens for paid image requests', async t => {
@@ -289,8 +349,8 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     assert.equal((await request('/api/settings/ai', 'PUT', { provider: 'zai', model: 'glm-4.7', apiKey: 'fixture-text-only-key' })).status, 200);
     const ready = await (await request(read)).json();
     assert.equal(ready.screenshotCount, 3);
-    assert.deepEqual(ready.requestPreview, { maxAttempts: 64, retryPolicy: 'none',
-        selectedFrames: 3, maxRetriesPerImage: 0, maximumRequests: 3 });
+    assert.deepEqual(ready.requestPreview, { maxAttempts: 9, automaticLimit: true, retryPolicy: 'transient-errors',
+        selectedFrames: 3, maxRetriesPerImage: 2, maximumRequests: 9 });
     const [{ selection, ...openAI }] = ready.models;
     assert.match(selection, /^[a-f0-9]{64}$/);
     assert.deepEqual(openAI, { id: 'openai', name: 'OpenAI', model: 'gpt-4.1', endpoint: 'https://api.openai.com/v1/chat/completions' });
@@ -348,6 +408,9 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     assert.equal((await saveModel({ provider: saved.id, selection: freshChoice.selection })).status, 200);
     await runScheduled();
     assert.deepEqual(compatibleRequests, Array(2).fill(newProfile.baseUrl + '/chat/completions'));
+    const scheduled = await (await request(read)).json();
+    assert.equal(scheduled.status, 'completed');
+    assert.equal(scheduled.statistics.succeeded, 2);
     assert.equal((await editProfile({ ...newProfile, model: 'replacement-vision-model' })).status, 200);
     const changed = await (await request(modelSettings)).json();
     assert.deepEqual(changed.savedModel, { id: saved.id, model: 'vision-fixture' });
@@ -409,6 +472,9 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
     }
     assert.doesNotMatch(JSON.stringify(state), /fixture-private-key|base64/);
 
+    const savePolicy = (maxAttempts: number, retryPolicy: string) =>
+        request(policySettings, 'PUT', { maxAttempts, retryPolicy });
+    assert.equal((await savePolicy(9, 'rate-limits-and-timeouts')).status, 200);
     mode = 'invalid';
     await startRun(openAIRequest);
     await waitFor(async () => {
@@ -458,10 +524,12 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
         state = await (await request(read)).json();
         return state.status === 'failed';
     });
-    assert.match(state.error ?? '', /Screenshot 1.*HTTP 429.*limit or quota.*No automatic retry/);
+    assert.match(state.error ?? '', /Screenshot 1.*HTTP 429.*limit or quota.*retry allowance/);
     assert.doesNotMatch(state.error ?? '', /upstream fixture private details/);
     assert.deepEqual(state.result, successful);
-    assert.equal(images.length, 6, 'The job stops after the rate-limited request');
+    assert.equal(images.length, 8, 'The job pauses after three consecutive rate limits for one screenshot');
+    assert.equal(state.statistics.failed, 3);
+    assert.equal(state.statistics.retries, 2);
     const failures = [
         [401, /HTTP 401.*API key/],
         [503, /HTTP 503/],
@@ -492,15 +560,31 @@ test('AI Screen Analysis reports Jira evidence and records tokens for paid image
         });
         assert.equal(state.status, status, state.error);
     };
-    const savePolicy = (maxAttempts: number, retryPolicy: string) =>
-        request(policySettings, 'PUT', { maxAttempts, retryPolicy });
     assert.equal((await savePolicy(0, 'none')).status, 409);
     assert.equal((await savePolicy(64, 'all')).status, 409);
+    const beforeRecovery = images.length;
+    attemptFailures.push('timeout', 429, undefined, 429, undefined);
+    await startRun(openAIRequest);
+    await waitForStatus('completed');
+    assert.equal(images.length, beforeRecovery + 5, 'The default retries a timeout and continues to the next image');
+    assert.equal(state.statistics.succeeded, 2);
+    assert.equal(state.statistics.failed, 2);
+    assert.equal(state.statistics.unknown, 1);
+    assert.equal(state.statistics.retries, 3);
+
+    assert.equal((await savePolicy(64, 'rate-limits')).status, 200);
+    const beforeRateLimitsOnly = images.length;
+    attemptFailures.push('timeout');
+    await startRun(openAIRequest);
+    await waitForStatus('failed');
+    assert.equal(images.length, beforeRateLimitsOnly + 1, 'The saved rate-limit-only policy still excludes timeouts');
+
+    assert.equal((await savePolicy(64, 'none')).status, 200);
     const beforeNoRetry = images.length;
     attemptFailures.push(504);
     await startRun(openAIRequest);
     await waitForStatus('failed');
-    assert.equal(images.length, beforeNoRetry + 1, 'Timeout retries must be opted in');
+    assert.equal(images.length, beforeNoRetry + 1, 'Turning off retries still stops on a timeout');
     assert.equal(state.statistics.unknown, 1);
     assert.match(state.error ?? '', /HTTP 504.*Billing is unknown/);
 
@@ -708,6 +792,58 @@ test('a summary matches timed speech with saved screen intervals and Jira descri
     assert.match(prompts[1], /DEMO-2/);
     assert.match(prompts[1], /Existing Jira description/);
     assert.equal(readFileSync(reportFile, 'utf8'), stored);
+
+    const checkpoint = { id: 'unfinished-screen-analysis', modelFingerprint: 'a'.repeat(64) };
+    const previous = JSON.parse(stored);
+    const formWithFullReport = await (await request(summary)).json();
+    writeFileSync(reportFile, JSON.stringify({ status: 'failed', checkpoint }));
+    const meetingDetail = '/api/sessions/' + id;
+    assert.ok(!(await (await request(meetingDetail)).json()).pluginTabs.includes('plugin-jira-prepare-updates'));
+    const reviewedBeforeSave = await (await request(summary)).json();
+    assert.equal(reviewedBeforeSave.blockedBy.meetingTab, 'plugin-ai-screen-analysis-analysis');
+    assert.equal(reviewedBeforeSave.formVersion, undefined);
+    const blocked = await request(summary, 'POST', { regenerate: true, formVersion: formWithFullReport.formVersion });
+    assert.equal(blocked.status, 409);
+    assert.match((await blocked.json()).error, /Skip AI Screen Analysis/);
+    assert.equal(prompts.length, 2, 'The blocked form must not start a summary request');
+    const partialInterval = { ...intervals[0], issueKey: 'DEMO-3' };
+    writeFileSync(reportFile.replace(/\.json$/, '-partial.json'), JSON.stringify({ checkpointId: checkpoint.id, report: {
+        processed: 3, total: files.length, detections: [{ issueKey: 'DEMO-3', frames: [{ number: 1 }] }],
+        timeline: { firstCaptureUnixMs: firstCapture, intervals: [partialInterval] },
+    } }));
+    assert.ok((await (await request(meetingDetail)).json()).pluginTabs.includes('plugin-jira-prepare-updates'));
+    const partialSources = (await (await request(jira + '/issue-sources?meetingId=' + id)).json()).sources;
+    const partialJiraSource = partialSources.find((row: { id: string }) => row.id === 'ai-screen-analysis');
+    assert.ok(partialJiraSource.formVersion);
+    assert.equal(partialJiraSource.result, undefined, 'Previously fetched details must match the partial timeline keys');
+    assert.equal(jiraRequests.length, 1, 'Showing the Jira source must not fetch issues automatically');
+    assert.equal((await request(summary, 'POST', { regenerate: true, formVersion: reviewedBeforeSave.formVersion })).status, 409);
+    const reviewed = await (await request(summary)).json();
+    assert.ok(reviewed.contextSources.includes('ai-screen-analysis · AI Screen Analysis · Partial Jira issue timeline'));
+    const partialContext = (await summarize(true)).additionalContext.find((fragment: { kind: string }) => fragment.kind === 'jira-timeline');
+    assert.equal(partialContext.source, 'AI Screen Analysis · Partial Jira issue timeline');
+    assert.deepEqual(JSON.parse(partialContext.content).coverage, { processedScreenshots: 3, totalScreenshots: 6 });
+    assert.deepEqual(JSON.parse(partialContext.content).intervals, [partialInterval]);
+    assert.match(prompts[2], /The full transcript remains in the prompt/);
+    assert.match(prompts[2], /DEMO-3/);
+    writeFileSync(reportFile, JSON.stringify({ ...previous, status: 'completed' }));
+    const afterCompletion = await (await request(summary)).json();
+    assert.ok(afterCompletion.contextSources.includes('ai-screen-analysis · AI Screen Analysis · Jira issue timeline'));
+    assert.ok(!afterCompletion.contextSources.some((source: string) => source.includes('Partial Jira issue timeline')));
+
+    writeFileSync(reportFile, JSON.stringify({
+        ...previous, status: 'completed', result: { ...previous.result, detections: [] },
+    }));
+    const withoutKeys = await (await request(summary)).json();
+    assert.ok(withoutKeys.blockedBy, 'A complete report with no keys still requires an explicit skip');
+    const skip = plugin + '/jira-issue-keys-skip?meetingId=' + id;
+    const choice = await request(skip, 'POST', {});
+    assert.equal(choice.status, 200);
+    assert.equal((await choice.json()).summarySkipped, true);
+    const afterSkip = await (await request(summary)).json();
+    assert.equal(afterSkip.blockedBy, undefined);
+    assert.ok(afterSkip.formVersion);
+    assert.equal(prompts.length, 3, 'Skipping does not start a summary request');
 });
 
 test('a legacy report can recover times from the original numbered screenshots without sidecars', () => {

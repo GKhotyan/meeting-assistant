@@ -21,7 +21,7 @@ interface Job {
     meetingId: string;
     abort: AbortController;
     progress: { processed: number; total: number };
-    statistics: AnalysisStatistics;
+    budget: ReturnType<typeof createRequestBudget>;
     done: Promise<string | undefined>;
 }
 
@@ -30,6 +30,7 @@ type Analyzer = ResolvedModel['model'];
 type ReviewedPreview = RequestPreview & { selection?: string };
 export const scenarioStorageKey = (scenario: string, meetingId: string) =>
     scenario + '-' + createHash('sha256').update(meetingId).digest('hex');
+export const skipStorageKey = (key: string) => key + '-summary-skip';
 const meetingFinished = (context: PluginContext, meetingId: string) => {
     const status = context.meetings.get(meetingId)?.status;
     return status === 'completed' || status === 'failed' || status === 'interrupted';
@@ -45,11 +46,13 @@ export function createScenario<Result>(id: string,
         checkpoint: RunCheckpoint, budget: ReturnType<typeof createRequestBudget>) => Promise<Result>,
     onActivity?: (id: string, busy: boolean) => void,
     present?: (context: PluginContext, meetingId: string, result: Result) => Result,
+    readPartial?: (checkpoint: RunCheckpoint) => unknown,
 ): {
     routes: PluginRoute[];
     automate(context: PluginContext, meetingId: string, signal: AbortSignal): Promise<void>;
     hasResult(context: PluginContext, meetingId: string): boolean;
     savedResult(context: PluginContext, meetingId: string): Result | undefined;
+    savedCheckpoint(context: PluginContext, meetingId: string): RunCheckpoint | undefined;
     stop(): Promise<void>;
 } {
     let active: Job | undefined;
@@ -69,6 +72,10 @@ export function createScenario<Result>(id: string,
         return result !== undefined && present ? present(context, meetingId, result) : result;
     }
 
+    function checkpointFor(context: PluginContext, meetingId: string, state?: SavedRun<Result>): RunCheckpoint | undefined {
+        if (state?.checkpoint) return { id: state.checkpoint.id, key: key(meetingId), storage: context.storage };
+    }
+
     function formVersion(meetingId: string, frames: readonly ReadyScreenshot[], preview: ReviewedPreview,
         modelFingerprint?: string, state?: SavedRun<Result>) {
         return createHash('sha256').update(JSON.stringify([
@@ -85,14 +92,18 @@ export function createScenario<Result>(id: string,
         const { modelFingerprint, ...models } = meetingModels(context);
         const frames = context.screenshots?.list(meetingId) ?? [];
         const screenshotCount = frames.length;
+        const checkpoint = checkpointFor(context, meetingId, state);
         const preview = { ...requestPreview(context, screenshotCount), selection: models.configuredModel?.selection };
         return {
             ...models, screenshotCount,
             requestPreview: preview, formVersion: formVersion(meetingId, frames, preview, modelFingerprint, state),
-            statistics: presentStatistics(running?.statistics ?? state?.statistics, Boolean(running)),
+            statistics: presentStatistics(running?.budget.statistics ?? state?.statistics, Boolean(running)),
             recordingInProgress: !meetingFinished(context, meetingId),
-            status: runStatus, progress: running?.progress,
+            status: runStatus, progress: running?.progress, retryAt: running?.budget.retryAt,
             canContinue: !running && Boolean(resumableCheckpoint(state, modelFingerprint)),
+            canPreviewPartial: Boolean(checkpoint && screenshotCount),
+            partialResult: checkpoint && readPartial?.(checkpoint),
+            summarySkipped: context.storage.read(skipStorageKey(key(meetingId))) === true,
             result: presentResult(context, meetingId, state?.result), error: state?.error,
         };
     }
@@ -122,7 +133,7 @@ export function createScenario<Result>(id: string,
             try { save({ status: 'running', result: previous, checkpoint, statistics }); }
             catch { throw new PluginRouteConflict('Could not save request progress. Check storage before continuing.'); }
         };
-        const budget = createRequestBudget(preview, saveRunning);
+        const budget = createRequestBudget(preview, saveRunning, context.stopping);
         // No paid request can start before its attempt has been recorded.
         saveRunning(budget.statistics);
         const abort = new AbortController();
@@ -152,7 +163,7 @@ export function createScenario<Result>(id: string,
             active = undefined;
             onActivity?.(meetingId, false);
         });
-        active = { meetingId, abort, progress, done, statistics: budget.statistics };
+        active = { meetingId, abort, progress, done, budget };
         onActivity?.(meetingId, true);
         return done;
     }
@@ -164,6 +175,9 @@ export function createScenario<Result>(id: string,
         },
         hasResult: (context, meetingId) => savedRun(context, meetingId)?.result !== undefined,
         savedResult: (context, meetingId) => presentResult(context, meetingId, savedRun(context, meetingId)?.result),
+        savedCheckpoint(context, meetingId) {
+            return checkpointFor(context, meetingId, savedRun(context, meetingId));
+        },
         routes: [
             { path: id, handle: status },
             { path: id + '-run', method: 'POST', acceptsInput: true, handle(context, meetingId, signal, input) {
@@ -173,6 +187,16 @@ export function createScenario<Result>(id: string,
             } },
             { path: id + '-cancel', method: 'POST', handle(context, meetingId) {
                 if (active?.meetingId === meetingId) active.abort.abort();
+                return status(context, meetingId);
+            } },
+            { path: id + '-skip', method: 'POST', handle(context, meetingId) {
+                if (!meetingFinished(context, meetingId) || !context.screenshots?.list(meetingId).length)
+                    throw new PluginRouteConflict('Skip is available for finished recordings with screenshots.');
+                const skipKey = skipStorageKey(key(meetingId));
+                const saved = context.storage.read(skipKey);
+                if (saved !== undefined && saved !== true)
+                    throw new PluginRouteConflict('Could not read the saved screen analysis choice.');
+                if (!saved) context.storage.write(skipKey, true);
                 return status(context, meetingId);
             } },
         ],

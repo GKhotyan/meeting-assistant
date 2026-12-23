@@ -1,24 +1,34 @@
+import { setTimeout } from 'node:timers/promises';
 import { ImageRequestError, PluginRouteConflict, type PluginContext, type PluginRoute } from '../../plugin-sdk';
 
 interface RequestPolicy {
     maxAttempts: number;
-    retryPolicy: 'none' | 'timeouts';
+    automaticLimit?: true;
+    retryPolicy: 'none' | 'rate-limits' | 'timeouts' | 'rate-limits-and-timeouts' | 'transient-errors';
 }
 
 const key = 'request-policy';
-const defaults: RequestPolicy = { maxAttempts: 64, retryPolicy: 'none' };
+const defaults: RequestPolicy = { maxAttempts: 64, automaticLimit: true, retryPolicy: 'transient-errors' };
 const maximumLimit = 1000;
+const transientRetryDelayMs = 60_000;
+
+export class InvalidImageAnalysisResponse extends PluginRouteConflict {}
 
 function validatePolicy(input: unknown): RequestPolicy {
     const value = input as Partial<RequestPolicy> | null;
     if (!value || typeof value.maxAttempts !== 'number' || !Number.isInteger(value.maxAttempts) ||
         value.maxAttempts < 1 || value.maxAttempts > maximumLimit ||
-        (value.retryPolicy !== 'none' && value.retryPolicy !== 'timeouts') || Object.keys(value).length !== 2)
+        (value.automaticLimit !== undefined && value.automaticLimit !== true) ||
+        (value.retryPolicy !== 'none' && value.retryPolicy !== 'rate-limits' &&
+            value.retryPolicy !== 'timeouts' && value.retryPolicy !== 'rate-limits-and-timeouts' &&
+            value.retryPolicy !== 'transient-errors') ||
+        Object.keys(value).length !== (value.automaticLimit ? 3 : 2))
         throw new PluginRouteConflict(`Set a whole-number request limit from 1 to ${maximumLimit} and choose a retry policy.`);
-    return { maxAttempts: value.maxAttempts, retryPolicy: value.retryPolicy };
+    return { maxAttempts: value.maxAttempts, retryPolicy: value.retryPolicy,
+        ...(value.automaticLimit && { automaticLimit: true }) };
 }
 
-function savedPolicy(context: { storage: Pick<PluginContext['storage'], 'read'> }) {
+export function savedRequestPolicy(context: { storage: Pick<PluginContext['storage'], 'read'> }) {
     const saved = context.storage.read(key);
     if (saved === undefined) return defaults;
     try { return validatePolicy(saved); }
@@ -28,23 +38,21 @@ function savedPolicy(context: { storage: Pick<PluginContext['storage'], 'read'> 
 }
 
 export function requestPreview(context: { storage: Pick<PluginContext['storage'], 'read'> }, selectedFrames: number) {
-    const policy = savedPolicy(context);
-    const maxRetriesPerImage = policy.retryPolicy === 'timeouts' ? 2 : 0;
+    const policy = savedRequestPolicy(context);
+    const maxRetriesPerImage = policy.retryPolicy === 'none' ? 0 : 2;
+    const frameBudget = selectedFrames * (1 + maxRetriesPerImage);
     return {
-        ...policy, selectedFrames, maxRetriesPerImage,
-        maximumRequests: Math.min(policy.maxAttempts, selectedFrames * (1 + maxRetriesPerImage)),
+        ...policy, maxAttempts: policy.automaticLimit ? frameBudget : policy.maxAttempts, selectedFrames, maxRetriesPerImage,
+        maximumRequests: policy.automaticLimit ? frameBudget : Math.min(policy.maxAttempts, frameBudget),
     };
 }
 
 export type RequestPreview = ReturnType<typeof requestPreview>;
 export const requestPolicyRoutes: readonly PluginRoute[] = [
-    { path: key, scope: 'settings', method: 'GET', handle: context => {
-        const { maxAttempts, retryPolicy } = requestPreview(context, 0);
-        return { maxAttempts, retryPolicy, maximumLimit };
-    } },
+    { path: key, scope: 'settings', method: 'GET', handle: context => ({ ...savedRequestPolicy(context), maximumLimit }) },
     { path: key, scope: 'settings', method: 'PUT', handle: (context, input) => {
         const policy = validatePolicy(input);
-        savedPolicy(context);
+        savedRequestPolicy(context);
         context.storage.write(key, policy);
         return { ...policy, maximumLimit };
     } },
@@ -69,15 +77,28 @@ export function presentStatistics(saved: AnalysisStatistics | undefined, running
         : saved;
 }
 
-export function createRequestBudget(preview: RequestPreview, persist: (statistics: AnalysisStatistics) => void) {
+function canRetry(error: ImageRequestError | InvalidImageAnalysisResponse, policy: RequestPolicy['retryPolicy']) {
+    if (error instanceof InvalidImageAnalysisResponse) return policy === 'transient-errors';
+    const rateLimited = error.status === 429 && error.outcome === 'failed';
+    if (policy === 'transient-errors') {
+        return error.isTimeout || rateLimited || error.status === 500 || error.status === 502 || error.status === 503 ||
+            (error.status === undefined && error.outcome === 'unknown');
+    }
+    if (error.isTimeout) return policy === 'timeouts' || policy === 'rate-limits-and-timeouts';
+    return rateLimited && (policy === 'rate-limits' || policy === 'rate-limits-and-timeouts');
+}
+
+export function createRequestBudget(preview: RequestPreview, persist: (statistics: AnalysisStatistics) => void, stopping?: AbortSignal) {
     const statistics: AnalysisStatistics = {
         selectedFrames: preview.selectedFrames, uniqueImages: 0, cacheHits: 0, checkpointHits: 0,
         attempts: 0, retries: 0, succeeded: 0, failed: 0, unknown: 0, pending: 0,
     };
     const limitReached = () => new PluginRouteConflict(
         `Network attempt limit reached (${preview.maxAttempts}). Saved frames are kept. Select Continue to start another operation.`);
+    let retryAt: number | undefined;
     return {
         statistics,
+        get retryAt() { return retryAt; },
         async request<T>(invoke: (beforeRequest: () => void) => Promise<string>, parse: (text: string) => T, signal: AbortSignal): Promise<T> {
             for (let retry = 0; ; retry++) {
                 signal.throwIfAborted();
@@ -103,11 +124,26 @@ export function createRequestBudget(preview: RequestPreview, persist: (statistic
                     if (uncertain) statistics.unknown++;
                     else statistics.failed++;
                     if (signal.aborted) throw error;
-                    if (error instanceof ImageRequestError) {
-                        if (error.isTimeout && retry < preview.maxRetriesPerImage) continue;
+                    if (error instanceof ImageRequestError || error instanceof InvalidImageAnalysisResponse) {
+                        const retryable = canRetry(error, preview.retryPolicy);
+                        if (retryable && retry < preview.maxRetriesPerImage) {
+                            if (statistics.attempts >= preview.maxAttempts) throw limitReached();
+                            const retrySignal = stopping ? AbortSignal.any([signal, stopping]) : signal;
+                            retrySignal.throwIfAborted();
+                            const delay = preview.retryPolicy === 'transient-errors' ? transientRetryDelayMs :
+                                error instanceof ImageRequestError && error.status === 429 ? 1000 * (retry + 1) : 0;
+                            if (delay) {
+                                persist(statistics);
+                                retryAt = Date.now() + delay;
+                                try { await setTimeout(delay, undefined, { signal: retrySignal }); }
+                                finally { retryAt = undefined; }
+                                retrySignal.throwIfAborted();
+                            }
+                            continue;
+                        }
                         const retryNote = retry === 0
                             ? ' No automatic retry was made.'
-                            : error.isTimeout ? ' The retry allowance for this image was used.' : ' No further automatic retry was made.';
+                            : retryable ? ' The retry allowance for this image was used.' : ' No further automatic retry was made.';
                         throw new PluginRouteConflict(error.message + retryNote +
                             (uncertain ? ' The provider may have processed the request. Billing is unknown.' : ''));
                     }

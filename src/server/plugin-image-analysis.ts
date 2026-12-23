@@ -89,7 +89,7 @@ export function createPluginImageAnalysis(settings: AISettings, providers: LLMRe
                         const message = isTimeout
                             ? (status === undefined ? 'The image model request timed out.' : `The image model returned HTTP ${status}.`)
                             : failure ? imageProviderFailure(failure) : 'The image model request could not finish.';
-                        throw new ImageRequestError(message, unknown ? 'unknown' : 'failed', isTimeout);
+                        throw new ImageRequestError(message, unknown ? 'unknown' : 'failed', isTimeout, status);
                     }
                 },
             };
