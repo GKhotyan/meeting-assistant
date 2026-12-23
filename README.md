@@ -15,9 +15,13 @@ Record a call and replay the audio from a transcript timestamp. Generate notes w
 
 Engineering teams can bring additional evidence into the same workflow. Optional plugins detect Jira issue keys in saved screenshots or transcripts, fetch issue details, and add context to the summary. Group meetings by project and ask questions across saved summaries, with links back to the source meetings.
 
-![Excerpt from the Meeting Assistant Summary tab showing decisions, action items, open questions, and a Markdown download for a fictional pilot review](docs/images/meeting-summary.png)
+## See Meeting Assistant in action — 1 min
 
-*Saved notes in the Summary tab with synthetic meeting data.*
+Connect Deepgram and OpenAI, let the bot join a meeting,
+and get a full transcript and structured AI summary.
+No plugins required.
+
+https://github.com/user-attachments/assets/816f861a-6f3f-4468-be18-f0f6e3ef07d8
 
 ## Quick start
 
@@ -70,6 +74,12 @@ flowchart LR
 ```
 
 A transcript records **what was said**. A summary condenses the transcript into **what the team discussed and decided**. With plugins enabled, the summary can also use issue visibility intervals and cached Jira titles, statuses, and descriptions. The text model receives these as supplemental sources. Visibility helps place an issue in time, while the conversation determines what was discussed or agreed. Review detected keys before fetching issues and check important conclusions against the transcript and Jira.
+
+## Screenshots
+
+![Excerpt from the Meeting Assistant Summary tab showing decisions, action items, open questions, and a Markdown download for a fictional pilot review](docs/images/meeting-summary.png)
+
+*Saved notes in the Summary tab with synthetic meeting data.*
 
 ## Use cases
 
