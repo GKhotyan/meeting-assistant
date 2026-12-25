@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { createServer } = require('node:net');
 const { createServer: createHttpServer } = require('node:http');
 (async () => {
-  for (const file of ['dist/src/worker/main.js', 'dist/capture.js', 'public/plugins/transcript-statistics.js', 'public/plugins/screen-ocr.js', 'public/plugins/ai-screen-analysis.js', 'public/plugins/jira.js', 'public/plugins/outgoing-webhooks.js']) assert.ok(existsSync(file), 'Missing ' + file);
+  for (const file of ['dist/src/worker/main.js', 'dist/capture.js', 'public/plugins/transcript-statistics.js', 'public/plugins/screen-ocr.js', 'public/plugins/ai-screen-analysis.js', 'public/plugins/jira.js', 'public/plugins/jira-analytics.js', 'dist/src/server/jira-analytics-worker.js', 'public/plugins/outgoing-webhooks.js']) assert.ok(existsSync(file), 'Missing ' + file);
   const reservation = createServer(); await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
   const root = mkdtempSync(join(tmpdir(), 'ma-main-smoke-'));
@@ -57,6 +57,8 @@ const { createServer: createHttpServer } = require('node:http');
       }
       assert.ok(healthy, 'Startup failed: ' + log);
       const catalog = await (await fetch(url + '/api/plugins')).json(); assert.equal(catalog.plugins[0].enabled, false);
+      assert.equal(catalog.plugins.find(plugin => plugin.id === 'jira-analytics').enabled, false);
+      assert.equal((await fetch(url + '/plugins/jira-analytics.js')).status, 200);
       assert.equal((await fetch(url + '/api/sessions')).status, 200);
       const request = async (path, method, body) => {
         const response = await fetch(url + '/api/' + path, {

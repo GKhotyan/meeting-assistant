@@ -4,6 +4,7 @@ window.PluginUI = (() => {
     'transcript-statistics': () => import('/plugins/transcript-statistics.js'),
     'screen-ocr': () => import('/plugins/screen-ocr.js'),
     'ai-screen-analysis': () => import('/plugins/ai-screen-analysis.js'),
+    'jira-analytics': () => import('/plugins/jira-analytics.js'),
     jira: () => import('/plugins/jira.js'),
     'outgoing-webhooks': () => import('/plugins/outgoing-webhooks.js'),
   };
@@ -11,6 +12,50 @@ window.PluginUI = (() => {
   const pending = new Set();
   let settingsOpen = false, settingsAbort;
   const element = id => document.getElementById(id);
+  const slug = value => typeof value === 'string' && value.length <= 80 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value);
+  const projectTabs = () => catalog
+    .filter(p => p.status === 'active' && slug(p.id) && Object.hasOwn(loaders, p.id))
+    .flatMap(p => p.uiContributions.filter(c => c.type === 'project-tab' && slug(c.id))
+      .map(c => ({ key: 'plugin/' + p.id + '/' + c.id, title: c.title, pluginId: p.id, id: c.id, revision: p.activationRevision })));
+
+  function mountProject(projectId, key, panel) {
+    const tab = projectTabs().find(item => item.key === key);
+    if (!tab) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Never share a mount target with an earlier async handler, even for the same URL.
+    const root = document.createElement('div');
+    root.textContent = 'Loading ' + tab.title + '…';
+    panel.replaceChildren(root);
+    let cleanup;
+    async function release() {
+      try { await cleanup?.(); } catch { /* Cleanup failure is local to the contribution. */ }
+    }
+    async function load() {
+      try {
+        const module = await loaders[tab.pluginId]();
+        if (signal.aborted) return;
+        root.replaceChildren();
+        cleanup = await module.mountProject({
+          element: root, projectId, tabId: tab.id, signal,
+          api: (path, method, body, requestSignal) =>
+            api(path, method, body, requestSignal ? AbortSignal.any([signal, requestSignal]) : signal),
+        });
+        if (signal.aborted) await release();
+      } catch {
+        if (!signal.aborted) {
+          controller.abort();
+          root.textContent = 'Could not load this plugin.';
+        }
+      }
+    }
+    void load();
+    return () => {
+      root.remove();
+      controller.abort();
+      void release();
+    };
+  }
   const tabs = session => catalog.filter(p => p.status === 'active' && loaders[p.id]).flatMap(p => p.uiContributions
     .filter(c => c.type === 'meeting-tab')
     .map(c => ({ ...c, key: 'plugin-' + p.id + '-' + c.id, pluginId: p.id }))
@@ -79,11 +124,15 @@ window.PluginUI = (() => {
     for (const plugin of catalog) {
       const card = document.createElement('article'); card.className = 'plugin-card';
       card.id = 'plugin-settings-' + plugin.id;
+      const heading = document.createElement('header'); heading.className = 'plugin-card-heading';
+      const info = document.createElement('div');
       const title = document.createElement('h3'); title.textContent = plugin.name;
       const description = document.createElement('p'); description.className = 'muted'; description.textContent = plugin.description;
-      const status = document.createElement('p'); status.textContent = 'Version ' + plugin.version + ' · ' + (plugin.status === 'active' ? 'Enabled' : plugin.status === 'error' ? 'Error' : 'Disabled');
+      const version = document.createElement('p'); version.className = 'muted'; version.textContent = 'Version ' + plugin.version;
+      const status = document.createElement('span'); status.className = 'plugin-state'; status.dataset.status = plugin.status;
+      status.textContent = plugin.status === 'active' ? 'Enabled' : plugin.status === 'error' ? 'Error' : 'Disabled';
       const toggle = document.createElement('button'); toggle.type = 'button';
-      toggle.className = plugin.enabled ? 'plugin-disable' : 'plugin-enable';
+      toggle.className = plugin.enabled ? 'secondary' : '';
       toggle.textContent = plugin.enabled ? 'Disable' : 'Enable'; toggle.disabled = pending.has(plugin.id);
       toggle.setAttribute('aria-label', toggle.textContent + ' ' + plugin.name);
       toggle.addEventListener('click', async () => {
@@ -100,7 +149,9 @@ window.PluginUI = (() => {
           toggle.disabled = false;
         }
       });
-      card.append(title, description, status, toggle);
+      info.append(title, description, version);
+      heading.append(info, status, toggle);
+      card.append(heading);
       if (plugin.error) { const error = document.createElement('p'); error.className = 'error'; error.textContent = plugin.error; card.append(error); }
       target.append(card);
       if (settingsOpen && loaders[plugin.id] && plugin.uiContributions.some(c => c.type === 'settings'))
@@ -108,9 +159,11 @@ window.PluginUI = (() => {
     }
     if (!catalog.length) target.textContent = 'No built-in plugins are registered.';
   }
-  let refreshNumber = 0;
+  let refreshNumber = 0, refreshing = false, resolveReady;
+  const catalogReady = new Promise(resolve => { resolveReady = resolve; });
   async function refresh() {
     const request = ++refreshNumber;
+    refreshing = true;
     try {
       const result = await api('/api/plugins', 'GET', undefined, AbortSignal.timeout(10000)); if (request !== refreshNumber) return;
       const next = JSON.stringify(result.plugins);
@@ -119,8 +172,17 @@ window.PluginUI = (() => {
         signature = next;
         renderCatalog(); window.dispatchEvent(new Event('plugins-changed'));
       }
-    } catch (error) { element('plugins-feedback').textContent = error.message; }
-    finally { if (!ready) { ready = true; window.dispatchEvent(new Event('plugins-changed')); } }
+    } catch (error) {
+      if (request === refreshNumber) element('plugins-feedback').textContent = error.message;
+    }
+    finally {
+      if (request === refreshNumber) refreshing = false;
+      if (!ready && request === refreshNumber) {
+        ready = true;
+        resolveReady();
+        window.dispatchEvent(new Event('plugins-changed'));
+      }
+    }
   }
   async function show(meetingId, tab) {
     if (!tab) { unmount(); return; }
@@ -142,11 +204,13 @@ window.PluginUI = (() => {
     }
   }
   function init() {
-    const poll = () => { if (!document.hidden) void refresh(); };
+    // A slow catalog request must be able to finish before the next poll.
+    const poll = () => { if (!document.hidden && !refreshing) void refresh(); };
     document.addEventListener('visibilitychange', poll);
     setInterval(poll, 5000);
     poll();
   }
   const isActive = id => catalog.some(plugin => plugin.id === id && plugin.status === 'active');
-  return { init, refresh, syncTabs, show, unmount, settingsVisible, isActive, isReady: () => ready };
+  return { init, refresh, syncTabs, show, unmount, settingsVisible, isActive, isReady: () => ready,
+    catalogReady, projectTabs, mountProject };
 })();

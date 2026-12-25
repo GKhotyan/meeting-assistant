@@ -355,3 +355,40 @@ test('Jira resolves daily numbers from the schedule and drops stale transcript c
     await assert.rejects(fetchDaily(), /no saved Jira issue keys/);
     assert.deepEqual(calls, ['/rest/api/3/issue/MC-4059']);
 });
+
+test('legacy Jira reads share the write deadline and retain safe errors and single PUT semantics', async t => {
+    const timer = new AbortController();
+    const timeout = t.mock.method(AbortSignal, 'timeout', () => timer.signal);
+    const calls: RequestInit[] = [];
+    const client = jiraClient(async (_, init) => {
+        calls.push(init!);
+        return new Response('private', { status: 403 });
+    }, config, new AbortController().signal);
+    assert.deepEqual(await client.project('ABC'), { message: 'Jira denied access.' });
+    assert.deepEqual(await client.projectStatuses('123'), { message: 'Jira denied access.' });
+    await assert.rejects(client.setMeetingComment('123','example'), /Jira denied access/);
+    assert.deepEqual(calls.map(c => c.method ?? 'GET'), ['GET','GET','PUT']);
+    assert.equal(new Set(calls.map(c => c.signal)).size, 1);
+    assert.deepEqual(timeout.mock.calls.map(c => c.arguments), [[15000]]);
+    timer.abort();
+    assert.equal(client.expired, true);
+    assert.deepEqual(await client.check(), { valid: false, message: 'The Jira request timed out or was cancelled.' });
+    await assert.rejects(client.setMeetingComment('123','example'));
+    assert.equal(calls.length, 3);
+});
+
+test('host read helper rejects unsafe project, ID and date fragments independently of the SDK caller', async () => {
+    const { requestJiraRead } = await import('../../src/plugins/jira');
+    let requests = 0;
+    const transport: typeof fetch = async () => { requests++; return Response.json({}); };
+    const search = { mode: 'updated', start: '2026-01-01', maxResults: 50 } as const;
+    for (const op of [
+        { kind: 'project', id: '..' },
+        { kind: 'search', id: '1 OR project=2', search },
+        { kind: 'search', id: '1', search: { ...search, statusIds: ['2) OR (1=1'] } },
+        { kind: 'search', id: '1', search: { ...search, start: 'x" OR "x' } },
+    ] as const) {
+        await assert.rejects(requestJiraRead(transport, config, op, new AbortController().signal));
+    }
+    assert.equal(requests, 0);
+});

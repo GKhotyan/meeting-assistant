@@ -1,28 +1,37 @@
-import { PluginRouteConflict, type JiraCloudConnection, type PluginContext, type SettingsPluginRoute } from '../../plugin-sdk';
-import { jiraClient, savedConnection } from './client';
+import { PluginRouteConflict, type JiraCloudConnection, type JiraProjectLink, type PluginContext, type SettingsPluginRoute } from '../../plugin-sdk';
+import { jiraClient, savedConnection, siteUrl } from './client';
 
-interface ProjectLink {
-    site: string;
-    id: string;
-    key: string;
-    name: string;
-    revision: string;
+function projectStorageKey(projectId: unknown) {
+    if (typeof projectId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(projectId))
+        throw Error('Invalid local project');
+    return 'project-' + projectId;
 }
 
-function readLink(context: PluginContext, storageKey: string): ProjectLink | undefined {
-    const saved = context.storage.read(storageKey) as ProjectLink | undefined;
-    if (saved !== undefined && (typeof saved?.site !== 'string' || typeof saved.id !== 'string' ||
-        !/^\d{1,32}$/.test(saved.id) || typeof saved.key !== 'string' || typeof saved.name !== 'string' ||
-        typeof saved.revision !== 'string'))
+function parseLink(value: unknown): JiraProjectLink | undefined {
+    if (value === undefined) return;
+    const saved = value as Partial<JiraProjectLink> | null;
+    const site = siteUrl(saved?.site);
+    if (!saved || !site || Object.keys(saved).some(k => !['site', 'id', 'key', 'name', 'revision'].includes(k)) ||
+        typeof saved.id !== 'string' || !/^\d{1,32}$/.test(saved.id) ||
+        typeof saved.key !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(saved.key) ||
+        typeof saved.name !== 'string' || saved.name.length > 255 ||
+        typeof saved.revision !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(saved.revision))
         throw Error('Invalid saved Jira project');
-    return saved;
+    return { site, id: saved.id, key: saved.key, name: saved.name, revision: saved.revision };
+}
+
+// V1 stores the local project identity in the scoped key, not in the JSON document.
+export function readJiraProjectLinkV1(readScopedValue: (key: string) => unknown, localProjectId: string) {
+    return parseLink(readScopedValue(projectStorageKey(localProjectId)));
+}
+
+function readLink(context: PluginContext, storageKey: string) {
+    return parseLink(context.storage.read(storageKey));
 }
 
 function binding(context: PluginContext, input: unknown) {
     const { projectId, key, revision } = (input as { projectId?: unknown; key?: unknown; revision?: unknown }) ?? {};
-    if (typeof projectId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(projectId))
-        throw Error('Invalid local project');
-    const storageKey = 'project-' + projectId;
+    const storageKey = projectStorageKey(projectId);
     return { storageKey, saved: readLink(context, storageKey), key, revision };
 }
 

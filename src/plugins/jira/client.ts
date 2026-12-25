@@ -1,4 +1,4 @@
-import { PluginRouteConflict, type JiraCloudConnection, type PluginContext } from '../../plugin-sdk';
+import { PluginRouteConflict, type JiraCloudConnection, type JiraCursor, type JiraOffset, type JiraSearch, type PluginContext } from '../../plugin-sdk';
 
 const maxResponseBytes = 4 * 1024 * 1024;
 const requestTimeout = 15000;
@@ -16,7 +16,7 @@ function emptyField(value: unknown): boolean {
         });
 }
 
-function siteUrl(value: unknown): string | undefined {
+export function siteUrl(value: unknown): string | undefined {
     if (typeof value !== 'string' || value.length > 2048) return;
     const match = /^https:\/\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.atlassian\.net)\/?$/i.exec(value.trim());
     return match && match[1].length <= 77 ? 'https://' + match[1].toLowerCase() : undefined;
@@ -83,6 +83,8 @@ function safeFailure(status: number): string {
     }
 }
 
+class ResponseTooLarge extends Error {}
+
 async function boundedJson(response: Response): Promise<unknown> {
     const reader = response.body?.getReader();
     if (!reader) throw Error();
@@ -93,34 +95,132 @@ async function boundedJson(response: Response): Promise<unknown> {
             const { done, value } = await reader.read();
             if (done) return JSON.parse(Buffer.concat(chunks).toString('utf8'));
             size += value.byteLength;
-            if (size > maxResponseBytes) throw Error();
+            if (size > maxResponseBytes) throw new ResponseTooLarge();
             chunks.push(Buffer.from(value));
         }
     }
     finally { await reader.cancel().catch(() => {}); }
 }
 
-export function jiraClient(transport: typeof fetch, config: JiraCloudConnection, signal: AbortSignal) {
-    const authorization = 'Basic ' + Buffer.from(config.email + ':' + config.apiToken).toString('base64');
+function authorization(config: JiraCloudConnection) {
+    return 'Basic ' + Buffer.from(config.email + ':' + config.apiToken).toString('base64');
+}
+
+export function jiraRedactor(config: JiraCloudConnection) {
+    const encoded = authorization(config).slice(6);
+    return (text: string) => text.replaceAll(encoded, '[redacted]').replaceAll(config.apiToken, '[redacted]');
+}
+
+function retryAfterMs(value: string | null) {
+    if (!value) return;
+    if (/^\d+$/.test(value)) {
+        const ms = Number(value) * 1000;
+        if (Number.isSafeInteger(ms)) return ms;
+    } else if (new Date(value).toUTCString() === value && Number.isFinite(Date.parse(value))) {
+        return Math.max(0, Date.parse(value) - Date.now());
+    }
+}
+
+const issueFields = ['project', 'summary', 'issuetype', 'priority', 'resolution', 'status', 'created', 'updated'];
+
+type JiraRead =
+    | { kind: 'project' | 'statuses' | 'issue'; id: string }
+    | { kind: 'types'; id: string; level?: 1 }
+    | { kind: 'priorities'; id: string; page: JiraOffset }
+    | { kind: 'resolutions'; page: JiraOffset }
+    | { kind: 'history'; id: string; page: JiraOffset }
+    | { kind: 'search'; id: string; search: JiraSearch }
+    | { kind: 'issues'; ids: string[] }
+    | { kind: 'changes'; ids: string[]; page: JiraCursor };
+
+function readRequest(op: JiraRead): { path: string; body?: object } {
+    const numeric = (id: string) => typeof id === 'string' && /^\d{1,32}$/.test(id);
+    const invalid = () => { throw Error('Invalid Jira read parameters'); };
+    if ('id' in op && !numeric(op.id) && !(op.kind === 'project' && /^[A-Z][A-Z0-9_]{0,127}$/.test(op.id))) invalid();
+    if ('ids' in op && !op.ids.every(numeric)) invalid();
+    const offset = (p: JiraOffset) => {
+        if (!Number.isSafeInteger(p.startAt) || !Number.isSafeInteger(p.maxResults)) invalid();
+        return 'startAt=' + p.startAt + '&maxResults=' + p.maxResults;
+    };
+    const cursor = (p: JiraCursor) => ({ maxResults: p.maxResults, nextPageToken: p.nextPageToken });
+    switch (op.kind) {
+        case 'project': return { path: 'project/' + encodeURIComponent(op.id) };
+        case 'types': return { path: 'issuetype/project?projectId=' + encodeURIComponent(op.id) +
+            (op.level === 1 ? '&level=1' : '') };
+        case 'issue': return { path: 'issue/' + encodeURIComponent(op.id) + '?fields=' + issueFields.join(',') };
+        case 'statuses': return { path: 'project/' + encodeURIComponent(op.id) + '/statuses' };
+        case 'priorities': return { path: 'priority/search?projectId=' + encodeURIComponent(op.id) + '&' + offset(op.page) };
+        case 'resolutions': return { path: 'resolution/search?' + offset(op.page) };
+        case 'history': return { path: 'issue/' + encodeURIComponent(op.id) + '/changelog?' + offset(op.page) };
+        case 'issues': return { path: 'issue/bulkfetch', body: { issueIdsOrKeys: op.ids, fields: issueFields } };
+        case 'changes': return { path: 'changelog/bulkfetch', body: {
+            issueIdsOrKeys: op.ids, fieldIds: ['status'], ...cursor(op.page),
+        } };
+        case 'search': {
+            const q = op.search;
+            if (q.statusIds && !q.statusIds.every(numeric)) invalid();
+            const date = (value: string) => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) invalid();
+                return '"' + value.replaceAll('-', '/') + '"';
+            };
+            const statuses = q.statusIds ? ' AND status IN (' + q.statusIds.join(', ') + ')' : '';
+            const predicate = q.mode === 'changed' ? 'status CHANGED DURING (' + date(q.start) + ', ' + date(q.end) + ')'
+                : 'updated >= ' + date(q.start);
+            const jql = 'project = ' + op.id + statuses + ' AND ' + predicate + ' ORDER BY id ASC';
+            return { path: 'search/jql', body: { jql, fields: issueFields, ...cursor(q) } };
+        }
+    }
+}
+
+async function readJson(transport: typeof fetch, url: string, headers: Record<string, string>, deadline: AbortSignal, body?: object) {
+    let received = false;
+    try {
+        deadline.throwIfAborted();
+        const response = await transport(url, {
+            headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
+            ...(body && { method: 'POST', body: JSON.stringify(body) }),
+            redirect: 'error', signal: deadline,
+        });
+        received = true;
+        if (!response.ok || response.redirected) {
+            void response.body?.cancel().catch(() => {});
+            return { code: 'http', status: response.status, retryAfterMs: retryAfterMs(response.headers.get('retry-after')) } as const;
+        }
+        return { data: await boundedJson(response) } as const;
+    } catch (error) {
+        if (deadline.aborted) return { code: 'aborted' } as const;
+        if (error instanceof ResponseTooLarge) return { code: 'response-too-large' } as const;
+        return { code: received ? 'invalid-response' : 'network' } as const;
+    }
+}
+
+/** Host-only wire primitive. Deadlines are per call, including response consumption. */
+export async function requestJiraRead(transport: typeof fetch, config: JiraCloudConnection, op: JiraRead, signal: AbortSignal) {
+    const connection = parseConnection(config);
+    if (!connection) throw Error('Invalid saved Jira connection');
+    const { path, body } = readRequest(op);
+    const headers = { Authorization: authorization(connection), Accept: 'application/json' };
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]);
-    const redact = (text: string) => text.replaceAll(authorization.slice(6), '[redacted]').replaceAll(config.apiToken, '[redacted]');
-    const headers = { Authorization: authorization, Accept: 'application/json' };
+    let cancel!: () => void;
+    const stopped = new Promise<{ code: 'aborted' | 'timeout' }>(resolve => {
+        cancel = () => resolve({ code: signal.aborted ? 'aborted' : 'timeout' });
+        if (deadline.aborted) cancel();
+        else deadline.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+        return await Promise.race([stopped, readJson(transport, connection.baseUrl + '/rest/api/3/' + path, headers, deadline, body)]);
+    } finally { deadline.removeEventListener('abort', cancel); }
+}
+
+export function jiraClient(transport: typeof fetch, config: JiraCloudConnection, signal: AbortSignal) {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(requestTimeout)]);
+    const redact = jiraRedactor(config);
+    const headers = { Authorization: authorization(config), Accept: 'application/json' };
     async function request(path: string) {
-        try {
-            deadline.throwIfAborted();
-            const response = await transport(config.baseUrl + path, {
-                headers,
-                redirect: 'error', signal: deadline,
-            });
-            if (!response.ok) {
-                await response.body?.cancel();
-                return { message: safeFailure(response.status) } as const;
-            }
-            return { data: await boundedJson(response) } as const;
-        }
-        catch {
-            return { message: deadline.aborted ? 'The Jira request timed out or was cancelled.' : 'Could not read the Jira response.' } as const;
-        }
+        const result = await readJson(transport, config.baseUrl + path, headers, deadline);
+        if (!result.code) return { data: result.data } as const;
+        if (result.code === 'http') return { message: safeFailure(result.status) } as const;
+        return { message: deadline.aborted ? 'The Jira request timed out or was cancelled.' : 'Could not read the Jira response.' } as const;
     }
     return {
         async emptyMeetingCommentIssue(key: string) {

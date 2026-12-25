@@ -246,7 +246,7 @@ async function run() {
     assert.notEqual(next, id);
     finish(next, workers[1]);
     await page.goto(base + '/#meeting/' + next + '/recording');
-    await page.locator('#meeting-automation').filter({ hasText: 'Failed' }).waitFor();
+    await page.locator('#meeting-automation').filter({ hasText: 'Failed · Fetch Jira issues from screenshots' }).waitFor();
     const failed = (await (await page.request.get(base + '/api/sessions/' + next)).json()).automation;
     assert.equal(failed.currentStep, 'jira:issues');
     assert.deepEqual(failed.completed, ['core:deepgram', 'screen-ocr:analyze']);
@@ -307,12 +307,22 @@ async function run() {
     await finishedStatus.waitFor();
     assert.equal(await finishedStatus.textContent(), 'Automation · Completed');
     const history = page.locator('#automation-history');
-    await history.locator('summary').click();
+    assert.equal(await history.evaluate(element => element.open), false);
+    await history.getByText('Automation history', { exact: true }).click();
     const rows = await history.locator('li').allTextContents();
     assert.equal(rows.length, 3);
     assert.match(rows[0], /Completed.*deepgram.*nova-3/);
-    assert.match(rows[1], /jira-issue-keys.*Completed.*zai.*glm-5.3-flash.*Instructions/);
+    assert.match(rows[1], /AI Screen Analysis \(Extract Jira issue keys\).*Completed.*zai.*glm-5.3-flash.*Instructions/);
     assert.match(rows[2], /Completed.*zai.*glm-5.3-flashx.*low/);
+    const dateFormat = await page.locator('#meeting-date').evaluate(time => ({
+      value: time.textContent, expected: new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(time.dateTime)),
+    }));
+    assert.equal(dateFormat.value, dateFormat.expected);
+    assert.ok(await history.locator('time').evaluateAll(times => times.length > 0 && times.every(time =>
+      time.textContent === new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(time.dateTime)))));
+    const technical = history.getByText('Technical details', { exact: true }).first();
+    await technical.press('Enter');
+    await history.getByText('nova-3', { exact: true }).waitFor();
     const weights = new Map(await tabWeights());
     assert.equal(weights.get('AI Screen Analysis'), 750);
     assert.equal(weights.get('OCR'), 400);

@@ -7,9 +7,11 @@ const Projects = (() => {
   let meetingKey = null;
   let savingMeeting = null;
   let jiraAbort = null;
-  const tabs = ["meetings", "overview", "jira"];
+  const tabs = new Map();
+  let unmountProject;
+  let focusMeetings = false;
   const limit = 10;
-  const projectRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*)|\/(overview|jira))?$/;
+  const projectRoute = /^#project\/([a-zA-Z0-9-]+)(?:\/page\/([1-9][0-9]*)|\/(overview|jira|plugin\/[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*))?$/;
   const meetingSuffix = () => location.hash.includes("?from=") ? location.hash.slice(location.hash.indexOf("?from=")) : "";
   const pageHash = (id, page) => "#project/" + id + (page > 1 ? "/page/" + page : "");
   const link = (name, href) => {
@@ -97,9 +99,64 @@ const Projects = (() => {
       const date = document.createElement("time");
       date.dateTime = s.createdAt;
       date.textContent = new Date(s.createdAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
-      row.append(date, link(s.meetingName || "Meeting", "#meeting/" + s.id + "/recording?from=" + location.hash.slice(1)));
+      const title = link(s.meetingName || "Meeting", "#meeting/" + s.id + "/recording?from=" + location.hash.slice(1));
+      title.className = "meeting-title";
+      row.append(date, title);
       return row;
     });
+  }
+  function closeProjectTab() {
+    unmountProject?.();
+    unmountProject = undefined;
+    for (const tab of tabs.values()) if (tab.plugin) tab.panel.hidden = true;
+  }
+  function registerTab(key, button, panel, plugin) {
+    tabs.set(key, { button, panel, plugin });
+    button.onclick = () => {
+      // The URL already reflects a pending selection while its project is loading.
+      const match = projectRoute.exec(location.hash);
+      if (match && (match[3] || "meetings") !== key)
+        location.hash = pageHash(match[1], 1) + (key === "meetings" ? "" : "/" + key);
+    };
+  }
+  function syncProjectTabs() {
+    const active = PluginUI.projectTabs();
+    for (const [key, tab] of tabs) {
+      if (!tab.plugin || active.some(item => item.key === key)) continue;
+      tab.button.remove();
+      tab.panel.remove();
+      tabs.delete(key);
+    }
+    for (const plugin of active) {
+      const existing = tabs.get(plugin.key);
+      if (existing) {
+        existing.plugin = plugin;
+        existing.button.textContent = plugin.title;
+        continue;
+      }
+      const id = plugin.pluginId + "--" + plugin.id;
+      const button = document.createElement("button");
+      button.id = "project-tab-plugin-" + id;
+      button.type = "button";
+      button.textContent = plugin.title;
+      button.tabIndex = -1;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", "false");
+      const panel = document.createElement("section");
+      panel.id = "project-plugin-" + id;
+      panel.hidden = true;
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", button.id);
+      button.setAttribute("aria-controls", panel.id);
+      $("project-tab-jira").before(button);
+      $("panel-projects").append(panel);
+      registerTab(plugin.key, button, panel, plugin);
+    }
+  }
+  function backToMeetings(id) {
+    closeProjectTab();
+    focusMeetings = true;
+    location.replace(pageHash(id, 1));
   }
   function closeJira() {
     jiraAbort?.abort();
@@ -120,6 +177,7 @@ const Projects = (() => {
     }
   }
   async function routeWorkspace() {
+    closeProjectTab();
     closeJira();
     const generation = ++routeGeneration;
     const hash = location.hash;
@@ -141,7 +199,7 @@ const Projects = (() => {
         return;
       }
       switchTab("projects");
-      $("project-tabs").hidden = !match || project?.id !== match[1];
+      if (!match || $("project-tabs").dataset.projectId !== match[1]) $("project-tabs").hidden = true;
       $("project-meetings").hidden = true;
       $("project-overview").hidden = true;
       project = null;
@@ -173,6 +231,11 @@ const Projects = (() => {
   async function loadProject(id, current, view = "meetings") {
     const result = await api("/api/projects/" + id + "?page=" + currentPage + "&limit=" + limit);
     if (!current()) return;
+    if (view.startsWith("plugin/")) {
+      await PluginUI.catalogReady;
+      if (!current()) return;
+      if (!tabs.get(view)?.plugin) { backToMeetings(id); return; }
+    }
     if (view === "jira" && !PluginUI.isReady()) return;
     const jiraActive = PluginUI.isActive("jira");
     if (view === "jira" && !jiraActive) { location.replace(pageHash(id, 1)); return; }
@@ -181,14 +244,22 @@ const Projects = (() => {
     if (currentPage > pages) { location.replace(pageHash(project.id, pages)); return; }
     $("page-title").textContent = project.name;
     $("project-heading").hidden = false;
+    $("project-tabs").dataset.projectId = id;
     $("project-tabs").hidden = false;
     $("project-tab-jira").hidden = !jiraActive;
-    for (const name of tabs) {
+    for (const [name, { button, panel }] of tabs) {
       const active = name === view;
-      const tab = $("project-tab-" + name);
-      tab.setAttribute("aria-selected", String(active));
-      tab.tabIndex = active ? 0 : -1;
-      $("project-" + name).hidden = !active;
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      panel.hidden = !active;
+    }
+    const selected = tabs.get(view);
+    if ((focusMeetings && view === "meetings") || $("project-tabs").contains(document.activeElement))
+      selected.button.focus();
+    focusMeetings = false;
+    if (selected.plugin) {
+      unmountProject = PluginUI.mountProject(id, view, selected.panel);
+      return;
     }
     if (view === "jira") {
       void openJira(id);
@@ -221,12 +292,31 @@ const Projects = (() => {
   }
   function init() {
     ProjectOverview.init();
-    window.addEventListener("hashchange", closeJira);
+    for (const name of ["meetings", "overview", "jira"])
+      registerTab(name, $("project-tab-" + name), $("project-" + name));
+    syncProjectTabs();
+    window.addEventListener("hashchange", () => {
+      closeJira();
+      closeProjectTab();
+    });
     window.addEventListener("plugins-changed", () => {
       const active = PluginUI.isActive("jira");
       $("project-tab-jira").hidden = !active;
       const match = projectRoute.exec(location.hash);
-      if (match?.[3] !== "jira") return;
+      const view = match?.[3];
+      const previous = tabs.get(view)?.plugin;
+      syncProjectTabs();
+      if (view?.startsWith("plugin/") && unmountProject) {
+        const next = tabs.get(view)?.plugin;
+        if (!next) backToMeetings(match[1]);
+        else if (previous?.revision !== next.revision) {
+          closeProjectTab();
+          const { panel } = tabs.get(view);
+          panel.hidden = false;
+          unmountProject = PluginUI.mountProject(match[1], view, panel);
+        }
+      }
+      if (view !== "jira") return;
       if (!active && PluginUI.isReady()) {
         closeJira();
         location.replace(pageHash(match[1], 1));
@@ -234,23 +324,18 @@ const Projects = (() => {
         void routeWorkspace();
       }
     });
-    for (const name of tabs) {
-      const tab = $("project-tab-" + name);
-      tab.onclick = () => {
-        if (project && tab.getAttribute("aria-selected") !== "true")
-          location.hash = pageHash(project.id, 1) + (name === "meetings" ? "" : "/" + name);
-      };
-      tab.onkeydown = event => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const visible = tabs.filter(item => !$("project-tab-" + item).hidden);
-        const direction = event.key === "ArrowLeft" ? -1 : 1;
-        const target = event.key === "Home" ? visible[0] : event.key === "End" ? visible.at(-1) :
-          visible[(visible.indexOf(name) + direction + visible.length) % visible.length];
-        $("project-tab-" + target).focus();
-        $("project-tab-" + target).click();
-      };
-    }
+    $("project-tabs").onkeydown = event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      const visible = [...$("project-tabs").querySelectorAll('[role="tab"]:not([hidden])')];
+      const index = visible.indexOf(event.target);
+      if (index < 0) return;
+      event.preventDefault();
+      const direction = event.key === "ArrowLeft" ? -1 : 1;
+      const target = event.key === "Home" ? visible[0] : event.key === "End" ? visible.at(-1) :
+        visible[(index + direction + visible.length) % visible.length];
+      target.focus();
+      target.click();
+    };
     setInterval(refreshHistory, 5000);
     $("project-rename").onclick = () => editor(true);
     $("project-cancel").onclick = () => editor(false);

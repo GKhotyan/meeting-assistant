@@ -43,7 +43,40 @@
 </aside>
 <main>
   <p id="archive-warning" class="summary-notice" role="alert" hidden></p>
-  <header class="page-header"><div><div class="eyebrow">YOUR WORKSPACE</div><h1 id="page-title" tabindex="-1">Meetings</h1><p id="page-description">Every conversation, ready to revisit.</p></div><button id="record-meeting" type="button"><span aria-hidden="true">＋</span> Record a meeting</button></header>
+  <header class="page-header">
+    <div>
+      <a id="meeting-back" class="back-link" href="#" hidden><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
+      <div id="workspace-eyebrow" class="eyebrow">YOUR WORKSPACE</div>
+      <h1 id="page-title" tabindex="-1">Meetings</h1>
+      <p id="page-description">Every conversation, ready to revisit.</p>
+      <div id="meeting-header-info" hidden>
+        <div class="meeting-header-facts">
+          <p id="meeting-meta"><time id="meeting-date"></time><span id="meeting-bot"></span></p>
+          <span id="meeting-status" class="meeting-state" hidden></span>
+          <div id="meeting-project-area" hidden>
+            <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
+            <p id="meeting-project-inherited" hidden>
+              <span class="meeting-project-caption">Project: <span id="meeting-project-value"></span></span>
+              <span class="muted">Set by schedule</span>
+              <a id="meeting-edit-schedule" class="secondary">Edit schedule</a>
+            </p>
+            <span id="meeting-project-feedback" role="status"></span>
+          </div>
+        </div>
+        <div class="meeting-workflow">
+          <p id="meeting-automation" role="status" hidden></p>
+          <details id="automation-history" hidden>
+            <summary>Automation history</summary>
+            <div class="automation-history-body">
+              <p id="automation-planned" class="muted"></p>
+              <ol></ol>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+    <button id="record-meeting" type="button"><span aria-hidden="true">＋</span> Record a meeting</button>
+  </header>
   <div id="active-session" class="active-session" hidden role="region" aria-label="Active meeting">
     <span class="record-dot" aria-hidden="true"></span><div class="active-copy"><strong id="active-name"></strong><p><span id="active-status"></span> <span aria-hidden="true">·</span> <span id="active-timer"></span> elapsed</p></div><button id="stop" type="button" class="stop-button" disabled>Stop recording</button>
   </div>
@@ -74,7 +107,7 @@
           <div class="actions overview-period-fields">
             <div>
               <label for="overview-period">Period</label>
-              <select id="overview-period"><option value="week">Last 7 days</option><option value="custom">Custom range</option></select>
+              <select class="select-compact" id="overview-period"><option value="week">Last 7 days</option><option value="custom">Custom range</option></select>
             </div>
             <label hidden>Start date<input type="date" id="overview-start" required disabled></label>
             <label hidden>End date<input type="date" id="overview-end" required disabled></label>
@@ -102,23 +135,6 @@
     <section id="project-jira" role="tabpanel" aria-labelledby="project-tab-jira" hidden></section>
   </section>
   <section id="panel-meeting" hidden aria-label="Meeting details">
-    <a id="meeting-back" class="back-link" href="#"><span aria-hidden="true">← </span><span id="meeting-back-label">Back to meetings</span></a>
-    <p id="meeting-meta" class="muted"></p>
-    <p id="meeting-automation" class="muted" role="status" hidden></p>
-    <details id="automation-history" hidden>
-      <summary>Automation history</summary>
-      <p class="muted"></p>
-      <ol></ol>
-    </details>
-    <div id="meeting-project-area" hidden>
-      <label id="meeting-project-label">Project<select id="meeting-project" aria-describedby="meeting-project-catalog-feedback"></select><span id="meeting-project-catalog-feedback" class="error" role="status"></span></label>
-      <p id="meeting-project-inherited" hidden>
-        <span class="meeting-project-caption">Project: <span id="meeting-project-value"></span></span>
-        <span class="muted">Set by schedule</span>
-        <a id="meeting-edit-schedule" class="secondary">Edit schedule</a>
-      </p>
-      <span id="meeting-project-feedback" role="status"></span>
-    </div>
     <p id="meeting-error" class="error" role="status"></p>
     <nav class="meeting-tabs" role="tablist" aria-label="Meeting information">
       <button id="meeting-tab-recording" role="tab" aria-selected="true" aria-controls="meeting-panel-recording">Recording</button>
@@ -132,18 +148,20 @@
     </section>
     <section id="meeting-panel-transcription" role="tabpanel" aria-labelledby="meeting-tab-transcription" hidden>
       <h2>Transcription</h2>
-      <p id="transcription-status" class="muted" role="status" aria-live="polite"></p>
       <form id="transcription-form">
         <div class="transcription-options">
-          <div class="transcription-field"><label for="transcription-provider">Provider</label><select id="transcription-provider"></select></div>
-          <div class="transcription-field"><label for="transcription-file">Audio file</label><select id="transcription-file" required></select></div>
+          <div class="transcription-field"><label for="transcription-provider">Provider</label><select class="select-compact" id="transcription-provider"></select></div>
+          <div id="transcription-file-field" class="transcription-field" hidden><label for="transcription-file">Audio file</label><select id="transcription-file" required disabled></select></div>
         </div>
         <p id="transcription-configuration" class="muted" hidden></p>
         <p id="transcription-provider-note" class="muted">Choose a transcription provider. Processing continues when you leave this page.</p>
-        <button id="transcription-submit" type="submit" disabled>Get transcription</button>
-        <a id="transcription-settings" href="#settings" hidden>Configure Deepgram in Settings</a>
-        <p id="transcription-feedback" role="status" aria-live="polite"></p>
       </form>
+      <div class="transcription-action">
+        <button id="transcription-submit" type="submit" form="transcription-form" disabled>Get transcription</button>
+        <p id="transcription-status" class="muted" role="status" aria-live="polite"></p>
+        <a id="transcription-settings" href="#settings" hidden>Configure Deepgram in Settings</a>
+      </div>
+      <p id="transcription-feedback" role="status" aria-live="polite"></p>
       <div id="transcript-result" class="transcript-result"></div>
     </section>
     <section id="meeting-panel-summary" role="tabpanel" aria-labelledby="meeting-tab-summary" hidden>
@@ -207,7 +225,7 @@
                 </div>
                 <div id="schedule-summary-effort-field" hidden>
                   <label for="schedule-summary-effort">Reasoning effort</label>
-                  <select id="schedule-summary-effort"><option value="default">Model default</option></select>
+                  <select class="select-compact" id="schedule-summary-effort"><option value="default">Model default</option></select>
                 </div>
                 <p id="schedule-ai-provider" class="muted" role="status">Uses the provider and model saved in AI settings.</p>
                 <a class="summary-settings-link" href="#settings/ai">Manage AI settings</a>
@@ -253,7 +271,7 @@
       <label for="zoom-password">Zoom password</label><input id="zoom-password" type="password" maxlength="1024" autocomplete="current-password" aria-describedby="zoom-password-help" required />
       <p id="zoom-password-help" class="muted">Enter the Zoom password for this account.</p>
       <p class="muted">Your password and verified session are encrypted on this server. If the session expires, the app tries to sign in automatically once before reconnecting to the meeting. Zoom verification codes or CAPTCHA require sign-in here. Disconnect removes the saved credentials.</p>
-      <div class="actions"><button id="zoom-connect" type="submit" disabled>Connect</button><button id="zoom-check" class="secondary" type="button" hidden>Check connection</button><button id="zoom-disconnect" class="secondary" type="button" hidden>Disconnect</button><button id="zoom-cancel" class="secondary" type="button" hidden>Cancel sign-in</button><button id="zoom-browser-open" class="secondary" type="button" hidden>Continue in browser</button><button id="zoom-reload" class="secondary" type="button" hidden>Retry loading</button></div>
+      <div class="actions"><button id="zoom-connect" type="submit" disabled>Connect</button><button id="zoom-check" class="secondary" type="button" hidden>Check connection</button><button id="zoom-disconnect" class="danger" type="button" hidden>Disconnect</button><button id="zoom-cancel" class="secondary" type="button" hidden>Cancel sign-in</button><button id="zoom-browser-open" class="secondary" type="button" hidden>Continue in browser</button><button id="zoom-reload" class="secondary" type="button" hidden>Retry loading</button></div>
       <p id="zoom-feedback" role="status" aria-live="polite"></p>
     </form>
     <form id="deepgram-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="deepgram-title" hidden>
@@ -264,10 +282,10 @@
       <div class="key-entry"><input id="deepgram-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="deepgram-help" /><button id="deepgram-toggle" class="secondary" type="button" aria-controls="deepgram-key" aria-pressed="false">Show key</button></div>
       <p id="deepgram-help" class="muted">Keys are encrypted on this server. Leave the field empty to check the saved key. Checking a new key does not save it or send recordings.</p>
       <label for="deepgram-language">Transcription language</label>
-      <select id="deepgram-language" disabled></select>
+      <select class="select-compact" id="deepgram-language" disabled></select>
       <label class="automation-toggle"><input id="deepgram-diarize" type="checkbox" role="switch" aria-describedby="deepgram-diarize-help" disabled /> Speaker diarization</label>
       <p id="deepgram-diarize-help" class="muted">Identify different speakers in the transcript.</p>
-      <div class="actions"><button id="deepgram-save" type="submit" disabled>Save key</button><button id="deepgram-check" class="secondary" type="button" disabled>Check connection</button><button id="deepgram-remove" class="secondary" type="button" disabled>Remove key</button></div>
+      <div class="actions"><button id="deepgram-save" type="submit" disabled>Save key</button><button id="deepgram-check" class="secondary" type="button" disabled>Check connection</button><button id="deepgram-remove" class="danger" type="button" disabled>Remove key</button></div>
       <p id="deepgram-feedback" role="status" aria-live="polite"></p>
     </form>
     <form id="whisper-form" class="settings-form integration-settings settings-card" data-settings-section="transcription" aria-labelledby="whisper-title" hidden>
@@ -278,7 +296,7 @@
       <p id="whisper-help" class="muted">Enter the address Meeting Assistant can use to reach whisper.cpp. If Meeting Assistant runs in Docker Desktop and Whisper runs directly on the same computer, use the Docker Desktop address.</p>
       <p id="whisper-loopback" class="muted" role="status" hidden>If Meeting Assistant runs in Docker, this address points to the app container itself. Use the Docker Desktop address to reach Whisper on the host computer.</p>
       <label for="whisper-language">Transcription language</label>
-      <select id="whisper-language" aria-describedby="whisper-language-help" disabled></select>
+      <select class="select-compact" id="whisper-language" aria-describedby="whisper-language-help" disabled></select>
       <p id="whisper-language-help" class="muted">Select the expected language or let Whisper detect it automatically.</p>
       <div class="actions">
         <button id="whisper-preset" class="secondary" type="button" disabled>Use Docker Desktop address</button>
@@ -364,7 +382,7 @@
         <p id="storage-preview-error" role="status"></p>
         <div class="actions">
           <button type="button" class="secondary" id="storage-preview-cancel" autofocus>Cancel</button>
-          <button type="button" id="storage-preview-confirm"></button>
+          <button type="button" id="storage-preview-confirm" class="danger"></button>
         </div>
       </dialog>
     </section>
@@ -411,9 +429,9 @@
           <label for="ai-openai-model">OpenAI model ID</label>
           <input id="ai-openai-model" list="ai-openai-models" maxlength="128" required autocomplete="off" spellcheck="false" disabled />
           <datalist id="ai-openai-models"></datalist>
-          <label for="ai-openai-effort">OpenAI reasoning effort</label><select id="ai-openai-effort" aria-describedby="ai-openai-effort-help" disabled></select>
+          <label for="ai-openai-effort">OpenAI reasoning effort</label><select class="select-compact" id="ai-openai-effort" aria-describedby="ai-openai-effort-help" disabled></select>
           <p id="ai-openai-effort-help" class="muted">GPT-4.1 requires Model default. GPT-5 supports Low, Medium and High. Saving does not change the summary provider.</p>
-          <div class="actions"><button id="ai-openai-save" type="submit" disabled>Save OpenAI settings</button><button id="ai-openai-check" class="secondary" type="button" disabled>Check connection</button><button id="ai-openai-remove" class="secondary" type="button" disabled>Remove key</button></div>
+          <div class="actions"><button id="ai-openai-save" type="submit" disabled>Save OpenAI settings</button><button id="ai-openai-check" class="secondary" type="button" disabled>Check connection</button><button id="ai-openai-remove" class="danger" type="button" disabled>Remove key</button></div>
           <p id="ai-openai-feedback" role="status" aria-live="polite"></p>
           <p class="muted"><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Get OpenAI API key</a></p>
         </form>
@@ -429,9 +447,9 @@
           <label for="ai-zai-model">z.ai model ID</label>
           <input id="ai-zai-model" list="ai-zai-models" maxlength="128" required autocomplete="off" spellcheck="false" disabled />
           <datalist id="ai-zai-models"></datalist>
-          <label for="ai-zai-effort">z.ai reasoning effort</label><select id="ai-zai-effort" aria-describedby="ai-zai-effort-help" disabled></select>
+          <label for="ai-zai-effort">z.ai reasoning effort</label><select class="select-compact" id="ai-zai-effort" aria-describedby="ai-zai-effort-help" disabled></select>
           <p id="ai-zai-effort-help" class="muted">GLM-4.7 and GLM-5 through GLM-5.2 support Model default or High (thinking enabled). GLM-5.3 supports Low, High and Max. Saving does not change the summary provider.</p>
-          <div class="actions"><button id="ai-zai-save" type="submit" disabled>Save z.ai settings</button><button id="ai-zai-check" class="secondary" type="button" disabled>Check connection</button><button id="ai-zai-remove" class="secondary" type="button" disabled>Remove key</button></div>
+          <div class="actions"><button id="ai-zai-save" type="submit" disabled>Save z.ai settings</button><button id="ai-zai-check" class="secondary" type="button" disabled>Check connection</button><button id="ai-zai-remove" class="danger" type="button" disabled>Remove key</button></div>
           <p id="ai-zai-feedback" role="status" aria-live="polite"></p>
           <p class="muted"><a href="https://z.ai/manage-apikey/apikey-list" target="_blank" rel="noopener noreferrer">Get z.ai API key</a></p>
         </form>
@@ -478,7 +496,7 @@
             </div>
             <div class="actions">
               <button class="secondary" type="button" data-action="edit">Edit</button>
-              <button class="secondary" type="button" data-action="remove">Remove</button>
+              <button class="danger" type="button" data-action="remove">Remove</button>
             </div>
           </li>
         </template>

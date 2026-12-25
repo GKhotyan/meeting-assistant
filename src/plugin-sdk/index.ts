@@ -5,3 +5,5 @@ export * from './events';
 export * from './hooks';
 export * from './ui';
 export * from './automation';
+export * from './jira-project-reader';
+export * from './jira-analytics-storage';

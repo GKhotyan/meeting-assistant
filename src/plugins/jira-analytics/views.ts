@@ -1,0 +1,97 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import { AnalyticsError, PluginRouteConflict } from '../../plugin-sdk';
+import { isJiraId, type TimeRange } from './model';
+import type { AnalyticsJobs } from './jobs';
+import type { QueryResult, Version } from './query';
+
+const secret = randomBytes(32);
+export function revision(...parts: unknown[]) {
+    return createHmac('sha256', secret).update(JSON.stringify(parts)).digest('base64url');
+}
+
+export function requireValid(condition: unknown): asserts condition {
+    if (!condition) throw new PluginRouteConflict('Invalid Analytics selection. Review your settings.');
+}
+
+export function current(condition: unknown): asserts condition {
+    if (!condition) throw new AnalyticsError('stale');
+}
+
+export type Input = Record<string, unknown>;
+export function fields(value: unknown, keys: string[]): asserts value is Input {
+    requireValid(value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).every(key => keys.includes(key)));
+}
+
+export function cursor(value: unknown) {
+    if (value === undefined) return;
+    requireValid(typeof value === 'string' && /^[1-9]\d{0,8}$/.test(value));
+    return Number(value);
+}
+
+export function timeRange(input: Input) {
+    const instant = (value: unknown) => {
+        requireValid(typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
+            Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value);
+        return Date.parse(value);
+    };
+    const startMs = instant(input.start), endMs = instant(input.end);
+    requireValid(startMs < endMs);
+    return { startMs, endMs };
+}
+
+export function criteria(id: string, version: Version) {
+    return revision(id, version.bindingRevision, version.accessRevision, version.preferencesRevision, version.snapshotRevision);
+}
+
+// Only the first points request accepts a state revision. Subsequent pages and issue
+// reads require the exact, server-signed interval returned with those points.
+function viewToken(base: string, range: TimeRange, saved: boolean) {
+    const key = [range.startMs, range.endMs, Number(saved)].join('.');
+    return key + '.' + revision(base, key);
+}
+
+type Available = Extract<QueryResult, { status: 'available' }>;
+export function savedCriteria(id: string, result: Available) {
+    return viewToken(criteria(id, result.version), result.coverage, true);
+}
+
+export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal, input: Input, issue: boolean) {
+    const scope = jobs.local(id);
+    const { state, binding, preferences } = scope.storage.context('start');
+    const { snapshotRevision, criteriaRevision, view, issueId } = input;
+    requireValid(typeof snapshotRevision === 'string' && typeof criteriaRevision === 'string');
+    current(state && !state.checking && !state.restricted);
+    const version: Version = { snapshotRevision, bindingRevision: binding.revision, accessRevision: state.revision,
+        preferencesRevision: preferences?.revision ?? null };
+    const base = criteria(id, version);
+    const offset = cursor(input.cursor);
+    const [start, end, flag] = criteriaRevision.split('.');
+    const range = issue ? { startMs: Number(start), endMs: Number(end) } : timeRange(input);
+    const savedCompletion = flag === '1';
+    const token = viewToken(base, range, savedCompletion);
+    current(criteriaRevision === token || !issue && !offset && criteriaRevision === base);
+    version.criteria = range.startMs + '/' + range.endMs + (savedCompletion ? '/saved' : '');
+    const common = { range, version, cursor: offset, savedCompletion };
+    const response = { snapshotRevision, criteriaRevision: token };
+    if (issue) {
+        requireValid(isJiraId(issueId) && (view === 'detail' || view === 'card' && !offset));
+        const result = await scope.query({ kind: 'issue', issueId, ...common }, signal);
+        current(result.status === 'issue');
+        const { key, summary, type, priority, point, byStatus, createdMs, firstWorkMs, reopenCount, url, intervals } = result.issue;
+        const card = { ...response, issueId, key, summary, type, priority, byStatus, totalMs: point.cycleMs };
+        if (view === 'card') return card;
+        return { ...card, createdMs, firstWorkMs, completedMs: point.completionMs, reopenCount, url,
+            intervals: intervals.items.map(item => ({ ...item, reason: item.included ? 'included' :
+                item.startMs >= point.completionMs ? 'after-completion' : 'status-not-selected' })),
+            nextCursor: intervals.nextCursor };
+    }
+    const result = await scope.query({ kind: 'points', ...common }, signal);
+    if (result.status === 'coverage') return { ...response, coverage: result.coverage };
+    if (result.status === 'no-working-statuses') return { ...response, status: result.status };
+    current(result.status === 'points');
+    return { ...response, coverage: result.coverage, excludedByReason: result.excluded,
+        settings: result.settings, nextCursor: result.nextCursor,
+        items: result.items.map(p => [p.issueId, p.completionMs, p.cycleMs, p.typeId,
+            p.priorityId === undefined ? 'unknown' : p.priorityId, p.resolutionId === undefined ? 'unknown' : p.resolutionId]) };
+}

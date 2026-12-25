@@ -1,3 +1,16 @@
+const meetingDateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+function setMeetingTime(element, value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) {
+    element.textContent = '';
+    element.removeAttribute('datetime');
+    return false;
+  }
+  element.dateTime = value;
+  element.textContent = meetingDateTimeFormat.format(date);
+  return true;
+}
+
 const ScheduleAutomation = (() => {
   const element = id => document.getElementById(id);
   const enabled = element('automation-enabled');
@@ -7,6 +20,82 @@ const ScheduleAutomation = (() => {
   const feedback = element('automation-feedback');
   let steps = [], catalog = [], request, loaded = false, original;
   const label = id => id.replace(/^core:/, '').replace(':', ' / ').replaceAll('-', ' ');
+  const runStates = {
+    planned: 'Planned', not_started: 'Not started', queued: 'Queued', running: 'Running',
+    completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted',
+  };
+  const savedStepTitles = {
+    'core:deepgram': 'Deepgram transcription',
+    'core:summary': 'Generate summary',
+    'screen-ocr:analyze': 'Screen OCR',
+    'ai-screen-analysis:analyze': 'AI Screen Analysis',
+    'jira:issues': 'Fetch Jira issues from screenshots',
+    'outgoing-webhooks:send': 'Send summary to n8n',
+  };
+  const savedChoiceTitles = {
+    'jira-issue-timeline': 'Jira issue timeline',
+    'jira-issue-keys': 'Extract Jira issue keys',
+  };
+  let historyKey;
+
+  function runStepTitle(id, choice) {
+    const descriptor = catalog.find(item => item.id === id);
+    const title = descriptor?.title ?? savedStepTitles[id] ?? label(id);
+    if (!choice) return title;
+    const scenario = descriptor?.choices?.find(item => item.id === choice)?.title ?? savedChoiceTitles[choice] ?? label(choice);
+    return title + ' (' + scenario + ')';
+  }
+
+  function appendTime(parent, prefix, value) {
+    const time = document.createElement('time');
+    if (!setMeetingTime(time, value)) return;
+    const line = document.createElement('span');
+    line.append(prefix + ' ', time);
+    parent.append(line);
+  }
+
+  function runStepRow(step, expanded) {
+    const row = document.createElement('li');
+    const heading = document.createElement('div');
+    heading.className = 'automation-step-heading';
+    const title = document.createElement('strong');
+    title.textContent = runStepTitle(step.id, step.choice);
+    const badge = document.createElement('span');
+    badge.className = 'meeting-state';
+    badge.dataset.status = step.status;
+    badge.textContent = runStates[step.status];
+    heading.append(title, badge);
+    const timing = document.createElement('div');
+    timing.className = 'automation-step-timing muted';
+    appendTime(timing, 'Started', step.startedAt);
+    appendTime(timing, 'Ended', step.endedAt);
+    row.append(heading, timing);
+
+    const fields = [
+      ['Provider', step.provider], ['Model', step.model], ['Reasoning effort', step.effort],
+      ['Language', step.language],
+      ['Speaker diarization', typeof step.diarize === 'boolean' ? (step.diarize ? 'Enabled' : 'Disabled') : ''],
+      ['Instructions version', step.instructionsRevision?.slice(0, 12)],
+      ['Step ID', step.id], ['Scenario ID', step.choice],
+    ].filter(([, value]) => value);
+    const details = document.createElement('details');
+    details.className = 'automation-step-technical';
+    details.open = expanded;
+    const disclosure = document.createElement('summary');
+    disclosure.textContent = 'Technical details';
+    const metadata = document.createElement('dl');
+    for (const [name, value] of fields) {
+      const term = document.createElement('dt');
+      const description = document.createElement('dd');
+      term.textContent = name;
+      description.textContent = value;
+      metadata.append(term, description);
+    }
+    details.append(disclosure, metadata);
+    row.append(details);
+    return row;
+  }
+
   const action = (name, description, listener) => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -133,27 +222,38 @@ const ScheduleAutomation = (() => {
     renderRun(run) {
       const status = element('meeting-automation');
       const history = element('automation-history');
-      history.hidden = !run?.steps;
+      history.hidden = !run?.steps?.length;
       if (history.hidden) history.open = false;
       status.hidden = !run;
-      if (!run) return;
-      const labels = { planned: 'Planned', not_started: 'Not started', queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted' };
-      const message = 'Automation · ' + labels[run.status] + (run.currentStep ? ' · ' + label(run.currentStep) : '') +
-        (run.error ? ' · ' + run.error : '');
+      if (!run) {
+        historyKey = undefined;
+        history.querySelector('ol').replaceChildren();
+        return;
+      }
+
+      const problemStep = run.steps?.find(step => ['failed', 'interrupted'].includes(step.status));
+      const current = problemStep?.id ?? run.currentStep;
+      const choice = problemStep?.choice ?? run.steps?.find(step => step.id === current)?.choice;
+      const message = ['Automation', runStates[run.status], current && runStepTitle(current, choice), run.error]
+        .filter(Boolean).join(' · ');
       if (status.textContent !== message) status.textContent = message;
       status.classList.toggle('error', ['failed', 'interrupted', 'not_started'].includes(run.status));
-      if (run.steps) {
-        history.querySelector('p').textContent = ['Planned ' + new Date(run.plannedAt).toLocaleString(),
-          run.scheduleRevision && 'Schedule version ' + run.scheduleRevision.slice(0, 12)].filter(Boolean).join(' · ');
-        history.querySelector('ol').replaceChildren(...run.steps.map(step => {
-          const item = document.createElement('li');
-          item.textContent = [label(step.id), step.choice, labels[step.status], step.provider, step.model,
-            step.effort, step.language, step.instructionsRevision && 'Instructions ' + step.instructionsRevision.slice(0, 12),
-            step.startedAt && new Date(step.startedAt).toLocaleString(),
-            step.endedAt && new Date(step.endedAt).toLocaleString()].filter(Boolean).join(' · ');
-          return item;
-        }));
+      if (history.hidden) return;
+
+      const key = JSON.stringify([run.plannedAt, run.scheduleRevision, run.steps]);
+      if (key === historyKey) return;
+      historyKey = key;
+      const planned = element('automation-planned');
+      planned.replaceChildren();
+      appendTime(planned, 'Planned', run.plannedAt);
+      if (run.scheduleRevision) {
+        const revision = document.createElement('span');
+        revision.textContent = 'Schedule version ' + run.scheduleRevision.slice(0, 12);
+        planned.append(revision);
       }
+      const rows = history.querySelector('ol');
+      rows.replaceChildren(...run.steps.map((step, index) =>
+        runStepRow(step, !!rows.children[index]?.querySelector('details[open]'))));
     },
   };
 })();

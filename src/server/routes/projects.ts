@@ -17,6 +17,44 @@ export async function projectsRoutes({ path, req, res, url, body, json, controll
         else throw new AppError(405, 'Method not allowed');
         return true;
     }
+    const plugin = /^\/api\/projects\/([a-zA-Z0-9-]+)\/plugins\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)$/.exec(path);
+    if (plugin) {
+        const [, projectId, pluginId, endpoint] = plugin;
+        projects.get(projectId);
+        const metadata = plugins.routeMetadata(pluginId, endpoint);
+        if (metadata.scope !== 'project')
+            throw new AppError(404, 'Plugin endpoint not found');
+        const method = req.method;
+        if (method !== 'GET' && method !== 'POST' && method !== 'PUT')
+            throw new AppError(405, 'Method not allowed');
+        const readInput = async () => {
+            const query = Object.fromEntries(url.searchParams);
+            const keys = Object.keys(query);
+            if (keys.length !== url.searchParams.size || keys.some(key => method !== 'GET' || !metadata.queryKeys?.includes(key)))
+                throw new AppError(400, 'Unexpected or repeated query parameter');
+            if (method === 'GET') return keys.length ? query : undefined;
+            const input = await body();
+            if (!input || typeof input !== 'object' || Array.isArray(input))
+                throw new AppError(400, 'Expected a JSON object');
+            if (Object.hasOwn(input, 'projectId'))
+                throw new AppError(400, 'Use only the project ID in the path');
+            projects.get(projectId);
+            return input;
+        };
+        const abort = new AbortController();
+        const disconnect = () => { if (!res.writableFinished) abort.abort(); };
+        res.once('close', disconnect);
+        if (res.destroyed) disconnect();
+        try {
+            const result = await plugins.routeProject(pluginId, endpoint, projectId, method, readInput, abort.signal);
+            if (!abort.signal.aborted) json(200, result);
+        } catch (error) {
+            if (!abort.signal.aborted) throw error;
+        } finally {
+            res.off('close', disconnect);
+        }
+        return true;
+    }
     const jira = /^\/api\/projects\/([a-zA-Z0-9-]+)\/jira(\/statuses)?$/.exec(path);
     if (jira) {
         const [, projectId, statuses] = jira;

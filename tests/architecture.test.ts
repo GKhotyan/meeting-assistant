@@ -5,6 +5,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import type { PluginManifest } from '../src/plugin-sdk';
+import * as jiraHost from '../src/plugins/jira';
 import { createBuiltInPlugins } from '../src/plugins';
 
 const root = resolve('.');
@@ -177,6 +178,14 @@ test('module boundaries and import cycles include CommonJS, TypeScript and brows
         graph.set(file, edges);
     }
 
+    const jiraEntry = join(pluginsDir, 'jira/index.ts');
+    const jiraModules = new Set(['index.ts', 'client.ts', 'project.ts'].map(name => join(pluginsDir, 'jira', name)));
+    for (const file of jiraModules) {
+        for (const dep of graph.get(file) ?? [])
+            assert.ok(jiraModules.has(dep) || dep.startsWith(join(root, 'src/plugin-sdk') + sep),
+                `${jiraEntry} must remain independent of Jira lifecycle and meeting workflows: ${dep}`);
+    }
+
     const active = new Set<string>();
     const done = new Set<string>();
     function check(file: string, path: string[]) {
@@ -202,6 +211,10 @@ function assertBoundary(file: string, dependency: string) {
         assert.ok(dependency.startsWith('src/plugin-sdk/') || dependency.startsWith('src/plugins/' + own + '/'),
             `${file} imports internals: ${dependency}`);
     }
+    if (name.startsWith('server/') && dep.startsWith('plugins/jira/'))
+        assert.equal(dep, 'plugins/jira/index.ts', `${file} must use the public Jira entry point`);
+    if (name === 'server/jira-project-reader.ts')
+        assert.ok(dep === 'plugins/jira/index.ts' || dep.startsWith('plugin-sdk/'), `${file} imports forbidden ${dependency}`);
     if (name.startsWith('server/') && dep.startsWith('plugins/screen-ocr/'))
         assert.equal(dep, 'plugins/screen-ocr/index.ts', `${file} must use the public Screen OCR entry point`);
     if (name.startsWith('server/') && dep.startsWith('plugins/ai-screen-analysis/'))
@@ -213,3 +226,11 @@ function assertBoundary(file: string, dependency: string) {
     if (sttProvider && sttDependency)
         assert.equal(sttProvider[1], sttDependency[1], `${file} imports another STT provider: ${dependency}`);
 }
+
+test('Jira host integration exposes only stateless read helpers and excludes lifecycle dependencies', () => {
+    assert.deepEqual(Object.keys(jiraHost).sort(), ['jiraRedactor', 'parseConnection', 'readJiraProjectLinkV1', 'requestJiraRead']);
+    assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/jira/client.ts'));
+    assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/index.ts'));
+    assert.throws(() => assertBoundary('src/plugins/another/backend.ts', 'src/plugins/jira/index.ts'));
+    assert.throws(() => assertBoundary('src/plugin-sdk/jira-project-reader.ts', 'src/plugins/jira/index.ts'));
+});

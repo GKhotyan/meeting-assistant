@@ -153,6 +153,7 @@ export function createApp(
         "/plugins/transcript-statistics.js": "plugins/transcript-statistics.js",
         "/plugins/screen-ocr.js": "plugins/screen-ocr.js",
         "/plugins/ai-screen-analysis.js": "plugins/ai-screen-analysis.js",
+        "/plugins/jira-analytics.js": "plugins/jira-analytics.js",
         "/plugins/jira.js": "plugins/jira.js",
         "/plugins/outgoing-webhooks.js": "plugins/outgoing-webhooks.js",
         "/screen-ocr-setup.html": "screen-ocr-setup.html",

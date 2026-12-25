@@ -13,9 +13,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const preferences = {
   deepgram:{language:'en',diarize:true}, whisper:{language:'auto',diarize:false}, gigaam:{language:'ru',diarize:false}
  };
- const destinations=()=>session.files.flatMap(file=>Object.entries(preferences).map(([provider, options])=>({
-   provider,audioFileId:file.id,endpoint:'https://fixture.invalid',formVersion:provider, ...options
- })));
+ const destinations=()=>session.files.filter(file=>file.kind==='audio'&&file.status==='ready')
+  .flatMap(file=>Object.entries(preferences).map(([provider, options])=>({
+   provider,audioFileId:file.id,endpoint:'https://fixture.invalid',
+   formVersion:file.id==='audio'?provider:provider+':'+file.id, ...options
+  })));
 
  const transcript={audioFileId:'audio',audioFile:'audio.webm',language:'ru',diarize:true,model:'nova-3',createdAt:'2026-11-17T09:00:00Z',text:'Привет <script>команда</script>',segments:[{start:1.2,end:3,text:'Привет <script>команда</script>',speaker:0}]};
  const wav=Buffer.alloc(80044);wav.write('RIFF');wav.writeUInt32LE(80036,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(80000,40);
@@ -66,6 +68,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.getByRole('tab',{name:'Transcription',exact:true}).click();
   await page.locator('#transcription-configuration').filter({hasText:'Language: English · Speaker diarization: Enabled'}).waitFor();
   assert.equal(await page.locator('#transcription-language, #transcription-diarize').count(),0);
+  assert.equal(await page.locator('#transcription-file').isHidden(),true);
+  assert.equal(await page.locator('#transcription-file').inputValue(),'audio');
+  const action = await page.locator('#transcription-submit').boundingBox();
+  const status = await page.locator('#transcription-status').boundingBox();
+  assert.ok(status.x >= action.x + action.width && status.y >= action.y && status.y < action.y + action.height);
   await page.getByLabel('Provider',{exact:true}).selectOption('whisper');
   assert.equal(await page.locator('#transcription-configuration').textContent(),'Language: Auto-detect');
   await page.evaluate(()=>MeetingView.refresh());
@@ -100,15 +107,21 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await page.getByLabel('Audio file',{exact:true}).selectOption('second');
   await page.evaluate(()=>MeetingView.refresh());
   assert.match(await page.locator('#meeting-audio').getAttribute('src'),/files\/second/);
+  state = { ...state, options: { audioFileId:'second', provider:'deepgram', ...preferences.deepgram } };
+  await page.reload();
+  await page.getByLabel('Audio file',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Audio file',{exact:true}).inputValue(),'second');
   fail=true;
   await page.getByRole('button',{name:'Transcribe again',exact:true}).click();
   await page.locator('#transcription-feedback').filter({hasText:'Another transcription'}).waitFor();
+  assert.deepEqual(submissions.at(-1),{formVersion:'deepgram:second',provider:'deepgram',audioFileId:'second'});
   assert.equal(await page.locator('.transcript-segment').getByText('Привет <script>команда</script>',{exact:true}).isVisible(),true);
   fail=false;state={status:'failed',error:'Deepgram did not accept the API key.',transcript};
   await page.evaluate(()=>MeetingView.refresh());
   await page.locator('#transcription-status').filter({hasText:'Deepgram did not accept'}).waitFor();
   await page.getByRole('button',{name:'Retry transcription',exact:true}).click();
   await page.getByText('Transcribing audio…',{exact:true}).waitFor();
+  assert.deepEqual(submissions.at(-1),{formVersion:'deepgram:second',provider:'deepgram',audioFileId:'second'});
   state={status:'completed',transcript};await page.evaluate(()=>MeetingView.refresh());
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -186,6 +199,23 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   assert.equal(await page.getByLabel('Provider',{exact:true}).inputValue(),'gigaam');
   assert.match(await page.locator('#transcript-result').innerText(),/gigaam-v3-e2e-rnnt/);
   assert.equal(await page.getByText('Speaker 1',{exact:true}).count(),0);
+  // A file that has yet to finalize and a screen recording are both ineligible.
+  const sentBeforeNoAudio = submissions.length;
+  session.files = [
+   {id:'pending',name:'audio.partial.webm',kind:'audio',status:'pending',bytes:80044},
+   {id:'screen',name:'screen.mp4',kind:'screen',status:'ready',bytes:80044},
+  ];
+  await page.evaluate(()=>MeetingView.refresh());
+  await page.getByText('No finalized audio file is available for transcription.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#transcription-file').isHidden(),true);
+  assert.equal(await page.locator('#transcription-submit').isDisabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Play from 00:01',exact:true}).isDisabled(),true);
+  assert.equal(await page.locator('.transcript-segment').getByText(transcript.text,{exact:true}).isVisible(),true);
+  state = {status:'idle'};
+  await page.evaluate(()=>MeetingView.refresh());
+  assert.equal(await page.getByRole('button',{name:'Get transcription',exact:true}).isDisabled(),true);
+  assert.equal(await page.locator('#transcript-result').isHidden(),true);
+  assert.equal(submissions.length,sentBeforeNoAudio);
   assert.deepEqual(errors,[]);
   console.log('TRANSCRIPTION_UI_PASS: navigation, no automatic uploads, options, background, result, seek, retry, reload/back, stale response, mobile, GigaAM settings and transcription');
  }catch(error){console.error('Page errors:',errors);await page.screenshot({path:'/tmp/transcription-failure.png',fullPage:true});console.error(await page.locator('#panel-meeting').innerText());throw error;}finally{await browser.close();}
