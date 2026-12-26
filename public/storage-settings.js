@@ -116,7 +116,6 @@
       : "This permanently deletes the listed recording media. The meeting and its saved results remain.";
     get("storage-preview-error").textContent = "";
     confirm.textContent = scheduled ? "Save automatic cleanup" : "Delete " + count(preview.files, "file");
-    confirm.classList.toggle("stop-button", !scheduled);
     confirm.hidden = !scheduled && !preview.files;
     cancel.textContent = confirm.hidden ? "Close" : "Cancel";
     onConfirm = action;

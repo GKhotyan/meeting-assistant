@@ -6,12 +6,15 @@ import { issuesKey } from './jira/meeting-issues';
 import { draftKey } from './jira/issue-updates';
 import { createScreenOcr } from './screen-ocr/backend';
 import { createAiScreenAnalysis } from './ai-screen-analysis/backend';
+import { createJiraAnalytics, type AnalyticsPorts } from './jira-analytics/backend';
 import { createJira } from './jira/backend';
 import { createOutgoingWebhooks } from './outgoing-webhooks/backend';
 export { jiraSummaryFormatting } from './jira/summary-additions';
 
-export const createBuiltInPlugins = (jiraFetch?: typeof fetch, onActivity?: (id: string, busy: boolean) => void) => [
+export const createBuiltInPlugins = (jiraFetch?: typeof fetch, onActivity?: (id: string, busy: boolean) => void,
+    analytics?: () => AnalyticsPorts) => [
     transcriptStatistics, createScreenOcr(onActivity), createAiScreenAnalysis(onActivity), createJira(jiraFetch, onActivity), createOutgoingWebhooks(onActivity),
+    createJiraAnalytics(analytics),
 ];
 
 // Static ownership index, independent of activation, credentials and readable source reports.

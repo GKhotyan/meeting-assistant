@@ -12,16 +12,34 @@ export function syncDirectory(directory: string) {
 // in-memory claims or proceed with the external action in this case.
 export class PublishedWriteError extends Error {}
 
+export function publishJsonFile(temporary: string, path: string) {
+    checkTarget(path);
+    const prepared = lstatSync(temporary);
+    if (!prepared.isFile() || prepared.nlink !== 1) throw Error('Unsafe storage file');
+    renameSync(temporary, path);
+}
+
+function checkTarget(path: string) {
+    const previous = lstatSync(path, { throwIfNoEntry: false });
+    if (previous && (!previous.isFile() || previous.nlink !== 1)) throw Error('Unsafe storage file');
+}
+
 export function writeJsonAtomic(path: string, value: unknown, options: {
     compact?: boolean;
     maxBytes?: number;
     durable?: boolean;
+    /** Synchronously commit a prepared file under the host's final admission guard. */
+    publish?: (temporary: string, path: string) => void;
+    checkSpace?: (bytes: number) => void;
 } = {}) {
     const text = JSON.stringify(value, null, options.compact ? undefined : 2);
-    if (text === undefined || (options.maxBytes !== undefined && Buffer.byteLength(text) > options.maxBytes))
-        throw Error('Stored data exceeds limit');
-    const previous = lstatSync(path, { throwIfNoEntry: false });
-    if (previous && (!previous.isFile() || previous.nlink !== 1)) throw Error('Unsafe storage file');
+    if (text === undefined) throw Error('Stored data exceeds limit');
+    if (options.maxBytes !== undefined || options.checkSpace) {
+        const bytes = Buffer.byteLength(text);
+        if (options.maxBytes !== undefined && bytes > options.maxBytes) throw Error('Stored data exceeds limit');
+        options.checkSpace?.(bytes);
+    }
+    checkTarget(path);
 
     const temporary = path + '.' + randomUUID() + '.tmp';
     const fd = openSync(temporary, 'wx', 0o600);
@@ -32,7 +50,7 @@ export function writeJsonAtomic(path: string, value: unknown, options: {
         } finally {
             closeSync(fd);
         }
-        renameSync(temporary, path);
+        (options.publish ?? renameSync)(temporary, path);
     } catch (error) {
         try { unlinkSync(temporary); } catch { /* Preserve the original storage error. */ }
         throw error;

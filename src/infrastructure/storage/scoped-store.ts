@@ -1,8 +1,9 @@
 import { unlinkSync, mkdirSync, lstatSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readJsonFile } from '../../core/read-file';
-import { syncDirectory, writeJsonAtomic } from '../../core/write-json';
+import { PublishedWriteError, publishJsonFile, syncDirectory, writeJsonAtomic } from '../../core/write-json';
 
+export const analyticsSnapshotBytes = 64 * 1024 * 1024;
 const maxBytes = 1024 * 1024;
 // Only the lowercase UUIDv4 suffix produced by writeJsonAtomic.
 const temporaryName = /^(.+\.json)\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
@@ -60,13 +61,39 @@ export class ScopedStore {
             }
         }
     }
+    /** Host only. Keep the larger limit confined to this one filename family. */
+    analyticsSnapshot(namespace: string) {
+        if (!/^[a-f0-9]{64}$/.test(namespace)) throw Error('Unsafe namespace');
+        const parts = ['plugins', 'jira-analytics', 'snapshot-' + namespace + '.json'];
+        return {
+            stat: () => lstatSync(this.path(parts), { bigint: true, throwIfNoEntry: false }),
+            read: () => readJsonFile(this.path(parts), analyticsSnapshotBytes),
+            replace: (value: unknown, checkSpace: (bytes: number) => void, publish: (name: string) => void) =>
+                this.save(parts, value, true, analyticsSnapshotBytes, checkSpace, temporary => publish(basename(temporary))),
+            publish: (name: string) => {
+                if (temporaryName.exec(name)?.[1] !== parts[2]) throw Error('Invalid temporary file');
+                publishJsonFile(this.path([...parts.slice(0, -1), name]), this.path(parts));
+            },
+        };
+    }
     write(parts: string[], value: unknown, durable = false) {
+        this.save(parts, value, durable, maxBytes);
+    }
+    private save(parts: string[], value: unknown, durable: boolean, limit: number,
+        checkSpace?: (bytes: number) => void, publish?: (temporary: string) => void) {
         for (let i = 1; i < parts.length; i++) {
             const dir = this.path(parts.slice(0, i));
             mkdirSync(dir, { recursive: true, mode: 0o700 });
         }
-        writeJsonAtomic(this.path(parts), value, { compact: true, maxBytes, durable });
+        writeJsonAtomic(this.path(parts), value, { compact: true, maxBytes: limit, durable, checkSpace, publish });
         // Persist the directory entries for the plugin namespace too, including on retry.
-        if (durable) for (let i = parts.length - 2; i >= 0; i--) syncDirectory(this.path(parts.slice(0, i)));
+        if (durable) {
+            try {
+                for (let i = parts.length - 2; i >= 0; i--) syncDirectory(this.path(parts.slice(0, i)));
+            } catch (error) {
+                if (publish) throw new PublishedWriteError('Could not confirm storage durability.');
+                throw error;
+            }
+        }
     }
 }

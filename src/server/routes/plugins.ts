@@ -38,6 +38,8 @@ export async function pluginRoutes({ path, method, url, body, json, plugins, aut
     }
     else {
         const { scope, acceptsPostInput } = plugins.routeMetadata(id, endpoint);
+        if (scope === 'project')
+            throw new AppError(404, 'Plugin endpoint not found');
         if (method !== 'GET' && method !== 'POST' && !(scope === 'settings' && method === 'PUT'))
             throw new AppError(405, 'Method not allowed');
         const ids = url.searchParams.getAll('meetingId');

@@ -30,7 +30,17 @@ export interface SettingsPluginRoute {
     timeoutMs?: number;
     handle(context: PluginContext, input: unknown, signal: AbortSignal): unknown | Promise<unknown>;
 }
-export type PluginRoute = MeetingPluginRoute | SettingsPluginRoute;
+export interface ProjectPluginRoute {
+    scope: 'project';
+    path: string;
+    method: 'GET' | 'POST' | 'PUT';
+    timeoutMs?: number;
+    /** GET only. The host rejects undeclared, repeated and reserved query keys. */
+    queryKeys?: readonly string[];
+    /** Project ID comes from the path. Input is a GET query or a POST/PUT JSON object. */
+    handle(context: PluginContext, projectId: string, signal: AbortSignal, input?: unknown): unknown | Promise<unknown>;
+}
+export type PluginRoute = MeetingPluginRoute | SettingsPluginRoute | ProjectPluginRoute;
 
 export interface Plugin {
     manifest: PluginManifest;

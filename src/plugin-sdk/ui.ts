@@ -1,4 +1,23 @@
-export type UIContribution = {
+export interface ProjectTabContribution {
+    type: 'project-tab';
+    id: string;
+    title: string;
+}
+
+export interface ProjectTabMount {
+    readonly element: HTMLElement;
+    readonly projectId: string;
+    readonly tabId: string;
+    readonly signal: AbortSignal;
+    api(path: string, method?: 'GET' | 'POST' | 'PUT', body?: unknown, signal?: AbortSignal): Promise<unknown>;
+}
+
+export type ProjectTabCleanup = () => void | Promise<void>;
+/** Export as mountProject. Keep DOM writes within element and stop work on abort. */
+export type MountProject = (options: ProjectTabMount) =>
+    void | ProjectTabCleanup | Promise<void | ProjectTabCleanup>;
+
+export type UIContribution = ProjectTabContribution | {
     type: 'meeting-tab';
     id: string;
     title: string;

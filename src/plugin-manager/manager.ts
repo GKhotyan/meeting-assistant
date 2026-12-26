@@ -1,4 +1,4 @@
-import { WorkLifecycle } from '../core/work-lifecycle';
+import { WorkLifecycle, untilCancelled } from '../core/work-lifecycle';
 import type { Plugin, PluginContext, PluginEvent, ContextFragment, SummaryContext, AutomationStepDescriptor } from '../plugin-sdk';
 import { PluginRouteConflict } from '../plugin-sdk';
 import { PluginRegistry } from './registry';
@@ -68,6 +68,9 @@ export class PluginManager {
             return { ...manifest, enabled: !!this.states[id]?.enabled,
                 status: this.active.has(id) ? 'active' : this.stateError || this.errors.has(id) ? 'error' : 'disabled',
                 error: this.stateError ?? this.errors.get(id),
+                // A disable/enable cycle can happen entirely between two browser polls.
+                ...(this.active.has(id) && manifest.uiContributions.some(tab => tab.type === 'project-tab') &&
+                    { activationRevision: this.revisions.get(id) ?? 0 }),
                 uiContributions: this.active.has(id) ? manifest.uiContributions : [] };
         });
     }
@@ -270,42 +273,62 @@ export class PluginManager {
     }
     routeMetadata(id: string, path: string) {
         const routes = this.plugin(id).routes?.filter(route => route.path === path) ?? [];
+        const get = routes.find(route => route.method === 'GET');
         return {
             scope: routes[0]?.scope ?? 'meeting',
-            acceptsPostInput: routes.some(route => route.scope !== 'settings' && route.method === 'POST' && route.acceptsInput),
+            ...(get?.scope === 'project' && { queryKeys: [...(get.queryKeys ?? [])] }),
+            acceptsPostInput: routes.some(route => route.method === 'POST' && 'acceptsInput' in route && route.acceptsInput),
         };
     }
-    async route(id: string, path: string, meetingId: string, method = 'GET', readInput?: () => Promise<unknown>) {
+    route(id: string, path: string, meetingId: string, method = 'GET', readInput?: () => Promise<unknown>) {
+        return this.dispatchRoute(meetingId ? 'meeting' : 'settings', id, path, meetingId, method, readInput);
+    }
+    routeProject(id: string, path: string, projectId: string, method = 'GET', readInput?: () => Promise<unknown>, signal?: AbortSignal) {
+        return this.dispatchRoute('project', id, path, projectId, method, readInput, signal);
+    }
+    private async dispatchRoute(scope: 'meeting' | 'settings' | 'project', id: string, path: string, resourceId: string,
+        method: string, readInput?: () => Promise<unknown>, caller?: AbortSignal) {
         const plugin = this.plugin(id), activation = this.active.get(id);
         if (this.closing || !activation)
             throw new AppError(409, 'Plugin is disabled');
-        const routes = plugin.routes?.filter(route => route.path === path);
+        const routes = plugin.routes?.filter(route => route.path === path && (route.scope ?? 'meeting') === scope);
         if (!routes?.length)
             throw new AppError(404, 'Plugin endpoint not found');
+        if (scope === 'project' && !/^[a-zA-Z0-9-]+$/.test(resourceId))
+            throw new AppError(404, 'Project not found');
+        if (caller?.aborted) throw new AppError(409, 'Plugin request cancelled');
         const input = readInput ? await readInput() : undefined;
         if (this.closing || activation.signal.aborted)
             throw new AppError(409, 'Plugin is disabled');
+        if (caller?.aborted) throw new AppError(409, 'Plugin request cancelled');
         const route = routes.find(route => (route.method ?? 'GET') === method);
         if (!route)
             throw new AppError(405, 'Method not allowed');
         const context = this.context(id);
-        if (route.scope !== 'settings' && method !== 'GET') this.assertMeetingWritable?.(meetingId);
-        if (route.scope !== 'settings' && (!/^[a-zA-Z0-9-]+$/.test(meetingId) || !context.meetings.get(meetingId)))
-            throw new AppError(404, 'Session not found');
+        if (scope === 'meeting') {
+            if (method !== 'GET') this.assertMeetingWritable?.(resourceId);
+            if (!/^[a-zA-Z0-9-]+$/.test(resourceId) || !context.meetings.get(resourceId))
+                throw new AppError(404, 'Session not found');
+        }
         try {
             const result = await this.invoke(signal => {
-                const requestSignal = AbortSignal.any([signal, activation.signal]);
+                const requestSignal = AbortSignal.any(caller ? [signal, activation.signal, caller] : [signal, activation.signal]);
                 requestSignal.throwIfAborted();
+                if (route.scope === 'project')
+                    return untilCancelled(Promise.resolve(route.handle(context, resourceId, requestSignal, input)), requestSignal);
                 return route.scope === 'settings' ? route.handle(context, input, requestSignal) :
-                    route.handle(context, meetingId, requestSignal, route.acceptsInput ? input : undefined);
+                    route.handle(context, resourceId, requestSignal, route.acceptsInput ? input : undefined);
             }, route.timeoutMs ?? this.timeout);
             if (this.closed || activation.signal.aborted)
                 throw new AppError(409, 'Plugin is disabled');
+            if (caller?.aborted || (scope === 'project' && this.work.cancellation.aborted))
+                throw new AppError(409, 'Plugin request cancelled');
             return result;
         }
         catch (error) {
             if (this.closed || activation.signal.aborted)
                 throw new AppError(409, 'Plugin is disabled');
+            if (caller?.aborted) throw new AppError(409, 'Plugin request cancelled');
             if (error instanceof PluginRouteConflict)
                 throw new AppError(409, error.message);
             if (error instanceof AppError)

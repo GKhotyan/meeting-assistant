@@ -10,6 +10,165 @@ const { Scheduler } = require('../dist/src/core/scheduling/schedules');
 const { createApp } = require('../dist/src/server/app');
 const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-history');
 
+async function checkProjectPlugin(browser, a, b, meetingUrl) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [], bundles = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/plugins/')) bundles.push(path);
+  });
+  // Supply an isolated fixture through a real allowlisted loader, only in this page.
+  let enabled = false, revision = 0, catalogGate;
+  await page.route('**/api/plugins', async route => {
+    if (catalogGate) await catalogGate;
+    await route.fulfill({ json: { plugins: [{
+      id: 'transcript-statistics', name: 'Reports', version: '1', description: 'Fixture',
+      enabled, status: enabled ? 'active' : 'disabled', activationRevision: revision,
+      uiContributions: enabled ? [{ type: 'project-tab', id: 'sample', title: 'Sample' }] : [],
+    }] } });
+  });
+  await page.route('**/plugins/transcript-statistics.js', route => route.fulfill({
+    contentType: 'text/javascript', body: `
+      window.runs = [];
+      window.clicks = 0;
+      export async function mountProject({ element, projectId, tabId, signal, api }) {
+        const run = { aborted: false, cleaned: 0 };
+        runs.push(run);
+        const listener = () => clicks++;
+        window.addEventListener('probe', listener);
+        signal.addEventListener('abort', () => { run.aborted = true; }, { once: true });
+        const { project } = await api('/api/projects/' + projectId, 'GET', undefined, signal);
+        if (window.hold) {
+          window.hold = false;
+          await new Promise(resolve => { window.release = resolve; });
+          element.textContent = 'Stale content';
+        } else {
+          element.textContent = tabId + ' ' + project.name;
+        }
+        return () => { run.cleaned++; window.removeEventListener('probe', listener); };
+      }
+    `,
+  }));
+  const tabs = page.locator('#project-tabs');
+  const sample = tabs.getByRole('tab', { name: 'Sample' });
+  const meetings = tabs.getByRole('tab', { name: 'Meetings', selected: true });
+  const panel = page.getByRole('tabpanel', { name: 'Sample' });
+  const suffix = '/plugin/transcript-statistics/sample';
+  const refresh = async value => {
+    enabled = value;
+    revision++;
+    await page.evaluate(() => PluginUI.refresh());
+  };
+  const focused = locator => locator.evaluate(el => el === document.activeElement);
+  const show = name => panel.getByText('sample ' + name, { exact: true }).waitFor();
+  const probe = () => page.evaluate(() => {
+    window.clicks = 0;
+    window.dispatchEvent(new Event('probe'));
+    return window.clicks;
+  });
+  try {
+    await page.goto(a);
+    await meetings.waitFor();
+    await page.waitForFunction(() => PluginUI.isReady());
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['Meetings', 'Overview']);
+    const baseline = await tabs.screenshot({ animations: 'disabled' });
+    await refresh(true);
+    await sample.waitFor();
+    assert.deepEqual(bundles, []);
+    await sample.click();
+    await page.waitForURL(a + suffix);
+    await show('Проект А');
+    assert.equal(await sample.getAttribute('aria-selected'), 'true');
+    assert.equal(await focused(sample), true);
+    assert.deepEqual(bundles, ['/plugins/transcript-statistics.js']);
+    await page.goBack();
+    await meetings.waitFor();
+    assert.equal(await probe(), 0);
+    await page.goForward();
+    await show('Проект А');
+    await sample.press('ArrowLeft');
+    await page.locator('#project-overview').waitFor();
+    assert.equal(await focused(tabs.getByRole('tab', { name: 'Overview' })), true);
+    await page.keyboard.press('End');
+    await show('Проект А');
+    assert.equal(await focused(sample), true);
+    await sample.press('Home');
+    await meetings.waitFor();
+    await meetings.press('ArrowLeft');
+    await show('Проект А');
+    assert.equal(await probe(), 1);
+    await page.goto(b + suffix);
+    await show('Проект Б');
+    assert.equal(await probe(), 1);
+    await page.goto(meetingUrl);
+    await page.locator('#panel-meeting').waitFor();
+    assert.equal(await probe(), 0);
+    assert.ok(await page.evaluate(() => runs.length === 5 && runs.every(r => r.aborted && r.cleaned === 1)));
+
+    let releaseCatalog;
+    catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
+    await page.goto('about:blank');
+    const loaded = page.waitForResponse(response => response.url().includes('/api/projects/') && response.url().includes('?page='));
+    await page.goto(a + suffix);
+    await loaded;
+    assert.equal(page.url(), a + suffix);
+    releaseCatalog();
+    await show('Проект А');
+    await refresh(false);
+    await meetings.waitFor();
+    assert.equal(page.url(), a);
+    assert.equal(await focused(meetings), true);
+    assert.equal(await sample.count(), 0);
+    assert.equal(await probe(), 0);
+    await meetings.evaluate(el => el.blur());
+    assert.ok(baseline.equals(await tabs.screenshot({ animations: 'disabled' })), 'removing the fixture must restore the original tab strip');
+
+    await refresh(true);
+    await page.evaluate(() => { window.hold = true; });
+    await sample.click();
+    await page.waitForFunction(() => !!window.release);
+    await refresh(false);
+    await meetings.waitFor();
+    await refresh(true);
+    await sample.click();
+    await show('Проект А');
+    await page.evaluate(() => window.release());
+    await page.waitForFunction(() => runs[1].cleaned === 1);
+    assert.equal(await panel.textContent(), 'sample Проект А');
+    assert.equal(await probe(), 1);
+    // Both toggles occurred between polls. Only the activation revision changed.
+    await refresh(true);
+    await page.waitForFunction(() => runs.length === 4 && runs[2].cleaned === 1);
+    await show('Проект А');
+    assert.equal(await probe(), 1);
+    await page.goto(a + '/plugin/unknown/sample');
+    await meetings.waitFor();
+    assert.equal(page.url(), a);
+    assert.equal(await probe(), 0);
+    assert.ok(await page.evaluate(() => runs.every(r => r.aborted && r.cleaned === 1)));
+    // The second keystroke must win even while the first navigation is loading.
+    let resume;
+    const holdRequest = new Promise(resolve => { resume = resolve; });
+    await page.route('**/api/projects/*?page=*', async route => {
+      await holdRequest;
+      await route.continue();
+    }, { times: 1 });
+    const pending = page.waitForRequest(request => request.url().includes('?page='));
+    await meetings.press('End');
+    await pending;
+    await sample.press('ArrowLeft');
+    resume();
+    await page.waitForURL(a + '/overview');
+    await page.locator('#project-overview').waitFor();
+    assert.equal(await focused(tabs.getByRole('tab', { name: 'Overview' })), true);
+    assert.equal(await probe(), 0);
+    assert.deepEqual(bundles, ['/plugins/transcript-statistics.js', '/plugins/transcript-statistics.js']);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
 (async () => {
   const root = mkdtempSync(join(tmpdir(), 'ma-projects-'));
   let browser, server, port = 0, scheduler;
@@ -180,6 +339,7 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await expectHistory(a, all);
 
     const b = await createProject('Проект Б');
+    await checkProjectPlugin(browser, a, b, base + '/' + meetingHref(manual));
     await setSchedule('Проект Б', 'Новый обзор');
     await expectHistory(a, []);
     await expectHistory(b, all);
@@ -581,7 +741,7 @@ const { ProjectAnswerHistory } = require('../dist/src/core/projects/answer-histo
     await page.goto(base + '/#projects');
     await page.locator('#projects').getByRole('link', { name: 'Release planning', exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PROJECTS_BROWSER_PASS: project history, Overview, saved answers, and catalog failure and recovery');
+    console.log('PROJECTS_BROWSER_PASS: project tabs and lifecycle, history, Overview, saved answers, catalog failure and recovery');
   } finally {
     await browser?.close();
     await stop();

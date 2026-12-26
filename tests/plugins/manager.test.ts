@@ -119,3 +119,88 @@ test('a settings request waiting for its body cannot run under a later activatio
     await assert.rejects(pending, /Plugin is disabled/);
     assert.equal(calls, 0);
 });
+
+test('project tabs and routes validate slugs, titles, scope, methods and per-plugin uniqueness', async () => {
+    const tab = { type: 'project-tab', id: 'report', title: 'Report' } as const;
+    const route = { scope: 'project', path: 'report', method: 'GET', handle: () => 'ok' } as const;
+    const make = (tabs: unknown[], routes: unknown[]) => new PluginManager(root(), [plugin('reports', {
+        manifest: { ...plugin('reports').manifest, uiContributions: tabs as Plugin['manifest']['uiContributions'] },
+        routes: routes as Plugin['routes'],
+    })], context);
+    const manager = make([tab], [route, { ...route, method: 'PUT' }]);
+    assert.deepEqual(manager.get('reports').uiContributions, []);
+    await manager.setEnabled('reports', true);
+    assert.deepEqual(manager.get('reports').uiContributions, [tab]);
+    assert.equal(manager.routeMetadata('reports', 'report').scope, 'project');
+    for (const invalid of [
+        { type: 'project' }, { id: 'bad--slug' }, { id: '../x' }, { id: undefined }, { id: 'a'.repeat(81) },
+        { title: ' ' }, { title: 1 }, { title: 'x'.repeat(121) }, { requiresRecordingFile: 'screenshot' },
+        { requiresMeetingData: true }, { showWhenUnavailable: true }, { automationStep: 'x' }, { url: '/other.js' },
+    ]) assert.throws(() => make([{ ...tab, ...invalid }], []), /Invalid UI contribution/);
+    assert.throws(() => make([tab, tab], []), /Invalid UI contribution/);
+    for (const invalid of [
+        { scope: 'projects' }, { scope: null }, { path: 'bad--slug' }, { path: 'a'.repeat(81) }, { path: 'enabled' },
+        { method: 'DELETE' }, { method: undefined }, { method: 'POST', acceptsInput: true },
+        { queryKeys: ['projectId'] }, { queryKeys: ['meetingId'] }, { queryKeys: ['a', 'a'] },
+        { queryKeys: ['__proto__'] }, { method: 'PUT', queryKeys: ['page'] },
+        { timeoutMs: 30001 }, { timeoutMs: 0 }, { handle: null },
+    ]) assert.throws(() => make([], [{ ...route, ...invalid }]), /Invalid plugin route/);
+    assert.throws(() => make([], [route, route]), /Invalid plugin route/);
+    assert.throws(() => make([], [route, { ...route, scope: 'meeting', method: 'POST' }]), /Invalid plugin route/);
+});
+
+test('project dispatch rejects the wrong scope and discards a body or result from a previous activation', async () => {
+    const signals: AbortSignal[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const p = plugin('reports', { routes: [
+        { scope: 'settings', path: 'config', method: 'GET', handle: () => 'settings' },
+        { path: 'session', handle: () => 'meeting' },
+        { scope: 'project', path: 'report', method: 'POST', async handle(_, id, signal) {
+            signals.push(signal);
+            if (signals.length === 1) await gate;
+            return id;
+        } },
+    ] });
+    const m = new PluginManager(root(), [p], () => ({
+        ...context(), meetings: { get: () => assert.fail('Unexpected meeting lookup') },
+    }), 3000, () => assert.fail('Unexpected write check'));
+    await m.setEnabled('reports', true);
+    await assert.rejects(m.route('reports', 'report', 'demo', 'POST'), { status: 404 });
+    await assert.rejects(m.route('reports', 'report', '', 'POST'), { status: 404 });
+    for (const path of ['session', 'config'])
+        await assert.rejects(m.routeProject('reports', path, 'demo'), { status: 404 });
+    const waiting = assert.rejects(m.routeProject('reports', 'report', 'demo', 'POST', () => gate), { status: 409 });
+    const running = assert.rejects(m.routeProject('reports', 'report', 'demo', 'POST'), { status: 409 });
+    await new Promise(resolve => setImmediate(resolve));
+    await m.setEnabled('reports', false);
+    assert.equal(signals[0].aborted, true);
+    await m.setEnabled('reports', true);
+    assert.equal(await m.routeProject('reports', 'report', 'other', 'POST'), 'other');
+    release();
+    await Promise.all([waiting, running]);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[1].aborted, true);
+});
+
+test('project deadlines and caller cancellation abort handlers and suppress unsafe errors', async () => {
+    let signal!: AbortSignal;
+    const m = new PluginManager(root(), [plugin('reports', { routes: [
+        { scope: 'project', path: 'slow', method: 'GET', timeoutMs: 25, handle(_, _id, s) {
+            signal = s;
+            return new Promise(() => {});
+        } },
+        { scope: 'project', path: 'failure', method: 'GET', handle() { throw Error('secret'); } },
+    ] })], context);
+    await m.setEnabled('reports', true);
+    for (const path of ['slow', 'failure'])
+        await assert.rejects(m.routeProject('reports', path, 'demo'), { status: 502, message: 'Plugin request failed' });
+    assert.equal(signal.aborted, true);
+    const controller = new AbortController();
+    const pending = m.routeProject('reports', 'slow', 'demo', 'GET', undefined, controller.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signal.aborted, false);
+    controller.abort();
+    await assert.rejects(pending, { status: 409 });
+    assert.equal(signal.aborted, true);
+});

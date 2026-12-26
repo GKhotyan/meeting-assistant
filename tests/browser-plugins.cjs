@@ -23,16 +23,19 @@ const { createApp } = require('../dist/src/server/app');
     await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
     await page.goto(url + '/#settings'); await page.getByRole('button', { name: 'Enable Transcript Statistics', exact: true }).waitFor();
     assert.equal(pluginLoads.length, 0); assert.equal(await page.getByRole('tab', { name: 'Statistics', exact: true }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Enable Transcript Statistics', exact: true })
-      .evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(21, 115, 71)');
+    const statisticsCard = page.locator('#plugin-settings-transcript-statistics');
+    const enable = statisticsCard.getByRole('button', { name: 'Enable Transcript Statistics', exact: true });
+    const buttonBackground = button => button.evaluate(element => getComputedStyle(element).backgroundColor);
+    assert.equal(await buttonBackground(enable), await buttonBackground(page.locator('#record-meeting')));
+    assert.equal(await statisticsCard.locator('.plugin-state').textContent(), 'Disabled');
 
-    await page.getByRole('button', { name: 'Enable Transcript Statistics', exact: true }).click();
-    await page.getByRole('button', { name: 'Disable Transcript Statistics', exact: true }).waitFor(); assert.equal(pluginLoads.length, 0);
+    await enable.click();
+    const disable = statisticsCard.getByRole('button', { name: 'Disable Transcript Statistics', exact: true });
+    await disable.waitFor(); assert.equal(pluginLoads.length, 0);
     await page.mouse.move(0, 0);
-    await page.waitForFunction(() => {
-      const button = document.querySelector('[aria-label="Disable Transcript Statistics"]');
-      return button && getComputedStyle(button).backgroundColor === 'rgb(180, 35, 50)';
-    });
+    await page.waitForFunction(() => getComputedStyle(
+      document.querySelector('[aria-label="Disable Transcript Statistics"]')).backgroundColor === 'rgb(240, 243, 248)');
+    assert.equal(await statisticsCard.locator('.plugin-state').textContent(), 'Enabled');
 
     await page.getByRole('tab', { name: 'Meetings', exact: true }).click(); await page.getByRole('link', { name: 'Architecture fixture', exact: true }).click();
     await page.getByRole('tab', { name: 'Statistics', exact: true }).click();

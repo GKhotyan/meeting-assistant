@@ -29,6 +29,8 @@ import { createBuiltInPlugins, jiraSummaryFormatting, meetingDataKeys } from '..
 import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
 import { createAiScreenIssueKeysV1, imageAutomationSettings, savedImageProvider } from '../plugins/ai-screen-analysis';
 import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
+import { AnalyticsHost } from './jira-analytics-storage';
+import { createJiraProjectReader, jiraCredentialTag } from './jira-project-reader';
 import { jiraConnection } from '../infrastructure/settings/jira';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
 import { LLMUsage } from '../infrastructure/storage/llm-usage';
@@ -139,7 +141,24 @@ export function composeServices(controller: Controller, options: {
         if (count > 0) pluginJobs.set(id, count);
         else pluginJobs.delete(id);
     };
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity),
+    function analyticsPorts() {
+        const host = new AnalyticsHost(controller.root);
+        return {
+            reader: createJiraProjectReader({
+                getConnection: jira.connection.get,
+                projectExists: projectId => !!controller.projects.get(projectId),
+                readScopedValue: key => storage.read(['plugins', 'jira', key + '.json']),
+                jiraFetch: options.jiraFetch ?? fetch,
+            }),
+            credentialTag: jiraCredentialTag,
+            open: host.open.bind(host),
+            setup: host.setup.bind(host),
+            activity: (busy: boolean) => work.activity(busy),
+            stopping: work.stopping,
+            close: () => host.shutdown(),
+        };
+    }
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts),
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,

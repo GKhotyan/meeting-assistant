@@ -9,13 +9,18 @@ import { Transcriptions } from './support/providers';
 import { Transcriptions as CoreTranscriptions } from '../src/core/transcription/service';
 
 const response = () => Response.json({results:{channels:[{alternatives:[{transcript:'Привет, команда.'}]}],utterances:[{start:1.2,end:3.4,transcript:'Привет, команда.',speaker:0}]}});
-function fixture(transport: typeof fetch = async () => response()) {
+function fixture(transport: typeof fetch = async () => response(), alternateAudio = false) {
   const root = mkdtempSync(join(tmpdir(),'transcription-'));
   const dir = join(root,'recordings','Daily_test-id');
   mkdirSync(dir,{recursive:true});
   const session = {id:'test-id',meetingName:'Daily',botName:'Notes',status:'completed',createdAt:'2026-11-17T08:00:00Z',files:[{id:'audio',name:'audio.webm',kind:'audio',status:'ready',bytes:5,startedAtMs:0}]};
-  writeFileSync(join(dir,'session.json'),JSON.stringify(session));
   writeFileSync(join(dir,'audio.webm'),'audio');
+  if (alternateAudio) {
+    const alternate = 'alternate recording';
+    session.files.push({id:'alternate',name:'alternate.webm',kind:'audio',status:'ready',bytes:alternate.length,startedAtMs:0});
+    writeFileSync(join(dir,'alternate.webm'),alternate);
+  }
+  writeFileSync(join(dir,'session.json'),JSON.stringify(session));
   const controller = new Controller(root,()=>{throw Error('no worker');});
   const settings = new DeepgramSettings(root); settings.save('fixture-secret');
   return {root,dir,controller,settings,service:new Transcriptions(controller,settings,transport)};
@@ -33,7 +38,7 @@ async function finished(service: Transcriptions) {
   throw Error('job did not finish');
 }
 
-test('streams selected finalized audio with chosen options and persists normalized timestamps/speakers',async()=>{
+test('streams selected finalized audio with chosen options and persists normalized timestamps/speakers',async t=>{
   const f = fixture(async(url,options)=>{
     const parsed = new URL(String(url));
     assert.equal(parsed.origin+parsed.pathname,'https://api.deepgram.com/v1/listen');
@@ -46,15 +51,24 @@ test('streams selected finalized audio with chosen options and persists normaliz
     assert.equal(options!.method,'POST'); assert.equal(options!.redirect,'error');
     assert.ok(options!.signal);
     const chunks=[]; for await (const chunk of options!.body as any) chunks.push(chunk);
-    assert.equal(Buffer.concat(chunks).toString(),'audio');
+    assert.equal(Buffer.concat(chunks).toString(),'alternate recording');
     return response();
-  });
+  }, true);
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
   assert.equal(f.service.get('test-id').status,'idle');
   f.settings.update({ language: 'ru', diarize: true });
-  assert.equal(start(f.service, { audioFileId: 'audio', language: 'en', diarize: false }).status, 'processing');
+  const targets = f.service.form('test-id', ['deepgram']).destinations;
+  assert.deepEqual(targets.map(target => target.audioFileId), ['audio', 'alternate']);
+  const [original, alternate] = targets;
+  assert.throws(() => f.service.start('test-id', { formVersion: original.formVersion }), { status: 400 });
+  assert.throws(() => f.service.start('test-id', { audioFileId: 'alternate', formVersion: original.formVersion }), { status: 409 });
+  assert.equal(f.service.start('test-id', {
+    audioFileId: 'alternate', formVersion: alternate.formVersion, language: 'en', diarize: false,
+  }).status, 'processing');
   const result=await finished(f.service);
   assert.equal(result.status,'completed');
   assert.equal(result.transcript?.text,'Привет, команда.');
+  assert.equal(result.transcript?.audioFileId,'alternate');
   assert.deepEqual(result.transcript?.segments,[{start:1.2,end:3.4,text:'Привет, команда.',speaker:0}]);
   assert.equal(new Transcriptions(f.controller,f.settings).get('test-id').transcript?.text,'Привет, команда.');
   assert.equal(readFileSync(join(f.dir,'transcription.json'),'utf8').includes('fixture-secret'),false);

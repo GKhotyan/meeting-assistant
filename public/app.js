@@ -494,6 +494,10 @@ function switchTab(name, settingsSection = "plugins") {
   }
   window.MeetingView?.close();
   $("panel-meeting").hidden = true;
+  $("meeting-back").hidden = true;
+  $("workspace-eyebrow").hidden = false;
+  $("page-description").hidden = false;
+  $("meeting-header-info").hidden = true;
 
   const titles = { projects: ["Projects", ""], now: ["Meetings", "Every conversation, ready to revisit."], schedule: ["Schedule", "Make room for the conversations that matter."], settings: ["Settings", ""] };
   $("page-title").textContent = titles[name][0];

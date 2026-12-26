@@ -110,16 +110,23 @@ window.MeetingView = (() => {
   function render() {
     if (!id || !session) return;
     element('page-title').textContent = session.meetingName || 'Meeting';
-    element('page-description').textContent = 'Recording, transcript and summary, together.';
     Projects.meeting(session);
-    element('meeting-meta').textContent = new Date(session.createdAt).toLocaleString('en-US') + ' · ' + session.botName + ' · ' + (labels[session.status] || session.status);
+    setMeetingTime(element('meeting-date'), session.createdAt);
+    element('meeting-bot').textContent = session.botName || '';
+    const meetingStatus = element('meeting-status');
+    meetingStatus.hidden = false;
+    meetingStatus.dataset.status = session.status;
+    meetingStatus.textContent = labels[session.status] || session.status;
     ScheduleAutomation.renderRun(session.automation);
     const files = session.files.filter(file => file.status === 'ready');
+    const audio = element('transcription-file');
     const key = JSON.stringify(files);
+    let audioSelectionChanged = false;
     if (key !== fileKey) {
+      const previous = audio.value;
+      const preferred = fileKey === null ? state?.options?.audioFileId : previous;
       fileKey = key;
-      const selected = element('transcription-file').value;
-      element('transcription-file').replaceChildren();
+      audio.replaceChildren();
       element('meeting-files').replaceChildren();
       for (const file of files) {
         const link = document.createElement('a');
@@ -127,20 +134,24 @@ window.MeetingView = (() => {
         link.textContent = '↓ ' + file.name + ' · ' + (file.bytes/1024/1024).toFixed(1) + ' MB';
         element('meeting-files').append(link);
         if (file.kind === 'audio') {
-          const option = document.createElement('option'); option.value = file.id; option.textContent = file.name;
-          element('transcription-file').append(option);
+          audio.add(new Option(file.name, file.id));
         }
       }
-      if ([...element('transcription-file').options].some(option => option.value === selected)) element('transcription-file').value = selected;
+      if ([...audio.options].some(option => option.value === preferred)) audio.value = preferred;
+      audioSelectionChanged = audio.value !== previous;
       if (!files.length) element('meeting-files').textContent = 'No finalized files yet. Wait for the recording to finish.';
     }
     const provider = providers.find(item => item.id === selectedProvider);
     configured = !!provider?.configured && !needsProviderChoice;
     const running = submitting || state?.status === 'processing';
     const locked = running || MeetingSummary.isRunning() || !providers.length;
-    const available = !session.recoveryWarning && session.status === 'completed' && !!element('transcription-file').value;
+    const hasAudio = audio.options.length > 0;
+    const canChooseAudio = audio.options.length > 1;
+    const available = !session.recoveryWarning && session.status === 'completed' && hasAudio;
+    element('transcription-form').hidden = !hasAudio;
     element('transcription-provider').disabled = !loaded || locked;
-    element('transcription-file').disabled = !loaded || locked || !available;
+    element('transcription-file-field').hidden = !canChooseAudio;
+    audio.disabled = !canChooseAudio || !loaded || locked || !available;
     const selectionError = needsProviderChoice ? 'Choose a transcription provider to continue.' : '';
     const providerCopy = transcriptionCopy[provider?.id] || transcriptionCopy.deepgram;
     const target = audioTarget();
@@ -153,14 +164,20 @@ window.MeetingView = (() => {
     element('transcription-submit').disabled = !loaded || locked || !available || !configured || !target?.formVersion;
     element('transcription-submit').textContent = running ? 'Transcribing…' : ['failed','interrupted'].includes(state?.status) ? 'Retry transcription' : state?.transcript ? 'Transcribe again' : 'Get transcription';
     const settings = element('transcription-settings');
-    settings.hidden = !loaded || configured || !provider;
+    settings.hidden = !loaded || !available || configured || !provider;
     settings.href = '#settings/' + (provider?.id || 'transcription');
     settings.textContent = providerCopy.settingsLabel;
     const status = element('transcription-status');
-    status.className = catalogError || selectionError || ['failed','interrupted'].includes(state?.status) ? 'error' : 'muted';
-    status.textContent = !loaded ? 'Loading transcription…' : catalogError || (!providers.length ? 'Loading providers…' : state?.status === 'processing' ? 'Transcribing audio…' :
+    const hasError = ['failed','interrupted'].includes(state?.status) || (hasAudio && (catalogError || selectionError));
+    status.className = hasError ? 'error' : 'muted';
+    if (!loaded) status.textContent = 'Loading transcription…';
+    else if (state?.status === 'processing') status.textContent = 'Transcribing audio…';
+    else if (!hasAudio) status.textContent = ['No finalized audio file is available for transcription.', state?.error].filter(Boolean).join(' ');
+    else if (session.status !== 'completed') status.textContent = state?.error || 'Transcription requires a completed recording with a finalized audio file.';
+    else status.textContent = catalogError || (!providers.length ? 'Loading providers…' :
       state?.error || selectionError || state?.summaryUnavailable || (available && !configured ? providerCopy.missing :
-        state?.transcript ? 'Transcript ready.' : !available ? 'Transcription requires a completed recording with a finalized audio file.' : 'No transcription yet.'));
+        available && !target ? 'The selected audio file is unavailable for transcription.' :
+          state?.transcript ? 'Transcript ready.' : 'No transcription yet.'));
     if (session.readOnly) {
       status.className = 'muted';
       status.textContent = state?.error || (state?.transcript ? 'Saved transcript' : 'No saved transcript.');
@@ -224,7 +241,7 @@ window.MeetingView = (() => {
       }
     }
     MeetingSummary.update(session, submitting ? { status:'processing' } : state);
-    if (!available || !element('meeting-audio').getAttribute('src')) player(element('transcription-file').value);
+    if (audioSelectionChanged || !available || !element('meeting-audio').getAttribute('src')) player(audio.value);
   }
   function refresh() {
     if (!id) return Promise.resolve();
@@ -252,9 +269,6 @@ window.MeetingView = (() => {
       }
       element('meeting-error').textContent = meeting.error || (!meeting.readOnly && meeting.recoveryWarning) || '';
       render();
-      if (first && state.options?.audioFileId && [...element('transcription-file').options].some(option => option.value === state.options.audioFileId)) {
-        element('transcription-file').value = state.options.audioFileId; player(state.options.audioFileId);
-      }
       route();
       const catalog = await catalogRequest;
       if (current !== generation || meetingId !== id || request !== requestNumber) return;
@@ -289,16 +303,27 @@ window.MeetingView = (() => {
     setSettingsExpanded(false);
     PluginUI.settingsVisible(false);
     const back = element('meeting-back');
+    back.hidden = false;
+    element('workspace-eyebrow').hidden = true;
+    element('page-description').hidden = true;
+    element('meeting-header-info').hidden = false;
     back.href = match[3] ? '#' + match[3] : '#';
     element('meeting-back-label').textContent = match[3] ? 'Back to project' : 'Back to meetings';
     const changed = id !== match[1];
     if (changed) {
       close(); providers = []; catalogError = ''; id = match[1]; MeetingSummary.open(id, render); session = null; state = null; loaded = false; configured = false; submitting = false; resultKey = null; fileKey = null;
-      element('page-title').textContent = 'Loading meeting…'; element('page-description').textContent = '';
+      element('page-title').textContent = 'Loading meeting…';
       Projects.resetMeeting();
-      element('meeting-meta').textContent = ''; element('meeting-error').textContent = '';
+      setMeetingTime(element('meeting-date'));
+      element('meeting-bot').textContent = '';
+      element('meeting-status').hidden = true;
+      element('meeting-error').textContent = '';
       element('meeting-files').replaceChildren(); element('transcript-result').replaceChildren();
-      element('transcription-file').replaceChildren(); selectedProvider = 'deepgram'; needsProviderChoice = false;
+      element('transcription-file').replaceChildren();
+      element('transcription-form').hidden = true;
+      element('transcription-file-field').hidden = true;
+      element('transcription-settings').hidden = true;
+      selectedProvider = 'deepgram'; needsProviderChoice = false;
       element('transcription-provider').replaceChildren(); element('transcription-provider').disabled = true;
       element('transcription-feedback').textContent = ''; element('transcription-status').textContent = 'Loading transcription…';
       element('transcription-submit').disabled = true; element('meeting-player').hidden = true;
@@ -358,11 +383,14 @@ window.MeetingView = (() => {
       render();
     });
     element('transcription-form').addEventListener('submit',async event=>{
-      event.preventDefault(); if (!id || submitting || element('transcription-submit').disabled) return;
+      event.preventDefault();
+      const target = audioTarget();
+      if (!id || submitting || element('transcription-submit').disabled || !target?.formVersion) return;
+      const { formVersion, provider, audioFileId } = target;
       const current = generation, meetingId = id;
       requestNumber++; submitting = true; element('transcription-feedback').textContent = ''; render();
       try {
-        const result = await api(endpoint() + '/transcription','POST',{formVersion:audioTarget().formVersion,provider:selectedProvider,audioFileId:element('transcription-file').value});
+        const result = await api(endpoint() + '/transcription','POST',{formVersion, provider, audioFileId});
         if (current !== generation || meetingId !== id) return;
         requestNumber++; state = { ...result, destinations: state.destinations };
       } catch(error) {
