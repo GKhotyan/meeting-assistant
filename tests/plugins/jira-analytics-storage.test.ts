@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setTimeout as wait } from 'node:timers/promises';
 import { PublishedWriteError } from '../../src/core/write-json';
@@ -129,9 +130,10 @@ test('coverage, reopen, narrower dates, completion subset, settings and revision
     assert.deepEqual(narrow.items, result.items);
     await assert.rejects(scope.query({ kind: 'points', version: narrow.version, range, cursor: 1 }), { code: 'stale' });
     for (const larger of [{ startMs: -1, endMs: 50 }, { startMs: 40, endMs: 101 }]) {
-        const reply = await scope.query({ kind: 'points', version, range: larger });
-        assert.equal(reply.status, 'coverage');
-        assert.equal(reply.coverage.state, 'additional-data-required');
+        const reply = await scope.query({ kind: 'points', version: (await current(scope)).version, range: larger });
+        assert.equal(reply.status, 'points');
+        assert.equal(reply.coverage.state, 'as-of');
+        assert.deepEqual(reply.items, result.items);
     }
     function edit(changes: Partial<Preferences>) {
         storage.savePreferences({ ...prefs, ...changes }, storage.preferences()!.revision);
@@ -434,6 +436,27 @@ test('one heavy operation globally, stale in-flight responses, cancellation and 
     await rejected;
     await assert.rejects(current(scope), { code: 'cancelled' });
     await current(second);
+});
+
+test('a worker exit before publication keeps the previous revision and allows another write', async t => {
+    const { scope, storage, file } = fixture(t);
+    storage.savePreferences(prefs);
+    const first = await publish(scope);
+    const before = fs.readFileSync(file());
+    const replacement = prepare(scope, [issue(2)]);
+    const send = Worker.prototype.postMessage;
+    const crash = t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, message: object) {
+        if ('snapshot' in message) void this.terminate();
+        else send.call(this, message);
+    });
+    await assert.rejects(scope.replace(replacement), { code: 'write-failed' });
+    crash.mock.restore();
+    storage.finish(replacement.runId, 'write-failed');
+    assert.deepEqual(fs.readFileSync(file()), before);
+    assert.equal((await current(scope)).version.snapshotRevision, first.revision);
+    assert.deepEqual((await points(scope)).items.map(item => item.issueId), ['1']);
+    await publish(scope, [issue(3)]);
+    assert.deepEqual((await points(scope)).items.map(item => item.issueId), ['3']);
 });
 
 for (const count of [2000, 10000]) test('isolated full snapshot and bounded pages for ' + count + ' synthetic issues', async t => {

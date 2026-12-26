@@ -3,7 +3,7 @@ import { AnalyticsError, type AnalyticsFailure, type AnalyticsRecords, type Anal
 import type { JiraCatalog } from './catalog';
 import type { CoverageFragment } from './coverage';
 import { reconstructHistory } from './history';
-import { classifyIssueType, isJiraId, isTimestamp, type AnalyticsPreferences, type StatusTransition } from './model';
+import { MAX_COMPLETION_STATUSES, classifyIssueType, isJiraId, isTimestamp, type AnalyticsPreferences, type StatusTransition } from './model';
 
 export interface Identity {
     maProjectId: string;
@@ -253,6 +253,7 @@ export class AnalyticsStorage {
     savePreferences(input: Preferences, expected?: string) {
         check(this.preferences()?.revision === expected, 'stale');
         const p: SavedPreferences = { ...input, identity: this.identity, schemaVersion: 1, revision: crypto.randomUUID() };
+        check((p.completionIds?.length ?? 0) <= MAX_COMPLETION_STATUSES, 'invalid-preferences');
         verified('invalid-preferences', () => validatePreferences(p));
         this.assertCurrent('start');
         this.records.write('prefs', p);
@@ -377,10 +378,13 @@ export function validateCatalog(c: StoredCatalog) {
         }
     }
     for (const type of c.types) {
+        const inferred = classifyIssueType(type);
+        // A complete project level-one directory can confirm a standard type without a numeric level.
+        const classified = type.kind === inferred || inferred === 'epic-unknown' && type.kind === 'standard';
         only(type, [...named, 'subtask', 'hierarchyLevel', 'kind']);
         check((type.subtask === undefined || type.subtask === false) &&
             (type.hierarchyLevel === undefined || Number.isSafeInteger(type.hierarchyLevel) && type.hierarchyLevel >= 0) &&
-            type.kind === classifyIssueType(type));
+            classified);
     }
     for (const status of c.statuses) {
         only(status, [...named, 'category']);

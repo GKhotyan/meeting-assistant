@@ -91,6 +91,7 @@ If Meeting Assistant fits your workflow, [star the repository](https://github.co
 | OpenAI and z.ai | AI summaries, project answers, Jira draft generation, and image analysis with eligible models | Built-in cloud adapters. Require provider keys and model access. AI Screen Analysis uses a separately selected image model, such as OpenAI GPT-4.1 or z.ai GLM-4.6V-Flash. |
 | OpenAI-compatible endpoint | Local or hosted text and vision models | Built-in configurable adapter. Requires a reachable chat-completions endpoint and model. Image analysis requires actual image input support. Supply a key if the endpoint requires one. |
 | Jira Cloud | Issue lookups, project linking, context enrichment and reviewed updates to Meeting Assistant Comment | Optional built-in plugin. Requires a Jira Cloud site, account email and token. Publishing requires edit access to an empty Meeting Assistant Comment field. |
+| Jira Analytics | Project Cycle Time Scatterplot, percentiles and issue status history | Optional built-in plugin. Uses the saved Jira Cloud connection for manual, read-only refreshes. [User guide](docs/user-guide.md#jira-analytics). |
 | n8n | Route saved summaries into external workflows | Optional built-in Outgoing Webhooks plugin with an n8n profile. Requires a separately configured webhook URL and token. |
 | Host filesystem | Recordings, transcripts, summaries and application state | Built-in file storage. Default archive is `./data/recordings/`. No separate database service is required. |
 

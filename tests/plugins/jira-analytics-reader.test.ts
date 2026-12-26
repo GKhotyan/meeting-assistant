@@ -218,7 +218,7 @@ test('all nine reads use fixed destinations, fields, Basic and separate deadline
         { issueChangeLogs: [{ issueId: '77', events: [] }] });
     respond({ ...page, values: [{ ...history, created: '2017-04-13T08:00:29.000Z' }] });
     const single = await session.issueChangesPage({ ...offset, issueId: '77' }, signal);
-    assert.deepEqual(single, { ...page, values: [[{ ...event, atMs: Date.parse('2017-04-13T08:00:29.000Z') }]] });
+    assert.deepEqual(single, { ...page, historyIds: ['80'], values: [[{ ...event, atMs: Date.parse('2017-04-13T08:00:29.000Z') }]] });
     safe([groups, data, batch, changes, single]);
     const fields = ['project','summary','issuetype','priority','resolution','status','created','updated'];
     const bulk = { issueIdsOrKeys: ['77'], fieldIds: ['status'], maxResults: 1000 };
@@ -402,4 +402,9 @@ test('history fallback ignores display names without system identity and preserv
     const result = await session.issueChangesPage({ ...offset, issueId: '77' }, signal);
     safe(result);
     assert.deepEqual(result.values, [[event]]);
+    assert.deepEqual(result.historyIds, ['80']);
+    respond({ ...page, values: [{ ...history, items: [{ fieldId: 'summary' }] }] });
+    const unrelated = await session.issueChangesPage({ ...offset, issueId: '77' }, signal);
+    assert.deepEqual(unrelated.historyIds, ['80']);
+    assert.deepEqual(unrelated.values, [[]]);
 });

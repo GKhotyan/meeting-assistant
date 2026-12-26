@@ -104,6 +104,6 @@ export function evaluateCoverage(
         byStatus.push({ statusId, ranges, lastCheckedAtMs: status.lastCheckedAtMs });
         gaps.push(...findGaps({ startMs: range.startMs, endMs }, ranges, mergeRanges(status.partial), statusId));
     }
-    const state = gaps.length ? 'additional-data-required' : uncheckedTail ? 'as-of' : 'complete';
+    const state = endMs === range.startMs || gaps.length ? 'additional-data-required' : uncheckedTail ? 'as-of' : 'complete';
     return { state, complete: state === 'complete', byStatus, gaps, ...(uncheckedTail && { uncheckedTail }) };
 }

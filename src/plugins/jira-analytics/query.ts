@@ -51,10 +51,14 @@ function lastAttempt(ctx: ReadContext, snapshot?: Snapshot) {
 function coverage(snapshot: Snapshot, range: TimeRange, completionIds: readonly string[]) {
     const c = snapshot.coverage;
     try {
-        const outside = range.startMs < c.startMs || range.endMs > c.endMs;
-        const result = evaluateCoverage([c], range, completionIds, 'v1', outside ? range.endMs : c.checkedAtMs);
-        if (outside || completionIds.some(id => !c.statusIds.includes(id)))
+        const result = evaluateCoverage([c], range, completionIds, 'v1', c.checkedAtMs);
+        if (!completionIds.length) return result;
+        const effectiveRange = { startMs: Math.max(range.startMs, c.startMs),
+            endMs: Math.min(range.endMs, c.endMs, c.checkedAtMs) };
+        if (effectiveRange.startMs >= effectiveRange.endMs || completionIds.some(id => !c.statusIds.includes(id)))
             return { ...result, complete: false, state: 'additional-data-required' as const };
+        if (effectiveRange.startMs !== range.startMs || effectiveRange.endMs !== range.endMs)
+            return { ...result, complete: false, state: 'as-of' as const, effectiveRange };
         return result;
     } catch { throw new AnalyticsError('invalid-query'); }
 }
@@ -64,7 +68,7 @@ function calculate(snapshot: Snapshot, range: TimeRange, ctx: ReadContext, setti
     const types = new Map(snapshot.catalog.types.map(type => [type.id, type]));
     const points: ScatterplotPoint[] = [];
     const excluded: Record<string, number> = { ...snapshot.coverage.excluded };
-    const end = Math.min(range.endMs, snapshot.coverage.checkedAtMs);
+    const end = range.endMs;
     function measure(issue: Snapshot['issues'][number]) {
         return calculateCycleTime(restore(issue, types.get(issue.typeId)!, snapshot.coverage.fetchedAtMs), settings);
     }
@@ -83,13 +87,8 @@ function calculate(snapshot: Snapshot, range: TimeRange, ctx: ReadContext, setti
         const result = measure(issue);
         if (result.state !== 'point') throw new AnalyticsError('restricted');
         const { transitions, intervals, ...card } = result;
-        // Keep interval and transition pages aligned even when labels hit the byte cap.
         const changes = page(transitions, Math.min(cursor ?? 0, transitions.length));
         const visits = page(intervals, cursor);
-        if (changes.nextCursor) {
-            visits.nextCursor = changes.nextCursor;
-            visits.items.length = changes.items.length;
-        }
         return { ...card, key: issue.key, summary: issue.summary, type: types.get(issue.typeId),
             priority: snapshot.catalog.priorities.find(p => p.id === issue.priorityId),
             url: snapshot.identity.site + '/browse/' + issue.key,
@@ -113,7 +112,8 @@ export function localQueries(snapshot?: Snapshot) {
             if (!Number.isSafeInteger(start) || start < 0 || start > issues.length) throw new AnalyticsError('invalid-query');
             const items = issues.slice(start, start + 500).map(issue => issue.issueId);
             const next = start + items.length;
-            return { status: 'recheck' as const, items, nextCursor: next < issues.length ? next : undefined };
+            return { status: 'recheck' as const, items, nextCursor: next < issues.length ? next : undefined,
+                priorityColors: start === 0 ? snapshot?.catalog.priorityColors : undefined };
         }
         if (!snapshot) return { status: 'missing' as const, attempt };
         if (!state || state.checking || state.scopeRevision !== ctx.scopeRevision ||
@@ -145,7 +145,7 @@ export function localQueries(snapshot?: Snapshot) {
         if ((query.cursor || query.version.criteria !== undefined) && query.version.criteria !== version.criteria)
             throw new AnalyticsError('stale');
         const key = JSON.stringify(version);
-        if (view?.key !== key) view = { key, data: calculate(snapshot, range, ctx, settings) };
+        if (view?.key !== key) view = { key, data: calculate(snapshot, 'effectiveRange' in checked ? checked.effectiveRange : range, ctx, settings) };
         if (query.kind === 'issue') return { status: 'issue' as const, version,
             issue: view.data.detail(query.issueId, query.cursor) };
         // Stage 3 buildSample applies the returned filters and ranks once, after all pages.

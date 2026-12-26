@@ -19,6 +19,19 @@ When the summary form returns `blockedBy`, disable generation and display its me
 
 Jira draft previews are read from the saved summary using GET `issue-updates`. For publishing, use the row's `publish` entry from GET `issue-updates` and display its `destination` with the draft text. POST `publish-issue-update` with the same meeting query and the reviewed `source`, `issueKey` and `formVersion`. The server validates the draft and connection before checking the Jira field and again before writing. A missing, populated or noneditable field prevents publication. If Jira does not confirm the write, inspect the issue before another attempt.
 
+## Jira Analytics
+
+Use `/api/projects/{id}/plugins/jira-analytics/` for the endpoints below.
+
+| Action | Review | Submit |
+|---|---|---|
+| Verify project and load options | GET `form?action=discover` for a saved link, or include `key` for an explicit project selection. Show the returned destination. | POST `discover` with the same action, optional key and `formVersion`. Read the verified project using `state` and the draft catalog. Confirm it with PUT `binding` using `draftRevision`, `expectedBindingRevision` and `confirmedProjectId`. |
+| Load or refresh | GET `state` for `bindingRevision`, `prefsRevision` and `catalogRevision`. Read `form` with these revisions, `action=sync` and the full requested `start` and `end` as UTC instants. Show the destination, range and completion statuses. | POST `sync` with the exact selection and `formVersion`. The server checks the approved connection, project and settings before starting. |
+
+Both POSTs return a `runId`. Poll GET `progress?runId={runId}` until it reaches a terminal state. If submission loses its response, check GET `state` for the attempt before asking the operator to start again. Analytics does not resume a run after restart. A succeeded refresh can include a metadata warning when the snapshot was published and an auxiliary write failed. The saved revision identifies the published result.
+
+GET `state`, `catalog`, `points` and `issue` read local data. The first points page uses the snapshot and criteria revisions from state. Subsequent pages and issue reads use the criteria revision returned with points, which binds the calculation to the requested interval and the snapshot. When coverage is partial, use `coverage.effectiveRange` for the displayed interval. A period with no verified overlap returns `additional-data-required` without points. Use the full requested interval for a manual refresh even if the chart is displaying a shorter interval.
+
 ## Webhook settings
 
 GET and successful PUT at `/api/plugins/outgoing-webhooks/connection` return an empty `url`, a safe `destination` and an opaque `connectionVersion` for a saved connection. The label shows only the origin and a short keyed identifier, so workflows on the same host can be distinguished without exposing paths or query strings. The identifier can change after restart.

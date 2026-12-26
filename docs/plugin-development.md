@@ -38,6 +38,7 @@ All built-ins receive the common context described above. The matrix lists addit
 | Screen OCR | Ready screenshot streams and timestamp sidecars | Meeting GET/POST and OCR tab. Local OCR subprocess | Saved intervals and `analyze` |
 | AI Screen Analysis | Ready screenshot streams and timestamp sidecars, host image-model adapter | Meeting GET/POST, model and request-policy settings, analysis tab | Saved intervals and `analyze` |
 | Jira Cloud | Own Jira connection and token, linked project, saved issue keys and summary | Meeting lookups, saved update previews, manual writes to Meeting Assistant Comment, connection and project actions, Jira tabs | Saved issue context and `issues` |
+| Jira Analytics | Read-only project reader and scoped analytics snapshot port | Project verification, manual refresh, local points and issue history, Analytics tab | None |
 | Outgoing Webhooks | Own destination, token and mapping, full saved summary artifact for formatting and delivery identity | Connection settings, meeting status and send/retry requests, Webhook tab | No summary hook. Schedule step `send` |
 
 Jira's `context.jira.connection.get()` returns its own site URL, account email and API token to the built-in backend. Jira can read issues and project statuses at that site with the configured account and read prepared update text from the saved summary. Outgoing Webhooks' `context.outgoingWebhooks.connection.get()` returns its own URL, X-API-Key token and mapping to the built-in backend for delivery. Both adapters read and save their own record in the encrypted credentials document. HTTP responses expose safe settings metadata and keep stored tokens out of browser responses. These adapters expose neither the credential store nor another plugin's credentials. The image model adapter resolves provider credentials inside the host.
@@ -96,6 +97,8 @@ A `meeting-tab` contribution has an ID and title. Its URL uses `#meeting/<meetin
 
 The host creates/removes tabs and panels, shares keyboard navigation with the core meeting tabs, and lazy-loads the active plugin's fixed browser module. Meeting modules implement `mount({element, meetingId, api, signal})` and may return cleanup. A `settings` contribution adds a form or controls within the enabled plugin's catalog card. Its module implements `mountSettings({element, api, signal})`. Both slots must remove listeners and timers and ignore asynchronous results after abort. Render external text with DOM methods. The host returns an unavailable plugin tab to Recording.
 
+A `project-tab` contribution declares an ID and title in the manifest, with a registered browser asset and loader. It uses `#project/<project-id>/plugin/<plugin-id>/<tab-id>` and lazy-loads `mountProject({element, projectId, tabId, api, signal})` when opened. Return cleanup for resources owned by the tab. `ProjectPluginRoute` declares a fixed path and GET, POST or PUT at `/api/projects/<project-id>/plugins/<plugin-id>/<path>`. GET declares allowed query keys. The router and manager check project scope, activation and the registered method before dispatch. The project ID is supplied by the host.
+
 ## Screen OCR maintenance
 
 Classic Screen OCR is in maintenance-only mode. LLM-based AI Screen Analysis is the primary direction for image analysis. Preserve existing OCR scenarios, report formats and historical data compatibility. Apply the [maintenance and verification policy](../AGENTS.md#screen-ocr--maintenance-only) to changes that affect Screen OCR or its shared contracts. Jira and other consumers can continue to use saved OCR results.
@@ -127,6 +130,14 @@ Before generating the summary, use **Fetch issues** to include Jira task context
 In **Schedule → Automation**, place **Fetch Jira issues from screenshots** before **Generate summary** to include the fetched issue details. Review the drafts in the meeting tab. The disabled **Prepare Jira updates** schedule option lists potential Jira publishing destinations.
 
 On **Prepare Jira updates**, review the issue URL, field and text next to the draft, then select **Send to Jira** to send it immediately. Sending writes the reviewed draft as plain text to **Meeting Assistant Comment** (`customfield_17589`), a Jira **Plain paragraph** field. The configured Jira account must have permission to edit the issue, and the field must be associated with the project and issue type. The server verifies the field name, schema and empty value on the issue immediately before writing. Jira enforces edit permissions when it receives the update. The supporting quote stays in the preview for review.
+
+## Jira Analytics
+
+Jira Analytics is registered separately from Jira Cloud, starts disabled, and contributes the project **Analytics** tab. Its math, catalog, sync coordinator, saved preferences and UI live in the plugin. The host supplies the restricted `JiraProjectReader` capability with fixed project, catalog, search, issue-access and history reads. The reader adapts the saved Jira connection and project link and pins the destination and current credential version for each explicit operation. The plugin receives safe project data through the port. It has no generic Jira transport or access to the token.
+
+The host controls filesystem paths, size limits, the worker and the final pre-publication guard. The plugin owns schema validation, access rules, coverage and point calculation. The worker reads and validates the single revisioned snapshot and writes its atomic replacement off the main event loop. Paged points and issue details are tied to the current snapshot and criteria revisions. The 64 MiB allowance is specific to analytics snapshots. Ordinary scoped records retain their 1 MiB limit. Binding, preferences and durable access state use separate records.
+
+The backend creates its coordinator on activation. Deactivation aborts active work and closes the worker. Shutdown uses the same cleanup through the manager. Browser unmount cancels local requests and clears its view and card cache. An accepted refresh belongs to the backend and can finish after the tab is closed. See the [manual operations contract](manual-operation-api.md#jira-analytics).
 
 ## Outgoing Webhooks
 

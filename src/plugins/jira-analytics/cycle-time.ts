@@ -5,6 +5,11 @@ import type { CompleteHistory, ReconstructedHistory } from './history';
 
 const dayMs = 86_400_000;
 
+type MeasuredInterval = StatusInterval & {
+    included: boolean;
+    reason: 'included' | 'after-completion' | 'completion-status' | 'status-not-selected';
+};
+
 export type CycleTimeResult =
     | { state: 'unavailable'; reason: 'no-completion-statuses' | 'no-working-statuses' }
     | { state: 'excluded'; reason: CycleTimeExclusion }
@@ -16,7 +21,7 @@ export type CycleTimeResult =
         firstWorkMs: number;
         reopenCount: number;
         transitions: CompleteHistory['transitions'];
-        intervals: readonly (StatusInterval & { included: boolean })[];
+        intervals: readonly MeasuredInterval[];
         byStatus: readonly StatusTime[];
     };
 
@@ -53,7 +58,7 @@ export function calculateCycleTime(
     const totals = new Map<JiraId, number>();
     let firstWorkMs: number | undefined;
     let cycleMs = 0;
-    const intervals = history.intervals.map((interval, index) => {
+    const intervals = history.intervals.map((interval, index): MeasuredInterval => {
         const included = index <= finalEntry && working.has(interval.statusId);
         if (included) {
             const durationMs = interval.endMs - interval.startMs;
@@ -61,7 +66,9 @@ export function calculateCycleTime(
             totals.set(interval.statusId, (totals.get(interval.statusId) ?? 0) + durationMs);
             cycleMs += durationMs;
         }
-        return { ...interval, included };
+        const reason = included ? 'included' : index > finalEntry ? 'after-completion' :
+            completion.has(interval.statusId) ? 'completion-status' : 'status-not-selected';
+        return { ...interval, included, reason };
     });
     if (firstWorkMs === undefined) return { state: 'excluded', reason: 'no-time-in-selected-statuses' };
 
