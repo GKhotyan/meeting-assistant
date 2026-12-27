@@ -1,3 +1,5 @@
+import { mountAdditional } from './additional';
+export { mountSchedule } from './additional';
 import { mountIssueUpdates } from './issue-updates';
 
 const endpoint = '/api/plugins/jira/';
@@ -221,6 +223,7 @@ export function mount({ element, meetingId, api, signal, tabId }) {
   const results = node('ul', '', 'jira-issues');
   const destination = node('p', '', 'muted');
   element.append(destination, actions, results);
+  mountAdditional({ element, meetingId, api, signal });
 
   let timer, automation, resultKey, submitting, pollError = '';
   let sources = [];

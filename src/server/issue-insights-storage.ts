@@ -17,7 +17,7 @@ export interface InsightsHost {
     authorize(access: Access, phase: Phase): { generation: string; issueIds: readonly string[]; pageRevision?: number } | null;
     /** Point lookup only. Null closes access, unverified is safe for explicitly requested archive reads. */
     lookup(access: Access, mid: string): Current;
-    source(access: Access, mid: string): Source;
+    source(access: Access, mid: string, expected: Current): Source;
     /** On cold pages only, validate changed transcripts off the main thread. */
     planPage?(access: Access, mids: string[]): {
         scan: TranscriptFile[]; checked: Map<string, Current>;
@@ -144,7 +144,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
-                    if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid);
+                    if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid, context.current ?? null);
                     active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [] };
                     worker.postMessage({ id, command, context } satisfies Request);
                     return;

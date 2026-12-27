@@ -19,6 +19,8 @@ export interface ScheduleInput {
     summaryPrompt?: string;
     summaryModel?: SummaryModelSelection | null;
     automation?: AutomationConfig;
+    jiraAdditional?: null | ({ enabled: true; scopeVersion: string; summary: boolean; insights: boolean } &
+        ({ mode: 'jql'; jql: string } | { mode: 'statuses'; statusIds: string[] }));
     name: string;
     meetingUrl: string;
     weekdays: number[]; // ISO weekdays: Monday=1, Sunday=7
@@ -75,6 +77,22 @@ export function nextOccurrence(rule: Pick<ScheduleInput, "weekdays" | "time" | "
     }
     throw Error("Could not calculate the next weekly occurrence");
 }
+// Keep only the bounded schedule DTO. The plugin validates the actual destination and query.
+function additional(value: ScheduleInput['jiraAdditional']) {
+    if (value === null) return null;
+    if (value?.enabled === true && typeof value.scopeVersion === 'string' && /^[a-f0-9]{64}$/.test(value.scopeVersion) &&
+        typeof value.summary === 'boolean' && typeof value.insights === 'boolean' && (value.summary || value.insights)) {
+        const { enabled, summary, insights, scopeVersion, mode } = value;
+        const base = { enabled, summary, insights, scopeVersion } as const;
+        if (mode === 'jql' && typeof value.jql === 'string' && value.jql.trim() && value.jql.length <= 2000)
+            return { ...base, mode, jql: value.jql } as const;
+        if (mode === 'statuses' && Array.isArray(value.statusIds) && value.statusIds.length && value.statusIds.length <= 100 &&
+            value.statusIds.every(id => typeof id === 'string' && /^\d{1,32}$/.test(id)))
+            return { ...base, mode, statusIds: value.statusIds.slice() };
+    }
+    throw new AppError(400, 'Choose a Jira filter and at least one consumer.');
+}
+
 function validate(value: ScheduleInput): ScheduleInput & {
     enabled: boolean;
     botName: string;
@@ -102,6 +120,7 @@ function validate(value: ScheduleInput): ScheduleInput & {
     return {
         summaryPrompt: summaryPrompt(value.summaryPrompt),
         ...(value.summaryModel === undefined ? {} : { summaryModel: parseSummaryModel(value.summaryModel) }),
+        ...(value.jiraAdditional === undefined ? {} : { jiraAdditional: additional(value.jiraAdditional) }),
         ...(value.automation === undefined ? {} : { automation: parseAutomation(value.automation) }),
         name: value.name.trim(), meetingUrl: input.meetingUrl, botName: input.botName,
         weekdays: [...new Set(value.weekdays)].sort((a, b) => a - b),

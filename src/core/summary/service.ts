@@ -89,6 +89,7 @@ interface SummaryBlocker {
 interface SummaryHooks extends EventSink, SummaryExtensions {
     summarySources?(): { id: string; revision: number }[];
     finalFormatting?: SummaryFormatting;
+    referenceVersion?(id: string): string | undefined;
     manualBlocker?(session: Session): SummaryBlocker | undefined;
 }
 
@@ -195,7 +196,11 @@ export class Summaries {
                 processing = transcription.status === 'processing';
             } catch { /* Saved summaries remain readable when the source is unavailable. */ }
         }
-        const stale = instructionsChanged || (!!state.result && hash !== state.result.transcriptHash);
+        const reference = this.extensions?.finalFormatting?.reference;
+        const savedVersion = reference && Array.isArray(state.result?.additionalContext) &&
+            state.result.additionalContext.find(item => item && reference.appliesTo(item))?.content;
+        const referenceChanged = !!savedVersion && savedVersion !== this.extensions?.referenceVersion?.(id);
+        const stale = referenceChanged || instructionsChanged || (!!state.result && hash !== state.result.transcriptHash);
         return { session, revision, hash, previous, processing,
             state: { ...structuredClone(state), stale, instructions, instructionsChanged } };
     }

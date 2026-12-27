@@ -95,7 +95,7 @@ sqliteTest('versioned display and summary mentions never become evidence of disc
     const { store, host } = await fixture(t);
     const { hash } = require('./fixture');
     const sourceVersion = hash('display');
-    host.snapshot = { ...host.snapshot, summary: { text: 'PIM-1234', sourceVersion }, frames: [{ frameRef: 'frame', sourceVersion }] };
+    host.snapshot = { ...host.snapshot, summary: { text: 'PIM-1234', sourceVersion }, frames: [{ frameRef: 'frame', sourceVersion, issueKey: 'PIM-1234' }] };
     const m = packet().mentions[0];
     await save(store, {
         mentions: [

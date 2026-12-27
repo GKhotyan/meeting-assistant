@@ -44,7 +44,8 @@ export type Profile = {
     extractor: string; promptHash: Hash; model: string; paramsHash: Hash; destinationHash: Hash
 }
 export type Input = {
-    transcriptVer: Hash; sourcesHash: Hash; profile: Profile
+    // Legacy audio hash, optionally followed by ':' and the saved context hash.
+    transcriptVer: Hash; sourcesHash: string; profile: Profile
     coverage: 'complete' | 'partial'
 }
 export type Packet = { mentions: readonly Mention[]; observations: readonly Observation[] }
@@ -146,15 +147,29 @@ export type InsightsReader = Pick<InsightsStore, 'getIssueHistory' | 'getIssueMe
 
 // Only the host supplies this ephemeral snapshot. No transcript is persisted.
 export type Source = {
+    additional?: {
+        sourceVersion: string; origin: 'start' | 'manual'; mode: 'jql' | 'statuses'; receivedAt: string;
+        coverage: 'Partial' | 'Completed';
+        issues: readonly {
+            id: string; key: string; summary: string; description: string; descriptionTruncated?: true;
+            statusId: string; status: string; type: string; updatedAt?: string;
+        }[];
+    };
     text: string;
-    segments: readonly { text: string; startMs: number; endMs: number }[];
+    segments: readonly { text: string; startMs: number; endMs: number; speaker?: number }[];
     audioId: string | null;
     audioStartMs: number | null;
     summary?: { sourceVersion: Hash; text: string };
-    frames?: readonly { frameRef: Id; sourceVersion: Hash }[];
+    screen?: { processed: number; total: number; sourceVersion: Hash };
+    frames?: readonly {
+        frameRef: Id; sourceVersion: Hash; issueKey: string; capturedAtMs?: Ms; endCaptureMs?: Ms; audioOffsetMs?: Ms;
+    }[];
+    jira?: readonly {
+        source: 'transcript' | 'ai-screen-analysis'; key: string; summary: string; status: string | null;
+        description: string; descriptionTruncated?: boolean;
+    }[];
 };
-// The production transcript-only profile has a single supplemental input, the
-// manifest audio anchor. Cleanup can remove it after publication.
+// Media cleanup can remove the audio anchor independently of saved context.
 export type Current = (Input & { archivedAudio?: true; createdMs?: number }) | 'unverified' | null;
 export type Operation = Exclude<keyof InsightsStore, 'close'>;
 export type Args<K extends Operation> = Omit<Parameters<InsightsStore[K]>[0], 'signal'>;

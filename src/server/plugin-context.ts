@@ -98,7 +98,7 @@ export function createPluginContext(
         const status = (value as { status?: unknown })?.status;
         const beforeDelivery = id === 'outgoing-webhooks' && key.startsWith('delivery-') && status === 'unconfirmed';
         const beforeAnalysis = (id === 'jira' || id === 'ai-screen-analysis') && status === 'running';
-        storage.write(['plugins', id, key + '.json'], value, beforeDelivery || beforeAnalysis);
+        storage.write(['plugins', id, key + '.json'], value, beforeDelivery || beforeAnalysis || (id === 'jira' && key.startsWith('additional-')));
       },
     },
     log(event: PluginLogEvent) {

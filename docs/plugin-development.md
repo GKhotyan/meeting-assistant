@@ -37,7 +37,7 @@ All built-ins receive the common context described above. The matrix lists addit
 | Transcript Statistics | Common context | Meeting GET and Statistics tab | None |
 | Screen OCR | Ready screenshot streams and timestamp sidecars | Meeting GET/POST and OCR tab. Local OCR subprocess | Saved intervals and `analyze` |
 | AI Screen Analysis | Ready screenshot streams and timestamp sidecars, host image-model adapter | Meeting GET/POST, model and request-policy settings, analysis tab | Saved intervals and `analyze` |
-| Jira Cloud | Own Jira connection and token, linked project, saved issue keys and summary | Meeting lookups, saved update previews, manual writes to Meeting Assistant Comment, connection and project actions, Jira tabs | Saved issue context and `issues` |
+| Jira Cloud | Own connection and token, project reader, saved issue keys and summary, guarded meeting storage | Project links, status and JQL selection, meeting lookups, update previews, manual writes to Meeting Assistant Comment | Optional recording-start snapshot, saved issue context and `issues` |
 | Jira Analytics | Read-only project reader and scoped analytics snapshot port | Project verification, manual refresh, local points and issue history, Analytics tab, local issue permissions for the host | None |
 | Issue Insights | Host activation and deactivation only | Local storage lifecycle, no routes or UI contributions | None |
 | Outgoing Webhooks | Own destination, token and mapping, full saved summary artifact for formatting and delivery identity | Connection settings, meeting status and send/retry requests, Webhook tab | No summary hook. Schedule step `send` |
@@ -102,7 +102,7 @@ A `project-tab` contribution declares an ID and title in the manifest, with a re
 
 ## Screen OCR maintenance
 
-Classic Screen OCR is in maintenance-only mode. LLM-based AI Screen Analysis is the primary direction for image analysis. Preserve existing OCR scenarios, report formats and historical data compatibility. Apply the [maintenance and verification policy](../AGENTS.md#screen-ocr--maintenance-only) to changes that affect Screen OCR or its shared contracts. Jira and other consumers can continue to use saved OCR results.
+Classic Screen OCR is in maintenance-only mode. LLM-based AI Screen Analysis is the primary direction for image analysis. Preserve existing OCR scenarios, report formats and historical data compatibility. Apply the [maintenance and verification policy](../AGENTS.md#screen-ocr--maintenance-only) to changes that affect Screen OCR or its shared contracts. Jira Integration can continue to use saved OCR results for its existing workflows. [Issue Insights](#issue-insights) excludes them entirely.
 
 ## Transcript Statistics walkthrough
 
@@ -121,6 +121,18 @@ For audio-only meetings, save a transcript and select **Fetch Jira issues from t
 Jira uses the saved partial AI Screen Analysis timeline for the current unfinished analysis when one is available. It can also use the last completed report after its analysis plugin is disabled or a later analysis fails. **Prepare Jira updates** appears once a summary is saved and at least one source has issue keys. While Jira is enabled, summaries use saved Jira details from all current sources. The scheduled Jira step fetches descriptions using the Screen OCR workflow. For manual summaries, use **Fetch issues** on the meeting's Jira tab to save the task details first.
 
 On a project page, open **Jira**, enter a Jira project key and choose **Save project link**. **Load statuses** lists the Jira workflow statuses for each issue type in the linked project. The link stores the Jira site and project ID in the plugin's scoped storage. Switching Jira sites requires a link for the new site. The host checks that the local project exists before dispatching these built-in operations through the plugin activation gate.
+
+### Additional Jira issues
+
+**Fetch additional issues from Jira** is off by default. In a recurring schedule, choose a linked project, enable the option and choose **Select statuses** or **Custom JQL**. **Load statuses** reads workflows across issue types. Saved selections use numeric IDs. **Check query** explicitly runs a one-result search. Choose **Use in Meeting Summary**, **Use in Issue Insights** or both. The schedule stores the query as private configuration in `schedules.json`. Keep secrets out of it.
+
+The Jira backend takes a copy of the scheduled launch selection on meeting creation. It starts one bounded search after the recording transition. It can run independently of post-recording automation, transcription and screen analysis. A failed join produces no search. Interruptions and restarts never replay an operation. Changes to the connection or project link invalidate the selection.
+
+The [Jira Cloud enhanced search endpoint](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/#api-rest-api-3-search-jql-post) receives a POST body with a numeric project restriction around the entire predicate. Sorting stays outside the predicate. The backend checks every issue's project ID and key, limits paging to five pages and 50 issues and limits normalized descriptions to 1,600 UTF-16 units. The issue array fits in 128 KiB. Partial coverage is labelled. Page results reflect the retrieval interval and may include changes made during recording.
+
+Open **Jira → Additional Jira issues** on a completed meeting for a [reviewed manual fetch](manual-operation-api.md#additional-jira-issues). This reads current Jira data, including for old meetings. Each meeting has one recording-start slot and one replaceable manual slot. A successful manual fetch selects the manual result. You can switch back to the original. Each slot retains its own consumer choices.
+
+Selected Summary candidates are untrusted reference data. Only the final summary request can receive them, within the existing context budget. Summary saves their version and retrieval label. The source remains in Jira storage. A matching status or list membership alone provides no evidence of discussion. No extra Jira request occurs during generation.
 
 ### Jira update previews
 
@@ -142,9 +154,28 @@ The backend creates its coordinator on activation. Deactivation aborts active wo
 
 ## Issue Insights
 
-This backend-only plugin starts disabled. Its factory receives only two lifecycle operations from the composition root. The host owns the internal structured observation API, worker, paths, access checks and deletion. There is no extraction, external processing or issue view. First activation requires a compatible runtime with `node:sqlite` and backup support (Node 22.16+, 23.8+ or 24 and later within their respective release lines).
+This backend-only plugin starts disabled. Its factory receives only two lifecycle operations from the composition root. The host owns the internal structured observation API, worker, paths, access checks and deletion. The server can extract candidate context locally. There is no automated observation generation, external processing or issue view. First activation requires a compatible runtime with `node:sqlite` and backup support (Node 22.16+, 23.8+ or 24 and later within their respective release lines).
 
-On activation Jira Analytics registers a server-only reader for the current project binding, revisions and permitted issue ID/key pairs. It uses the validated local snapshot independently of chart filters. Disabling either plugin invalidates grants. An unconfirmed mention in a confirmed project scope may be retained without a verified issue ID. Only verified links can appear in issue history. The host resolves current meeting membership and checks transcript versions for the selected page.
+On activation Jira Analytics registers a server-only reader for the current project binding, revisions and permitted issue ID/key pairs. It uses the validated local snapshot independently of chart filters. Disabling either plugin invalidates grants. An unconfirmed mention in a confirmed project scope may be retained without a verified issue ID. Only verified links can appear in issue history. The host resolves current meeting membership and checks input versions for the selected page.
+
+The internal `prepare` operation reads local data only. The saved transcript is sufficient in a confirmed Jira scope. The following rules apply to additional inputs.
+
+- AI Screen Analysis is optional and is the only visual source. While active, it supplies the saved partial timeline matching the current checkpoint or the last completed report. The host checks a display against the detected issue key, frame number and report version. A display alone cannot establish discussion.
+- While Jira Integration is active, the host reads individual meeting snapshots for the transcript and any available AI Screen Analysis keys. It checks the site, account, ordered key list, canonical issue URL and local Jira Analytics permissions. Jira details provide context only. Each mention or display must have independent evidence in the transcript or AI report.
+- A selected additional snapshot can supply unmentioned candidates. The host checks both project identities, site, connection, link revision, credential version and the current Analytics grant. Explicit denials and ID/key conflicts take precedence. Candidate IDs outside the Analytics snapshot never grant SQL history or correction access.
+- Never read combined Jira results, meeting summaries or data of unknown origin as evidence. Classic Screen OCR has no role in preparation, fallback, versioning or invalidation, including through saved Jira data.
+
+The source version keeps the existing audio hash and appends a separate hash only when saved context contributes. Media cleanup can preserve previously verified speech times without hiding changes to the report or Jira context. The host rechecks inputs before publication. Disabling AI Screen Analysis drops its frames and associated Jira context from new inputs. Earlier results retain their original versions.
+
+### Local context extraction
+
+Use `services.issueInsights.extractContext({ access, mid, signal })` with a current project grant. The [host](../src/server/issue-insights-host.ts) reads the same detached inputs as `prepare` and passes a stateless matcher to the [context builder](../src/plugins/issue-insights/context.ts). This operation has no HTTP route. It returns a transient `MeetingContext` and never starts a processing attempt, publishes an observation, edits a correction or calls a provider.
+
+- `transcriptMentions` yields each occurrence. `transcriptKeys` still limits the existing Jira lookup to the first 50 distinct keys. Number cues and spoken prefixes use the confirmed Analytics project key for extraction. The existing Jira snapshot lookup keeps its own linked-project rules.
+- Text ranges are zero-based, half-open UTF-16 offsets. Each segment part has its own exact quote and offsets. Missing or ambiguous alignment can leave a mention without timing. Times are audio-relative milliseconds at segment precision. The context retains the full transcript in `text` and every indexed segment once, including anonymous speaker numbers when available. `additional` describes the selected snapshot and each matching candidate carries its own additional issue data.
+- Fragments group nearby turns around mentions and may contain unrelated speech. Each candidate keeps separate references to speech, AI detections and fragments. The host supplies permitted local issue IDs as candidates only. A matching key alone cannot verify a historical link.
+- Relations compare the mention's own turns against timed displays. A conflict indicates different keys during an overlap. It cannot resolve which task was discussed. Untimed displays remain separate.
+- Change `contextAlgorithm` when recognition, alignment, time comparison or fragment rules change. The context fingerprint binds that version, the meeting, source versions, confirmed project and local access revisions. It is independent of the stored observation profile and user prompts.
 
 ## Outgoing Webhooks
 

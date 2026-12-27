@@ -541,6 +541,53 @@ function scheduleDate(value, zone) {
     timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(value));
 }
+const scheduleJira = (() => {
+  const enabled = $("schedule-jira-enabled"), element = $("schedule-jira-fields"), project = $("schedule-project");
+  let request, read, saved, available;
+  async function render(projectId, config) {
+    request?.abort();
+    read = undefined;
+    const active = available = PluginUI.isActive("jira");
+    $("schedule-jira").hidden = !active && !saved;
+    element.hidden = !enabled.checked;
+    element.replaceChildren();
+    if (!enabled.checked) return;
+    if (!active) {
+      element.textContent = "Unavailable · Enable Jira Cloud in Settings or turn this option off.";
+      return;
+    }
+    request = new AbortController();
+    const { signal } = request;
+    element.textContent = "Loading…";
+    try {
+      const { mountSchedule } = await import("/plugins/jira.js");
+      if (signal.aborted) return;
+      const value = await mountSchedule({ element, api, signal, projectId, saved: config });
+      if (!signal.aborted) read = value;
+    } catch (error) {
+      if (!signal.aborted) element.textContent = error.message;
+    }
+  }
+  enabled.addEventListener("change", () => void render(project.value));
+  project.addEventListener("change", () => void render(project.value));
+  window.addEventListener("plugins-changed", () => {
+    if (!$("schedule-form").hidden && available !== PluginUI.isActive("jira"))
+      void render(project.value, saved);
+  });
+  return {
+    reset(rule) {
+      saved = rule?.jiraAdditional;
+      enabled.checked = !!saved?.enabled;
+      void render(rule?.projectId, saved);
+    },
+    payload() {
+      if (!enabled.checked) return saved ? { jiraAdditional: null } : {};
+      if (!read) throw Error("Review the Jira project and filter before saving.");
+      return { jiraAdditional: read() };
+    },
+  };
+})();
+
 function editSchedule(rule) {
   editingScheduleId = rule?.id || null;
   $("schedule-form").reset();
@@ -553,6 +600,7 @@ function editSchedule(rule) {
   $("schedule-mode").value = rule?.recordingMode || "video";
   SummaryInstructions.reset(rule?.summaryPrompt || "", rule?.summaryModel);
   ScheduleAutomation.reset(rule?.automation);
+  scheduleJira.reset(rule);
   void ScheduleAutomation.refresh();
   for (const input of document.querySelectorAll('input[name="weekday"]')) {
     input.checked = (rule?.weekdays || []).includes(Number(input.value));
@@ -575,6 +623,7 @@ function closeScheduleEditor() {
   $("schedule-form").reset();
   SummaryInstructions.reset();
   ScheduleAutomation.reset();
+  scheduleJira.reset();
   renderSchedules();
   const card = [...$("schedules").children].find(node => node.dataset.scheduleId === previousId);
   (card?.querySelector("button") || $("add-schedule")).focus();
@@ -703,7 +752,11 @@ $("schedule-form").addEventListener("submit", async event => {
   if (scheduleBusy) return;
   const weekdays = [...document.querySelectorAll('input[name="weekday"]:checked')].map(input => Number(input.value));
   if (!weekdays.length) { notice("Choose at least one weekday.", true); return; }
+  let additional;
+  try { additional = scheduleJira.payload(); }
+  catch (error) { notice(error.message, true); return; }
   const body = {
+    ...additional,
     name: $("schedule-name").value, meetingUrl: $("schedule-url").value,
     ...Projects.assignment($("schedule-project")),
     botName: $("schedule-bot").value,

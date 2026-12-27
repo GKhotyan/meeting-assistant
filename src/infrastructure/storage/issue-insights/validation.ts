@@ -40,7 +40,9 @@ export function freshness(saved: Input | null, current: Current, pending: boolea
     if (saved.transcriptVer !== current.transcriptVer) reasons.push('transcript');
     // Keep already validated speech timestamps after media cleanup. Never use
     // this exception to admit a new publication against a missing anchor.
-    if (saved.sourcesHash !== current.sourcesHash && !(current.archivedAudio && 'run' in saved)) reasons.push('sources');
+    const archived = current.archivedAudio && 'run' in saved;
+    if (archived ? saved.sourcesHash.split(':')[1] !== current.sourcesHash.split(':')[1]
+        : saved.sourcesHash !== current.sourcesHash) reasons.push('sources');
     if (profileHash(saved) !== profileHash(current)) reasons.push('profile');
     if (saved.coverage !== current.coverage) reasons.push('coverage');
     if (pending) reasons.push('review');
@@ -51,7 +53,8 @@ function validateInput(i: Input) {
     exact(i, 'transcriptVer sourcesHash profile coverage');
     exact(i.profile, 'extractor model paramsHash promptHash destinationHash');
     ensure(['complete', 'partial'].includes(i.coverage) && text(i.profile.extractor, 128) && text(i.profile.model, 256) &&
-        [i.transcriptVer, i.sourcesHash, i.profile.paramsHash, i.profile.promptHash, i.profile.destinationHash].every(hash));
+        typeof i.sourcesHash === 'string' && /^[a-f0-9]{64}(:[a-f0-9]{64})?$/.test(i.sourcesHash) &&
+        [i.transcriptVer, i.profile.paramsHash, i.profile.promptHash, i.profile.destinationHash].every(hash));
 }
 
 export function validateCommand(c: Command) {
@@ -232,6 +235,7 @@ export function normalize(packet: Packet, v: string, source?: Source): Packet {
         ensure(l && typeof l === 'object');
         if (l.channel === 'transcript') {
             exact(l, 'channel segment firstChar endChar');
+            if (source) ensure(m.role !== 'display');
             excerpt(l, m.spelling, source);
         } else {
             ensure(m.role !== 'discussion' && hash(l.sourceVersion));
@@ -243,7 +247,9 @@ export function normalize(packet: Packet, v: string, source?: Source): Packet {
             } else {
                 exact(l, 'channel sourceVersion frameRef');
                 ensure(l.channel === 'screen' && id(l.frameRef));
-                if (source) ensure(source.frames?.some(f => f.frameRef === l.frameRef && f.sourceVersion === l.sourceVersion));
+                if (source) ensure(m.role === 'display' && source.frames?.some(f =>
+                    f.frameRef === l.frameRef && f.sourceVersion === l.sourceVersion && f.issueKey === m.spelling) &&
+                    (m.resolution.link !== 'verified' || m.resolution.verifiedKey === m.spelling));
             }
         }
     }

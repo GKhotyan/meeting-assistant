@@ -2,13 +2,14 @@ import { basename, join } from 'node:path';
 import type { Controller } from '../core/meetings/controller';
 import type { Session } from '../core/meetings/types';
 import type { Access, Current, Input, Source } from '../infrastructure/storage/issue-insights/contracts';
-import { ensure } from '../infrastructure/storage/issue-insights/errors';
+import { ensure, StorageError } from '../infrastructure/storage/issue-insights/errors';
 import { digest, id } from '../infrastructure/storage/issue-insights/validation';
+import type { InsightContext } from './issue-insights-context';
 import { readSource, transcriptFile, type TranscriptFile, type TranscriptVersion } from './issue-insights-transcript';
 
 type Rule = { id: string; projectId?: string | null; revision?: string };
 type Stamp = TranscriptFile & { mid: string };
-type Cached = Stamp & { version: TranscriptVersion | null };
+type Cached = Stamp & { version: TranscriptVersion | null; contextHash?: string };
 const profile = {
     extractor: 'structured-transcript-v1', model: 'none', paramsHash: digest('params'),
     promptHash: digest('prompt'), destinationHash: digest('local'),
@@ -33,13 +34,14 @@ function audio(session: Session, version: TranscriptVersion) {
 export class InsightSources {
     private manifests = new Map<string, { stamp: string; session: Session }>();
     private cache = new Map<string, Cached>();
-    private latest?: Stamp & { source: Source };
+    private latest?: Stamp & { source: Pick<Source, 'text' | 'segments'> };
     private revision = 0;
     private cursorRevision = 0;
     private rules = new Map<string, Rule>();
 
     constructor(private meetings: Pick<Controller, 'verifiedRecording' | 'projects' | 'membershipRevision' | 'recordingInUse'>,
-        private schedules: () => Rule[], private deleting: Set<string>) {}
+        private schedules: () => Rule[], private deleting: Set<string>,
+        private context: (access: Access) => ReturnType<InsightContext>) {}
 
     generation() {
         const rules = this.schedules();
@@ -76,9 +78,11 @@ export class InsightSources {
         ensure(this.meetings.projects.resolve(session, rule).projectId === access.scope.localProject, 'denied');
         const createdMs = Date.parse(session.createdAt);
         ensure(Number.isSafeInteger(createdMs), 'denied');
-        const file = { mid, ...transcriptFile(join(directory, 'transcription.json')) };
+        const jiraProjectKey = this.context(access).projectKey();
+        const file = { mid, jiraProjectKey, ...transcriptFile(join(directory, 'transcription.json')) };
         const cached = this.cache.get(mid);
-        return { session, createdMs, file, cached: cached?.stamp === file.stamp ? cached : undefined };
+        const matches = cached?.stamp === file.stamp && cached.jiraProjectKey === jiraProjectKey;
+        return { session, createdMs, file, cached: matches ? cached : undefined };
     }
 
     private remember(file: Stamp, version: TranscriptVersion | null) {
@@ -87,11 +91,11 @@ export class InsightSources {
         // file stamp invalidates subsequent cursors without rejecting the fresh lookup.
         if (previous && previous.stamp !== file.stamp) this.cursorRevision++;
         if (this.cache.size >= 8192) this.cache.delete(this.cache.keys().next().value!);
-        this.cache.set(file.mid, { ...file, version });
+        this.cache.set(file.mid, { ...file, version, contextHash: previous?.contextHash });
     }
 
     // Only the candidate IDs from this SQL page can cause file reads. The worker
-    // returns fingerprints, never a batch of transcript bodies.
+    // returns versions and bounded key lists, never a batch of transcript bodies.
     planPage(access: Access, mids: string[]) {
         const scan: Stamp[] = [];
         const checked = new Map<string, Current>();
@@ -99,7 +103,7 @@ export class InsightSources {
             try {
                 const { cached, file, session, createdMs } = this.locate(access, mid);
                 if (!cached) scan.push(file);
-                else checked.set(mid, this.current(session, createdMs, cached.version));
+                else checked.set(mid, this.snapshot(access, session, createdMs, cached.version)?.current ?? null);
             } catch { checked.set(mid, null); }
         }
         return { scan, checked, accept: (versions: (TranscriptVersion | null)[]) => {
@@ -107,47 +111,64 @@ export class InsightSources {
         } };
     }
 
-    private load(file: Stamp, session: Session) {
+    private load(file: Stamp) {
         const { transcript, version } = readSource(file);
         this.remember(file, version);
-        const { audioId, audioStartMs } = audio(session, version);
         const source = {
-            audioId, audioStartMs, text: transcript.text,
-            segments: transcript.segments.map(({ start, end, text }) =>
-                ({ text, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000) })),
+            text: transcript.text,
+            segments: transcript.segments.map(({ start, end, text, speaker }) =>
+                ({ text, speaker, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000) })),
         };
         this.latest = { ...file, source };
         return version;
     }
 
-    private current(session: Session, createdMs: number, version: TranscriptVersion | null): Current {
-        if (!version) return null;
+    private snapshot(access: Access, session: Session, createdMs: number, version: TranscriptVersion | null) {
+        if (!version) return;
         const { audioId, audioStartMs, archived } = audio(session, version);
-        return {
-            transcriptVer: version.transcriptVer, sourcesHash: digest('audio', audioId, audioStartMs),
-            profile, coverage: 'complete', createdMs, ...(archived && { archivedAudio: true }),
+        const extra = this.context(access).saved(session.id, version.keys);
+        // Keep the original audio-only version for meetings without supplemental data.
+        const contextHash = extra.additional ? digest('context-with-candidates-v1', extra.screen, extra.jira, extra.additional) :
+            extra.screen || extra.jira ? digest('context', extra.screen, extra.jira) : '';
+        const cached = this.cache.get(session.id)!;
+        if (cached.contextHash !== undefined && cached.contextHash !== contextHash) this.cursorRevision++;
+        cached.contextHash = contextHash;
+        const anchor = digest('audio', audioId, audioStartMs);
+        const input: Input = {
+            transcriptVer: version.transcriptVer, sourcesHash: contextHash ? anchor + ':' + contextHash : anchor,
+            profile, coverage: 'complete',
         };
+        return { current: { ...input, createdMs, ...(archived && { archivedAudio: true as const }) },
+            input, extra: { ...extra, audioId, audioStartMs } };
     }
 
     lookup(access: Access, mid: string): Current {
         try {
             const { session, createdMs, file, cached } = this.locate(access, mid);
-            const version = cached ? cached.version : this.load(file, session);
-            return this.current(session, createdMs, version);
+            const version = cached ? cached.version : this.load(file);
+            return this.snapshot(access, session, createdMs, version)?.current ?? null;
         } catch { return null; }
     }
 
-    source(access: Access, mid: string): Source {
-        const { session, file } = this.locate(access, mid);
-        if (this.latest?.mid !== mid || this.latest.stamp !== file.stamp) this.load(file, session);
-        const { audioId, audioStartMs } = audio(session, this.cache.get(mid)!.version!);
-        return { ...this.latest!.source, audioId, audioStartMs };
+    private collect(access: Access, mid: string) {
+        const { session, createdMs, file, cached } = this.locate(access, mid);
+        const version = cached && this.latest?.mid === mid && this.latest.stamp === file.stamp
+            ? cached.version : this.load(file);
+        ensure(version, 'denied');
+        const { input, extra } = this.snapshot(access, session, createdMs, version)!;
+        const source = { ...this.latest!.source, ...extra };
+        return { createdMs, input, source };
+    }
+
+    source(access: Access, mid: string, expected: Current): Source {
+        const { input, source } = this.collect(access, mid);
+        ensure(expected && expected !== 'unverified' && expected.sourcesHash === input.sourcesHash &&
+            expected.transcriptVer === input.transcriptVer, 'stale');
+        return source;
     }
 
     prepare(access: Access, mid: string) {
-        const current = this.lookup(access, mid);
-        ensure(current && current !== 'unverified' && current.createdMs !== undefined, 'denied');
-        const { createdMs, archivedAudio, ...input } = current;
-        return structuredClone({ createdMs, input: input satisfies Input, source: this.source(access, mid) });
+        try { return structuredClone(this.collect(access, mid)); }
+        catch { throw new StorageError('denied'); }
     }
 }

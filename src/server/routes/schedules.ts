@@ -39,6 +39,13 @@ export async function schedulesRoutes(context: RouteContext): Promise<boolean> {
             const previous = id ? options.scheduler?.list().find(rule => rule.id === id)?.automation : undefined;
             value.automation = validateAutomation(value.automation, automation.catalog(), previous);
         }
+        if (value && Object.hasOwn(value, 'jiraAdditional') && value.jiraAdditional !== null) {
+            const previous = id && options.scheduler?.list().find(rule => rule.id === id);
+            const project = Object.hasOwn(value, 'projectId') ? value.projectId : previous && previous.projectId;
+            if (!project || typeof project !== 'string') throw new AppError(400, 'Choose a project linked to Jira.');
+            value.jiraAdditional = await context.plugins.routeProject('jira', 'additional-options', project, 'POST',
+                async () => ({ action: 'validate', config: value.jiraAdditional }));
+        }
         return value;
     };
     if (path === "/api/schedules" && options.scheduler) {

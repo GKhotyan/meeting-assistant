@@ -1,4 +1,5 @@
 import type { ContextFragment } from '../../plugin-sdk';
+import type { AdditionalSnapshot } from './additional';
 import type { Issue } from './meeting-issues';
 
 type Fragment = Omit<ContextFragment, 'pluginId'>;
@@ -62,4 +63,34 @@ export function summaryFragments(issues: readonly Issue[]): Fragment[] {
         remaining -= draft.allowance;
     }
     return drafts.map(draft => draft.finish(draft.allowance));
+}
+
+// Keep existing explicit sources first. The version and retrieval time travel with every
+// independently admissible fragment, even when the model budget drops earlier fragments.
+export function candidateFragments(saved: AdditionalSnapshot,
+    explicit: Issue[]): Fragment[] {
+    const known = new Set(explicit.map(issue => issue.key));
+    const remaining = saved.issues.filter(item => !known.has(item.key));
+    const overlap = saved.issues.filter(item => known.has(item.key)).map(item => item.key);
+    const fragments: Fragment[] = [];
+    let batch: object[] = [];
+    const make = (): Fragment => ({
+        source: 'Jira candidates · ' + saved.receivedAt, kind: 'jira-candidates', finalOnly: true,
+        content: JSON.stringify({ version: saved.fingerprint, origin: saved.origin, mode: saved.mode, coverage: saved.status,
+            total: saved.issues.length, ...(overlap.length && !fragments.length && { alsoListed: overlap }), candidates: batch }),
+    });
+    const allowance = Math.max(80, Math.min(1200, Math.floor(8500 / Math.max(remaining.length, 1)) - 120));
+    for (const { key, summary, description, status, type, descriptionTruncated } of remaining) {
+        const prefix = description.slice(0, allowance).replace(/[\uD800-\uDBFF]$/u, '');
+        const item = { key, summary, status, type, description: prefix,
+            ...(descriptionTruncated || prefix !== description ? { descriptionTruncated: true } : {}) };
+        batch.push(item);
+        if (size(make()) > fragmentBudget && batch.length > 1) {
+            batch.pop();
+            fragments.push(make());
+            batch = [item];
+        }
+    }
+    if (batch.length || overlap.length) fragments.push(make());
+    return fragments;
 }

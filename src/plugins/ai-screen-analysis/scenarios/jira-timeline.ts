@@ -51,7 +51,7 @@ export function captureTiming(frame: ReadyScreenshot): CaptureTiming | undefined
     if (timestamp !== undefined) return { capturedAtMs: Number(timestamp) };
 }
 
-function isAdjacent(last: CaptureTiming, next: CaptureTiming | undefined): next is CaptureTiming {
+export function isAdjacent(last: CaptureTiming, next: CaptureTiming | undefined): next is CaptureTiming {
     if (!next) return false;
     const gap = next.capturedAtMs - last.capturedAtMs;
     return gap > 0 && gap <= maxGapMs;

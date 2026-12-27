@@ -2017,3 +2017,12 @@ footer {
   .jira-analytics .analytics-issue-drawer { width: 100%; }
   .jira-analytics :is(.issue-drawer-content, .analytics-issue-drawer .drawer-heading) { padding-inline: 16px; }
 }
+
+.jira-additional { min-width: 0; overflow-wrap: anywhere; }
+.jira-additional-fields { display: grid; gap: 12px; min-width: 0; padding: 0; margin: 12px 0 0; border: 0; }
+.jira-additional-fields > * { min-width: 0; max-width: 100%; }
+.jira-additional-fields .automation-toggle { display: flex; margin: 0; font-weight: 500; }
+.jira-additional-fields .automation-toggle input { flex: none; }
+.jira-additional-fields p { margin: 6px 0; font-size: 13px; }
+.jira-additional-fields textarea { width: 100%; resize: vertical; }
+.jira-status-choices:not(:empty) { display: grid; gap: 8px; max-height: 180px; overflow-y: auto; margin: 12px 0; }

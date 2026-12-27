@@ -19,6 +19,13 @@ When the summary form returns `blockedBy`, disable generation and display its me
 
 Jira draft previews are read from the saved summary using GET `issue-updates`. For publishing, use the row's `publish` entry from GET `issue-updates` and display its `destination` with the draft text. POST `publish-issue-update` with the same meeting query and the reviewed `source`, `issueKey` and `formVersion`. The server validates the draft and connection before checking the Jira field and again before writing. A missing, populated or noneditable field prevents publication. If Jira does not confirm the write, inspect the issue before another attempt.
 
+## Additional Jira issues
+
+- GET `/api/projects/{id}/plugins/jira/additional-options` returns the linked site, project key and ID, `scopeVersion` and `formVersion`. POST to that path with `action: "statuses"` and the form version to fetch real statuses, or `action: "check"`, the form version and `config` for a one-result search. Never put JQL in the URL.
+- The schedule field `jiraAdditional` accepts `null` to turn it off. An enabled configuration contains `enabled: true`, `scopeVersion`, the booleans `summary` and `insights`, plus either `mode: "statuses"` with `statusIds` or `mode: "jql"` with `jql`. Select at least one consumer. Saving validates the scope and filter locally.
+- GET `/api/plugins/jira/additional?meetingId={id}` provides the meeting form, previous snapshot metadata and `projectForm` for the project actions. POST `action: "review"` with the meeting `formVersion` and `config`. Display the project, effective scoped query, consumer choices and replacement behavior. After confirmation POST `action: "fetch"` with the same configuration and returned `review`. Review again after any change or failure.
+- POST `action: "select"` with `selected: "start"` or `"manual"` and the current meeting `formVersion` to switch saved results locally.
+
 ## Jira Analytics
 
 Use `/api/projects/{id}/plugins/jira-analytics/` for the endpoints below.

@@ -9,26 +9,38 @@ import type {
 } from '../infrastructure/storage/issue-insights/contracts';
 import { installedDatabase } from '../infrastructure/storage/issue-insights/database';
 import { codeOf, ensure, StorageError } from '../infrastructure/storage/issue-insights/errors';
+import { digest } from '../infrastructure/storage/issue-insights/validation';
+import { buildMeetingContext, contextAlgorithm, type MeetingContext } from '../plugins/issue-insights/context';
+import { transcriptMentions } from '../plugins/jira';
 import type { LocalIssueReader } from '../plugins/jira-analytics/backend';
+import type { InsightContext } from './issue-insights-context';
 import { InsightSources } from './issue-insights-sources';
 import { openInsightsStore, type InsightsHost } from './issue-insights-storage';
 
-type Grant = { access: Access; issueIds: string[]; permission: Awaited<ReturnType<LocalIssueReader>> };
+type Grant = {
+    access: Access; issueIds: string[]; context: ReturnType<InsightContext>;
+    permission: Awaited<ReturnType<LocalIssueReader>>;
+};
 type Save = Publish & { createdMs: number };
 type Options = {
     meetings: ConstructorParameters<typeof InsightSources>[0] & Pick<Controller, 'root' | 'readOnly' | 'recordingReserveBytes'>;
     schedules: ConstructorParameters<typeof InsightSources>[1];
     work: WorkLifecycle;
+    context: InsightContext;
     active(id: string): boolean;
     deleting: Set<string>;
 };
 
 /** One owner per composition. Only the lifecycle pair goes to the built-in plugin. */
-export function createInsightsHost({ meetings, schedules, work, active, deleting }: Options) {
+export function createInsightsHost({ meetings, schedules, work, active, deleting, context }: Options) {
     const root = resolve(meetings.root);
-    const sources = new InsightSources(meetings, schedules, deleting);
     const reserveBytes = meetings.recordingReserveBytes;
     const grants = new Map<string, Grant>();
+    const sources = new InsightSources(meetings, schedules, deleting, access => {
+        const grant = grants.get(access.ticket);
+        ensure(grant, 'denied');
+        return grant.context;
+    });
     const jobs = new Map<string, number>();
     let reader: LocalIssueReader | undefined;
     let store: InsightsStore | undefined;
@@ -137,7 +149,10 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
                 scope: { localProject, site, jiraProject, connectionId, scopeRev },
             };
             if (grants.size >= 32) grants.delete(grants.keys().next().value!);
-            grants.set(access.ticket, { access, permission, issueIds: [...permission.issues.keys()] });
+            grants.set(access.ticket, {
+                access, permission, issueIds: [...permission.issues.keys()],
+                context: context(access.scope, permission),
+            });
             return { ok: true, value: structuredClone(access) };
         } catch { return { ok: false, code: cancel.aborted ? 'cancelled' : 'denied' }; }
         finally { work.activity(false); }
@@ -186,11 +201,32 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         });
     }
 
+    // Detached preview only. No observation packet, attempt or database write.
+    function extractContext({ access, mid, signal }: MeetingKey): Reply<MeetingContext> {
+        return run(mid, async () => {
+            ensure(!signal.aborted, 'cancelled');
+            ensure(authorize(access), 'denied');
+            const { projectKey, issues } = grants.get(access.ticket)!.permission;
+            const { createdMs, input, source } = sources.prepare(access, mid);
+            const { transcriptVer: transcript, sourcesHash: sourcesVersion } = input;
+            const analytics = access.snapshotRev;
+            const fingerprint = digest('meeting-context', contextAlgorithm, mid, createdMs, access.scope, projectKey,
+                transcript, sourcesVersion, analytics, access.bindingRev, access.accessRev);
+            const value = buildMeetingContext({
+                meetingId: mid, createdMs, projectKey,
+                versions: { algorithm: contextAlgorithm, transcript, sources: sourcesVersion, analytics, fingerprint },
+            }, source, transcriptMentions, issues);
+            ensure(!signal.aborted, 'cancelled');
+            ensure(authorize(access), 'denied');
+            return { ok: true, value };
+        });
+    }
+
     const api: InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getProcessingState' | 'saveManualCorrection'> & {
-        access: typeof access; saveMeetingResult: typeof saveMeetingResult;
+        access: typeof access; saveMeetingResult: typeof saveMeetingResult; extractContext: typeof extractContext;
         prepare(p: MeetingKey): Reply<ReturnType<InsightSources['prepare']>>;
     } = {
-        access, saveMeetingResult,
+        access, saveMeetingResult, extractContext,
         prepare: p => run(p.mid, async () => {
             ensure(!p.signal.aborted, 'cancelled');
             ensure(authorize(p.access), 'denied');

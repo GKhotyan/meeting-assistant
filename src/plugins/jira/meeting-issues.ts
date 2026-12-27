@@ -3,23 +3,18 @@ import { PluginRouteConflict, type JiraCloudConnection, type JiraIssueSource, ty
 import { meetingProjectKey } from './project';
 import { transcriptKeys, transcriptSourceId } from './transcript';
 import { jiraClient, savedConnection } from './client';
+import { readSnapshot, scopeFor, snapshotKey, type Issue, type Snapshot } from './saved-issues';
 
-export type Issue = NonNullable<Awaited<ReturnType<ReturnType<typeof jiraClient>['issue']>>>;
+export type { Issue } from './saved-issues';
 interface Result {
     configured: boolean;
     issues: Issue[];
     unavailable: string[];
 }
-interface Snapshot {
-    scope: string;
-    issues: Issue[];
-    unavailable: string[];
-}
-
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export const ocrSourceId = 'screen-ocr';
-export const issuesKey = (meetingId: string, source: string) => 'meeting-issues-' +
-    digest(source === ocrSourceId ? meetingId : JSON.stringify([meetingId, source]));
+export const issuesKey = (meetingId: string, source: string) => source === ocrSourceId
+    ? 'meeting-issues-' + createHash('sha256').update(meetingId).digest('hex')
+    : snapshotKey(meetingId, source);
 export function issueSources(context: PluginContext, meetingId: string) {
     const sources: (JiraIssueSource & { hint?: string })[] = [];
     if (context.jira?.issueSources) sources.push(...context.jira.issueSources(meetingId));
@@ -49,28 +44,7 @@ function fetchForm(meetingId: string, source: string, connection: JiraCloudConne
         meetingId, source, connection.baseUrl, connection.email, connection.apiToken, keys,
     ])).digest('hex');
 }
-const scopeFor = (connection: JiraCloudConnection, keys: readonly string[]) =>
-    digest(JSON.stringify([connection.baseUrl, connection.email, keys]));
-const issuePath = /^\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 const storageLimit = 1024 * 1024;
-
-function readSnapshot(context: PluginContext, key: string, connection: JiraCloudConnection, keys: readonly string[]) {
-    const snapshot = context.storage.read(key) as Snapshot | undefined;
-    if (snapshot === undefined) return;
-    if (typeof snapshot?.scope !== 'string' || !Array.isArray(snapshot.issues) || !Array.isArray(snapshot.unavailable))
-        throw Error('Invalid saved Jira issues');
-    if (snapshot.scope !== scopeFor(connection, keys)) return;
-    const allowed = new Set(keys);
-    if (!snapshot.issues.every(issue => issue && allowed.has(issue.key) &&
-        typeof issue.url === 'string' && issue.url.startsWith(connection.baseUrl) &&
-        issuePath.test(issue.url.slice(connection.baseUrl.length)) &&
-        typeof issue.summary === 'string' && (issue.status === null || typeof issue.status === 'string') &&
-        typeof issue.description === 'string' &&
-        (issue.descriptionTruncated === undefined || issue.descriptionTruncated === true)) ||
-        !snapshot.unavailable.every(key => allowed.has(key)))
-        throw Error('Invalid saved Jira issues');
-    return snapshot;
-}
 
 function saveSnapshot(context: PluginContext, key: string, snapshot: Snapshot) {
     // Keep descriptions when possible. The scoped store limits the total UTF-8 size.
@@ -92,7 +66,7 @@ function readSources(context: PluginContext, meetingId: string) {
         const formVersion = fetchForm(meetingId, id, connection, keys);
         try {
             if (!keys.length) return { id, title, hint };
-            const snapshot = connection && readSnapshot(context, issuesKey(meetingId, id), connection, keys);
+            const snapshot = connection && readSnapshot(context.storage, issuesKey(meetingId, id), connection, keys);
             return { id, title, formVersion, result: snapshot && { issues: snapshot.issues, unavailable: snapshot.unavailable } };
         } catch {
             return { id, title, formVersion, error: 'Could not read the saved Jira issues for this source.' };
@@ -121,7 +95,7 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
         status(context: PluginContext, meetingId: string) {
             const connection = savedConnection(context);
             const keys = context.jira?.issueKeys(meetingId) ?? [];
-            const snapshot = connection && readSnapshot(context, issuesKey(meetingId, ocrSourceId), connection, keys);
+            const snapshot = connection && readSnapshot(context.storage, issuesKey(meetingId, ocrSourceId), connection, keys);
             return {
                 configured: Boolean(connection), destination: connection?.baseUrl,
                 formVersion: fetchForm(meetingId, ocrSourceId, connection, keys),
@@ -144,7 +118,7 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
                 return { configured: Boolean(connection), issues: [], unavailable: [] };
 
             const key = issuesKey(meetingId, source ?? ocrSourceId);
-            const previous = readSnapshot(context, key, connection, keys);
+            const previous = readSnapshot(context.storage, key, connection, keys);
             running.add(meetingId);
             onActivity?.(meetingId, true);
             try {

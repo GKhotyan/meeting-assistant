@@ -1,3 +1,6 @@
+import { filesystemCapacity } from '../core/recording/space';
+import { parseConnection } from '../plugins/jira';
+import { createInsightContext } from './issue-insights-context';
 import { createInsightsHost } from './issue-insights-host';
 import { storageUsage } from './storage-usage';
 import { ffmpegEnvironment } from '../infrastructure/recording-environment';
@@ -26,7 +29,7 @@ import { OpenAICompatibleProvider } from '../providers/llm/openai-compatible';
 import { ZaiProvider } from '../providers/llm/zai';
 import { PluginManager } from '../plugin-manager/manager';
 import { AppError, type Session } from '../core/meetings/types';
-import { createBuiltInPlugins, jiraSummaryFormatting, meetingDataKeys } from '../plugins';
+import { createBuiltInPlugins, jiraSummaryFormatting, meetingDataKeys, additionalKey, type AdditionalReader } from '../plugins';
 import { createScreenOcrIssueKeysV1 } from '../plugins/screen-ocr';
 import { createAiScreenIssueKeysV1, imageAutomationSettings, savedImageProvider } from '../plugins/ai-screen-analysis';
 import { webhookConnection } from '../infrastructure/settings/outgoing-webhooks';
@@ -36,6 +39,7 @@ import { jiraConnection } from '../infrastructure/settings/jira';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
 import { LLMUsage } from '../infrastructure/storage/llm-usage';
 import type { SummarySchedule } from '../core/summary/instructions';
+import type { ScheduleInput } from '../core/scheduling/schedules';
 import type { AutomationConfig } from '../core/automation/workflow';
 import { composeAutomation } from './automation';
 import type { PluginEvent } from '../plugin-sdk';
@@ -53,7 +57,7 @@ export function composeServices(controller: Controller, options: {
     gigaamOrigin?: string;
     aiFetch?: typeof fetch;
     jiraFetch?: typeof fetch;
-    schedules?: () => (SummarySchedule & { projectId?: string | null; automation?: AutomationConfig })[];
+    schedules?: () => (SummarySchedule & { projectId?: string | null; automation?: AutomationConfig; jiraAdditional?: ScheduleInput['jiraAdditional'] })[];
 } = {}) {
     const work = new WorkLifecycle();
     const zoom = options.zoom ?? new ZoomConnection(controller.root);
@@ -86,6 +90,7 @@ export function composeServices(controller: Controller, options: {
         summarySources: () => plugins.summarySources(),
         beforeSummaryGeneration: (id: string) => plugins.beforeSummaryGeneration(id),
         finalFormatting: jiraSummaryFormatting,
+        referenceVersion: (mid: string) => active('jira') ? additional?.read(mid, 'summary')?.fingerprint : undefined,
         manualBlocker(session: Session) {
             if (plugins.get('ai-screen-analysis').status !== 'active' ||
                 !session.files.some(file => file.kind === 'screenshot' && file.status === 'ready')) return;
@@ -143,20 +148,26 @@ export function composeServices(controller: Controller, options: {
         else pluginJobs.delete(id);
     };
     const deleting = new Set<string>();
+    const active = (id: string) => plugins.catalog().some(plugin => plugin.id === id && plugin.status === 'active');
+    let additional: AdditionalReader | undefined;
+    const projectReader = createJiraProjectReader({
+        getConnection: jira.connection.get,
+        projectExists: projectId => !!controller.projects.get(projectId),
+        readScopedValue: key => storage.read(['plugins', 'jira', key + '.json']),
+        jiraFetch: options.jiraFetch ?? fetch,
+    });
     const insights = createInsightsHost({
         meetings: controller, schedules: options.schedules ?? (() => []), work, deleting,
-        active: id => plugins.getStatus(id).status === 'active',
+        active, context: createInsightContext(storage, active, () => {
+            const saved = parseConnection(jira.connection.get());
+            if (saved) return { baseUrl: saved.baseUrl, email: saved.email };
+        }, mid => additional?.read(mid, 'insights')),
     });
     function analyticsPorts() {
         const host = new AnalyticsHost(controller.root);
         return {
             registerReader: insights.registerReader,
-            reader: createJiraProjectReader({
-                getConnection: jira.connection.get,
-                projectExists: projectId => !!controller.projects.get(projectId),
-                readScopedValue: key => storage.read(['plugins', 'jira', key + '.json']),
-                jiraFetch: options.jiraFetch ?? fetch,
-            }),
+            reader: projectReader,
             credentialTag: jiraCredentialTag,
             open: host.open.bind(host),
             setup: host.setup.bind(host),
@@ -165,20 +176,46 @@ export function composeServices(controller: Controller, options: {
             close: () => host.shutdown(),
         };
     }
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, insights.lifecycle),
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, insights.lifecycle, {
+            reader: projectReader, credentialTag: jiraCredentialTag,
+            register(service) { additional = service; },
+            verify(mid) {
+                if (deleting.has(mid)) throw Error('Meeting deletion in progress');
+                controller.verifiedRecording(mid);
+            },
+            publish: (mid, value, guard) => storage.writeDeferred(['plugins', 'jira', additionalKey(mid) + '.json'], value, guard),
+            canWrite(mid) {
+                controller.assertWritable(mid);
+                return !deleting.has(mid) && filesystemCapacity(controller.root).availableBytes >= controller.recordingReserveBytes + 1024 * 1024;
+            },
+            activity: onPluginActivity, invalidate: insights.invalidate,
+        }),
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
             id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined,
             work.stopping),
         undefined, id => controller.assertWritable(id), work);
+    let starting = true;
+    const ready = (controller.readOnly ? Promise.resolve() : plugins.start().then(insights.started))
+        .then(() => { starting = false; });
     const unsubscribeSources = controller.events.subscribe({
         async dispatch(event) {
             if (event.type === 'transcript.completed') insights.invalidate(event.meetingId);
+            if (!starting && !additional) return;
+            // A live scheduler tick may precede plugin startup. Capture its rule synchronously.
+            // Neither plugin startup nor a Jira operation is awaited by the recorder.
+            let config: ScheduleInput['jiraAdditional'];
+            if (event.type === 'meeting.created') {
+                const session = controller.getRecordedSession(event.meetingId);
+                if (session?.scheduleId)
+                    config = options.schedules?.().find(r => r.id === session.scheduleId)?.jiraAdditional;
+            }
+            if (starting) await ready;
+            if (additional && active('jira')) additional.event(event, config?.enabled ? config : undefined);
         },
     });
     const unsubscribe = controller.events.subscribe(plugins);
-    const ready = controller.readOnly ? Promise.resolve() : plugins.start().then(insights.started);
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready, {
         ai, compatibleModels, sttModel: deepgramProvider.model, sttKey: () => deepgram.key(),
         image: () => imageAutomationSettings(pluginSettings, imageAnalysis),

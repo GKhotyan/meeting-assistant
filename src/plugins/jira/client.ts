@@ -49,7 +49,7 @@ interface DocumentNode {
     content?: DocumentNode[];
 }
 
-function descriptionText(value: unknown, redact: (text: string) => string): string {
+export function descriptionText(value: unknown, redact: (text: string) => string): string {
     if (typeof value === 'string') return redact(value);
     // Keep one extra character so the caller can detect truncation.
     let remaining = 4001;
@@ -129,6 +129,7 @@ type JiraRead =
     | { kind: 'priorities'; id: string; page: JiraOffset }
     | { kind: 'resolutions'; page: JiraOffset }
     | { kind: 'history'; id: string; page: JiraOffset }
+    | { kind: 'candidates'; jql: string; page: JiraCursor }
     | { kind: 'search'; id: string; search: JiraSearch }
     | { kind: 'issues'; ids: string[] }
     | { kind: 'changes'; ids: string[]; page: JiraCursor };
@@ -155,6 +156,9 @@ function readRequest(op: JiraRead): { path: string; body?: object } {
         case 'issues': return { path: 'issue/bulkfetch', body: { issueIdsOrKeys: op.ids, fields: issueFields } };
         case 'changes': return { path: 'changelog/bulkfetch', body: {
             issueIdsOrKeys: op.ids, fieldIds: ['status'], ...cursor(op.page),
+        } };
+        case 'candidates': return { path: 'search/jql', body: {
+            jql: op.jql, fields: ['project', 'summary', 'description', 'status', 'issuetype', 'updated'], ...cursor(op.page),
         } };
         case 'search': {
             const q = op.search;

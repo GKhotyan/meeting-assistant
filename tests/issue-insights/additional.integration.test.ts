@@ -1,0 +1,446 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Controller } from '../../src/core/meetings/controller';
+import { composeServices } from '../../src/server/composition';
+import { Scheduler, readSchedules } from '../../src/core/scheduling/schedules';
+import { archive, provision } from './application';
+import { ok, signal, sqliteTest, temp } from './fixture';
+import { issue } from '../plugins/jira-analytics-fixtures';
+
+const jql = '(summary ~ "order by" OR status = 101) OR status = 106 ORDER BY updated DESC';
+const selection = { enabled: true as const, mode: 'jql' as const, jql, summary: true, insights: true };
+const speech = 'По импорту карточек пока не можем закончить тестирование. Ждём примеры некорректных файлов.';
+const launch = { botName: 'Bot', meetingUrl: 'https://zoom.us/j/12345678901' };
+function card(id: number, status = '106') {
+    const row = issue(id, 1, undefined, 1, ['101', status]);
+    return { ...row, key: 'PIM-' + id, fields: { ...row.fields, summary: id === 21 ? 'Импорт карточек' : 'Other',
+        description: { type: 'doc', content: [{ type: 'text', text: 'Примеры некорректных файлов' }] } } };
+}
+
+async function setup(t: TestContext) {
+    const root = temp(t);
+    const files = archive(root);
+    const { jira, project, mids: [mid] } = files;
+    const worker = Object.assign(new EventEmitter(), { send() {}, kill() {} });
+    const controller = new Controller(root, () => worker);
+    const scheduler = new Scheduler(root, controller);
+    const requests: { content: string }[][] = [];
+    const services = composeServices(controller, {
+        deepgramFetch: async () => Response.json({ results: {
+            channels: [{ alternatives: [{ transcript: speech }] }],
+            utterances: [{ start: 0, end: 9, transcript: speech }],
+        } }),
+        aiFetch: async (_, init) => {
+            requests.push(JSON.parse(String(init?.body)).messages);
+            return Response.json({ choices: [{ message: { content: 'Notes' }, finish_reason: 'stop' }] });
+        },
+        jiraFetch: jira.jiraFetch, schedules: () => scheduler.list(),
+    });
+    const { plugins, issueInsights: api } = services;
+    t.after(() => services.close());
+    await services.ready;
+    await plugins.setEnabled('jira', true);
+    jira.override = ({ path }) => path.startsWith('project/') && !path.endsWith('/statuses')
+        ? Response.json({ id: '27', key: 'PIM', name: 'PIM' }) : undefined;
+    await plugins.route('jira', 'project-link', '', 'PUT', async () => ({ projectId: project, key: 'PIM' }));
+    const options = (data?: object) => plugins.routeProject('jira', 'additional-options', project,
+        data ? 'POST' : 'GET', async () => data) as Promise<any>;
+    const { scopeVersion, formVersion } = await options();
+    const config = { ...selection, scopeVersion };
+    const manual = (data?: object, id = mid) => plugins.route('jira', 'additional', id,
+        data ? 'POST' : 'GET', async () => data) as Promise<any>;
+    async function fetchManual(value: object = config, id = mid) {
+        const { review } = await manual({ action: 'review', config: value, formVersion: (await manual(undefined, id)).formVersion }, id);
+        return manual({ action: 'fetch', config: value, review }, id);
+    }
+    const rule = { ...launch, name: 'Daily', weekdays: [1], time: '10:00', timeZone: 'UTC', recordingMode: 'audio' as const };
+    return { ...files, requests, root, mid, scheduler, controller, worker, services, plugins, api, config, manual,
+        fetchManual, options, formVersion, rule };
+}
+
+test('disabled and legacy rules stay inert, invalid selections fail before search', async t => {
+    const { scheduler, root, rule, controller, worker, services, options, config, project, jira } = await setup(t);
+    const old = scheduler.create({ ...rule, projectId: project });
+    const fresh = scheduler.create({ ...rule, projectId: project, jiraAdditional: null });
+    assert.equal(readSchedules(root)[0].jiraAdditional, undefined);
+    const n = jira.calls.length;
+    for (const id of [old.id, fresh.id]) {
+        await controller.startSession(launch, id);
+        worker.emit('message', { type: 'status', status: 'recording' });
+        await delay(15);
+        worker.emit('message', { type: 'done' });
+        worker.emit('exit', 0);
+    }
+    assert.equal(readdirSync(join(root, 'plugins/jira')).some(x => x.startsWith('additional-')), false);
+    for (const change of [{ mode: 'statuses', statusIds: [], jql: undefined }, { summary: false, insights: false },
+        { jql: 'status=1) OR (project=ANY' }, { jql: 'status=1 ORDER BY id OR project = OTHER' }, { jql: '' }])
+        await assert.rejects(options({ action: 'validate', config: { ...config, ...change } }));
+    assert.equal(jira.calls.length, n);
+    await services.close();
+});
+
+test('recording captures the launch configuration once, manual selection cannot overwrite the original', async t => {
+    const { config, root, project, controller, scheduler, worker, plugins, rule, jira, manual, fetchManual } = await setup(t);
+    jira.rows.splice(0, 1, ...Array.from({ length: 28 }, (_, i) => card(i + 1)));
+    const saved = scheduler.create({ ...rule, projectId: project, jiraAdditional: config });
+    assert.deepEqual(readSchedules(root)[0].jiraAdditional, config);
+    const { id } = await controller.startSession(launch, saved.id);
+    scheduler.update(saved.id, { jiraAdditional: { ...config, jql: 'status = 8' } });
+    worker.emit('message', { type: 'status', status: 'recording' });
+    await controller.events.dispatch({ type: 'meeting.started', meetingId: id, occurredAt: new Date().toISOString() });
+    for (let i = 0; i < 80 && !(await manual(undefined, id)).start; i++) await delay(10);
+    worker.emit('message', { type: 'done' });
+    worker.emit('exit', 0);
+    const state = await manual(undefined, id);
+    assert.equal(state.start.count, 28);
+    assert.equal(state.start.status, 'Completed');
+    const searches = jira.calls.filter(c => c.path === 'search/jql');
+    assert.equal(searches.length, 2);
+    assert.equal(searches[0].body.jql, 'project = 27 AND ((summary ~ "order by" OR status = 101) OR status = 106) ORDER BY updated DESC');
+    assert.equal(searches[1].body.nextPageToken, '25');
+    const before = await plugins.beforeSummaryGeneration(id);
+    assert.match(JSON.stringify(before), /In Test/);
+    jira.rows.splice(0, 28, card(1, '8'));
+    const fresh = await fetchManual(config, id);
+    assert.equal(fresh.start.fingerprint, state.start.fingerprint);
+    assert.equal(fresh.manual.count, 1);
+    assert.equal(fresh.selected, 'manual');
+    await manual({ action: 'select', selected: 'start', formVersion: fresh.formVersion }, id);
+    assert.deepEqual(await plugins.beforeSummaryGeneration(id), before);
+});
+
+sqliteTest('PIM Daily without screen or key retains the entire transcript and Delivery candidates without observations', async t => {
+    const app = await setup(t);
+    const { mid, dirs, jira, api, plugins, fetchManual, project, config } = app;
+    const access = await provision(app, project, '');
+    const file = join(dirs[0], 'transcription.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    const text = speech;
+    saved.transcript.text = saved.transcript.segments[0].text = text;
+    writeFileSync(file, JSON.stringify(saved));
+    jira.rows.splice(0, 1, card(21), card(22, '101'));
+    await fetchManual({ ...config, summary: false });
+    const n = jira.calls.length;
+    const c = await ok(api.extractContext({ access, mid, signal }));
+    assert.equal(c.text, text);
+    assert.deepEqual(c.segments.map(s => [s.index, s.text]), [[0, text]]);
+    assert.deepEqual([c.mentions, c.displays, c.fragments], [[], [], []]);
+    assert.deepEqual(c.issues.map(i => i.key), ['PIM-21', 'PIM-22']);
+    assert.equal(c.issues[0].additional?.description, 'Примеры некорректных файлов');
+    assert.deepEqual(c.issues[0].candidateIds, ['21']);
+    assert.equal((await plugins.beforeSummaryGeneration(mid)).fragments.length, 0);
+    assert.equal(jira.calls.length, n);
+    await plugins.setEnabled('issue-insights', false);
+    assert.equal((await api.extractContext({ access, mid, signal })).ok, false);
+});
+
+test('two manual summaries use the reviewed historical version and store only its reference', async t => {
+    const { requests, config, services, mid, fetchManual, jira, dirs } = await setup(t);
+    services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
+    jira.rows.splice(0, 1, card(21));
+    const saved = await fetchManual({ ...config, insights: false });
+    const calls = jira.calls.length;
+    jira.rows[0] = card(21, '8');
+    for (const regenerate of [false, true]) {
+        const { formVersion } = await services.summaries.form(mid);
+        await services.summaries.start(mid, { formVersion, regenerate });
+        while (services.summaries.isRunning(mid)) await delay(10);
+        assert.equal(services.summaries.get(mid).status, 'completed');
+        const [system, user] = requests.at(-1)!;
+        assert.match(system.content, /status alone/i);
+        assert.doesNotMatch(system.content, /Импорт карточек/);
+        assert.match(user.content, /In Test/);
+        assert.match(user.content, /Импорт карточек/);
+    }
+    const result = readFileSync(join(dirs[0], 'summary.json'), 'utf8');
+    assert.ok(result.includes(saved.manual.fingerprint));
+    assert.ok(!result.includes('Импорт карточек'));
+    assert.equal(jira.calls.length, calls);
+    await fetchManual({ ...config, insights: false });
+    assert.equal(services.summaries.get(mid).stale, true);
+});
+
+test('status IDs span workflows, paging limits and text truncation are visible, empty success is distinct', async t => {
+    const { config, options, formVersion, jira, fetchManual, manual, plugins, mid } = await setup(t);
+    const { statuses } = await options({ action: 'statuses', formVersion });
+    assert.equal(statuses.filter((s: { id: string }) => s.id === '101').length, 1);
+    const byStatus = { ...config, mode: 'statuses', statusIds: ['106', '101'] };
+    jira.rows.splice(0, 1, ...Array.from({ length: 60 }, (_, i) => card(i + 1)));
+    const limited = await fetchManual(byStatus);
+    assert.equal(limited.manual.status, 'Partial');
+    assert.equal(limited.manual.count, 50);
+    assert.equal(jira.calls.at(-1)?.body.jql, 'project = 27 AND status IN (106, 101) ORDER BY id ASC');
+    const long = card(21);
+    long.fields.description.content[0].text = 'x'.repeat(3000);
+    jira.rows.splice(0, 60, long);
+    assert.ok((await fetchManual(byStatus)).manual.reasons.includes('text truncated'));
+    jira.rows[0].fields.project.id = '77';
+    jira.override = () => Response.json({ issues: jira.rows, isLast: true });
+    const before = await plugins.beforeSummaryGeneration(mid);
+    await assert.rejects(fetchManual(byStatus));
+    assert.equal((await manual()).status, 'Failed');
+    assert.deepEqual(await plugins.beforeSummaryGeneration(mid), before);
+    jira.override = () => Response.json({ issues: [], isLast: true });
+    const empty = await fetchManual(byStatus);
+    assert.equal(empty.manual.count, 0);
+    assert.equal(empty.manual.status, 'Completed');
+    jira.override = () => new Response('secret query rejected', { status: 400 });
+    await assert.rejects(fetchManual(), /rejected this query/);
+    assert.equal((await manual()).manual.fingerprint, empty.manual.fingerprint);
+});
+
+test('manual review binds destination, parameters and prior output, credentials and project moves revoke access', async t => {
+    const { mid, manual, config, plugins, controller, other, fetchManual, connection, jira } = await setup(t);
+    jira.rows.splice(0, 1, card(21));
+    const { review } = await manual({ action: 'review', config, formVersion: (await manual()).formVersion });
+    const calls = jira.calls.length;
+    await assert.rejects(manual({ action: 'fetch', config: { ...config, jql: 'status = 8' }, review }));
+    await assert.rejects(manual({ action: 'fetch', config }));
+    assert.equal(jira.calls.length, calls);
+    await fetchManual();
+    await assert.rejects(manual({ action: 'fetch', config, review }));
+    const current = await manual();
+    const next = await manual({ action: 'review', config, formVersion: current.formVersion });
+    connection.save({ ...jira.connection, apiToken: 'rotated-token' });
+    await assert.rejects(manual({ action: 'fetch', config, review: next.review }));
+    assert.equal(jira.calls.length, calls + 1);
+    assert.equal((await plugins.beforeSummaryGeneration(mid)).fragments.length, 0);
+    connection.save(jira.connection);
+    await plugins.route('jira', 'project-link', '', 'PUT', async () => ({ projectId: other, key: 'PIM' }));
+    controller.setProject(mid, other);
+    assert.equal((await plugins.beforeSummaryGeneration(mid)).fragments.length, 0);
+    assert.equal((await manual()).manual, undefined);
+});
+
+test('restart, storage accounting, media-only cleanup and full deletion while disabled', async t => {
+    const { root, mid, createdMs, start, services, plugins, fetchManual, jira } = await setup(t);
+    jira.rows.splice(0, 1, card(21));
+    const bytes = async () => (await services.measureStorage()).pluginResultBytes;
+    const before = await bytes();
+    await fetchManual();
+    assert.ok(await bytes() > before);
+    const files = () => readdirSync(join(root, 'plugins', 'jira')).filter(name => name.startsWith('additional-'));
+    assert.equal(files().length, 1);
+    const raw = readFileSync(join(root, 'plugins', 'jira', files()[0]), 'utf8');
+    assert.ok(!raw.includes(jira.connection.apiToken) && !raw.includes(jql));
+    const { manual } = JSON.parse(raw);
+    assert.equal(manual.meetingStartedAt, null);
+    assert.ok(Date.parse(manual.receivedAt) >= Date.parse(manual.requestedAt));
+    assert.ok(Date.parse(manual.receivedAt) > Date.parse(manual.meetingCreatedAt));
+    const preview = await services.cleanup.preview({ days: 1, types: ['audio'], protectAudio: true }, createdMs(1000));
+    assert.ok((await services.cleanup.execute(preview.token, createdMs(1000))).deletedFiles > 0);
+    const context = await plugins.beforeSummaryGeneration(mid);
+    assert.ok(context.fragments.length);
+    await services.close();
+    const calls = jira.calls.length;
+    const app = start();
+    t.after(() => app.services.close());
+    await app.services.ready;
+    assert.deepEqual(await app.plugins.beforeSummaryGeneration(mid), context);
+    assert.equal(jira.calls.length, calls);
+    await app.plugins.setEnabled('jira', false);
+    await app.services.deleteMeeting(mid);
+    assert.equal((await app.services.measureStorage()).pluginResultBytes, before);
+    assert.deepEqual(files(), []);
+});
+
+test('failure, cancelled join, early completion and disable never retry or stop the recorder', async t => {
+    const { scheduler, controller, worker, project, config, rule, manual, jira, plugins } = await setup(t);
+    const saved = scheduler.create({ ...rule, projectId: project, jiraAdditional: config });
+    for (const reason of ['join', 'failure', 'completed', 'disabled', 'worker-error', 'credentials']) {
+        const { id } = await controller.startSession(launch, saved.id);
+        const before = jira.calls.length;
+        const finish = (error?: string) => {
+            worker.emit('message', { type: 'done', error });
+            worker.emit('exit', 0);
+        };
+        if (reason === 'join') {
+            finish();
+            assert.equal(jira.calls.length, before);
+            continue;
+        }
+        let release!: () => void;
+        jira.override = () => reason === 'failure' ? new Response(null, { status: 503 }) :
+            new Promise<Response>(resolve => { release = () => resolve(Response.json({ issues: [], isLast: true })); });
+        worker.emit('message', { type: 'status', status: 'recording' });
+        for (let i = 0; i < 100 && jira.calls.length === before; i++) await delay(10);
+        assert.equal(jira.calls.length, before + 1);
+        assert.equal(controller.getSession(id)?.status, 'recording');
+        if (reason === 'disabled') {
+            await plugins.setEnabled('jira', false);
+            await plugins.setEnabled('jira', true);
+        }
+        if (reason === 'completed' || reason === 'worker-error') finish(reason === 'worker-error' ? 'failure' : undefined);
+        if (reason === 'credentials') {
+            const connection = { ...jira.connection, apiToken: 'changed' };
+            await plugins.route('jira', 'connection', '', 'PUT', async () => connection);
+            release();
+            await delay(20);
+            await plugins.route('jira', 'connection', '', 'PUT', async () => jira.connection);
+        }
+        for (let i = 0; i < 100 && (await manual(undefined, id)).status === 'Fetching'; i++) await delay(10);
+        const state = await manual(undefined, id);
+        assert.equal(state.status, 'Failed', reason);
+        assert.equal(state.start, undefined);
+        if (reason !== 'failure' && reason !== 'credentials') {
+            assert.equal(jira.calls.at(-1)?.signal.aborted, true);
+            release();
+        }
+        if (reason !== 'completed' && reason !== 'worker-error') finish();
+        assert.equal(jira.calls.length, before + 1);
+    }
+});
+
+test('low reserve blocks manual work before transport and keeps the previous snapshot readable', async t => {
+    const { mid, start, config, fetchManual, jira, services } = await setup(t);
+    jira.rows.splice(0, 1, card(21));
+    const previous = await fetchManual();
+    await services.close();
+    const low = start({ policy: { minimumFreeBytes: 2 ** 50, finalizationReserveBytes: 4096 } });
+    t.after(() => low.services.close());
+    await low.services.ready;
+    const manual = (data?: object) => low.plugins.route('jira', 'additional', mid, data ? 'POST' : 'GET', async () => data) as Promise<any>;
+    const { review } = await manual({ action: 'review', config, formVersion: (await manual()).formVersion });
+    const before = jira.calls.length;
+    await assert.rejects(manual({ action: 'fetch', config, review }), /storage/);
+    assert.equal((await manual()).manual.fingerprint, previous.manual.fingerprint);
+    assert.equal(jira.calls.length, before);
+});
+
+sqliteTest('explicit mentions outside the query survive, matching keys have one candidate with distinct provenance', async t => {
+    const app = await setup(t);
+    const { api, project, jira, config, fetchManual, mid, plugins } = app;
+    const access = await provision(app, project, '');
+    const extract = () => ok(api.extractContext({ mid, access, signal }));
+    const baseline = await extract();
+    jira.rows.splice(0, 1, card(1234), card(21));
+    await fetchManual({ ...config, insights: false });
+    assert.equal((await extract()).versions.fingerprint, baseline.versions.fingerprint);
+    await fetchManual();
+    const c = await extract();
+    assert.deepEqual(c.mentions, baseline.mentions);
+    assert.notEqual(c.versions.fingerprint, baseline.versions.fingerprint);
+    assert.deepEqual(c.issues.map(i => [i.key, i.speechRefs.length, i.additional?.id]),
+        [['PIM-1234', 2, '1234'], ['PIM-2', 1, undefined], ['PIM-21', 0, '21']]);
+    assert.equal((await api.getIssueHistory({ access, signal, issueId: '21' })).ok, false);
+    await plugins.setEnabled('jira', false);
+    assert.equal((await extract()).additional, undefined);
+});
+
+test('deadline and shutdown cancel an unresponsive transport without deleting the last success', async t => {
+    const { mid, services, start, jira, fetchManual, manual } = await setup(t);
+    jira.rows.splice(0, 1, card(21));
+    const first = await fetchManual();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const clock = t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms === 20000 ? 30 : ms));
+    jira.override = () => new Promise<Response>(() => {});
+    await assert.rejects(fetchManual(), /timed out/);
+    clock.mock.restore();
+    assert.equal((await manual()).manual.fingerprint, first.manual.fingerprint);
+    const count = jira.calls.length;
+    const pending = assert.rejects(fetchManual());
+    while (jira.calls.length === count) await delay(5);
+    await assert.rejects(services.deleteMeeting(mid));
+    await services.close();
+    await pending;
+    const restarted = start();
+    t.after(() => restarted.services.close());
+    await restarted.services.ready;
+    const stored = await restarted.plugins.route('jira', 'additional', mid) as typeof first;
+    assert.equal(stored.manual.fingerprint, first.manual.fingerprint);
+    assert.equal(stored.status, 'Failed');
+    assert.equal(jira.calls.length, count + 1);
+});
+
+test('recording start rejects stale credentials without transport or a misleading empty success', async t => {
+    const { config, scheduler, controller, worker, jira, connection, rule, project, manual } = await setup(t);
+    const saved = scheduler.create({ ...rule, projectId: project, jiraAdditional: config });
+    const { id } = await controller.startSession(launch, saved.id);
+    const requests = jira.calls.length;
+    connection.save({ ...jira.connection, apiToken: 'replacement' });
+    worker.emit('message', { type: 'status', status: 'recording' });
+    for (let i = 0; i < 80 && (await manual(undefined, id)).status !== 'Failed'; i++) await delay(10);
+    const state = await manual(undefined, id);
+    assert.equal(state.status, 'Failed');
+    assert.equal(state.start, undefined);
+    assert.equal(jira.calls.length, requests);
+    worker.emit('message', { type: 'done' });
+    worker.emit('exit', 0);
+});
+
+test('rejected publication keeps the original file, with no pending temporary data', async t => {
+    const root = temp(t);
+    const { ScopedStore } = await import('../../src/infrastructure/storage/scoped-store');
+    const storage = new ScopedStore(root);
+    const path = ['plugins', 'jira', 'additional-abc.json'];
+    storage.write(path, { previous: true });
+    await assert.rejects(storage.writeDeferred(path, { pending: true }, () => { throw Error('revoked'); }), /revoked/);
+    assert.deepEqual(storage.read(path), { previous: true });
+    assert.deepEqual(readdirSync(join(root, 'plugins', 'jira')), ['additional-abc.json']);
+});
+
+sqliteTest('PIM Daily recording → saved start snapshot → scheduled Summary and local extraction share a version', async t => {
+    const app = await setup(t);
+    const { project, controller, services, scheduler, worker, api, jira, requests, manual, rule, config } = app;
+    const access = await provision(app, project, '');
+    services.deepgram.save('fixture-stt-secret');
+    services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
+    jira.rows.splice(0, 1, card(21), card(22, '101'));
+    const saved = scheduler.create({ ...rule, name: 'PIM Daily', projectId: project, summaryPrompt: 'Original prompt',
+        jiraAdditional: config, automation: { enabled: true, steps: [{ id: 'core:deepgram' }, { id: 'core:summary' }] } });
+    const calls = jira.calls.length;
+    const { id } = await controller.startSession(launch, saved.id);
+    worker.emit('message', { type: 'status', status: 'recording' });
+    for (let i = 0; i < 80 && !(await manual(undefined, id)).start; i++) await delay(10);
+    const stamp = (await manual(undefined, id)).start.fingerprint;
+    scheduler.update(saved.id, { jiraAdditional: null, summaryPrompt: 'Changed' });
+    jira.rows.splice(0, 2, card(21, '8'));
+    writeFileSync(join(controller.getSessionDirectory(id), 'audio.webm'), 'audio');
+    worker.emit('message', { type: 'done', files: [
+        { id: 'audio', name: 'audio.webm', kind: 'audio', status: 'ready', bytes: 5, startedAtMs: Date.now() },
+    ] });
+    worker.emit('exit', 0);
+    for (let i = 0; i < 200 && services.automation.isRunning(id); i++) await delay(10);
+    const run = services.automation.status(id);
+    assert.equal(run?.status, 'completed', run?.error);
+    const result = services.summaries.get(id).result;
+    assert.equal(result?.prompt, 'Original prompt');
+    assert.equal(result?.additionalContext?.[0].content, stamp);
+    const context = await ok(api.extractContext({ mid: id, access, signal }));
+    assert.equal(context.text, speech);
+    assert.equal(context.segments[0].index, 0);
+    assert.equal(context.additional?.sourceVersion, stamp);
+    assert.equal(context.issues.length, 2);
+    assert.equal(context.issues[0].additional?.status, 'In Test');
+    assert.equal(context.mentions.length, 0);
+    assert.equal(context.displays.length, 0);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0][1].content, /Примеры некорректных файлов/);
+    assert.equal(jira.calls.length, calls + 1);
+});
+
+test('a live scheduled launch during plugin startup keeps its original rule and triggers only after confirmation', async t => {
+    const { root, services, rule, config, project, jira } = await setup(t);
+    await services.close();
+    jira.rows.splice(0, 1, card(21));
+    const worker = Object.assign(new EventEmitter(), { send() {}, kill() {} });
+    const controller = new Controller(root, () => worker);
+    const scheduler = new Scheduler(root, controller);
+    const saved = scheduler.create({ ...rule, projectId: project, jiraAdditional: config });
+    const calls = jira.calls.length;
+    const server = composeServices(controller, { schedules: () => scheduler.list(), jiraFetch: jira.jiraFetch });
+    t.after(() => server.close());
+    await controller.startSession(launch, saved.id);
+    scheduler.update(saved.id, { jiraAdditional: null });
+    await server.ready;
+    assert.equal(jira.calls.length, calls);
+    worker.emit('message', { type: 'status', status: 'recording' });
+    for (let i = 0; i < 50 && jira.calls.length === calls; i++) await delay(10);
+    worker.emit('message', { type: 'done' });
+    worker.emit('exit', 0);
+    assert.equal(jira.calls.length, calls + 1);
+});
