@@ -22,6 +22,7 @@ export interface ReadContext {
 }
 export type Query =
     | { kind: 'state' }
+    | { kind: 'permissions'; cursor?: number }
     | { kind: 'recheck'; cursor?: number }
     | { kind: 'catalog'; version: Version; group: 'statuses' | 'types' | 'priorities' | 'resolutions'; cursor?: number }
     | { kind: 'coverage'; range: TimeRange; version: Version }
@@ -122,6 +123,18 @@ export function localQueries(snapshot?: Snapshot) {
         if (state.restricted) throw new AnalyticsError('restricted');
         const version: Version = { snapshotRevision: snapshot.revision, accessRevision: state.revision,
             preferencesRevision: preferences?.revision ?? null, bindingRevision };
+        // Internal local access projection. Apply the snapshot and revocation gates above
+        // independently of the dates, status choices and filters used to calculate points.
+        if (query.kind === 'permissions') {
+            const start = query.cursor ?? 0;
+            if (!Number.isSafeInteger(start) || start < 0 || start > snapshot.issues.length)
+                throw new AnalyticsError('invalid-query');
+            const denied = new Set(state.denied);
+            const items = snapshot.issues.slice(start, start + 500).filter(i => !denied.has(i.issueId))
+                .map(({ issueId, key }) => ({ issueId, key }));
+            return { status: 'permissions' as const, version, checkedMs: snapshot.coverage.checkedAtMs, items,
+                nextCursor: start + 500 < snapshot.issues.length ? start + 500 : undefined };
+        }
         if (query.kind === 'state') return { status: 'available' as const, version, attempt,
             savedAtMs: snapshot.savedAtMs, coverage: snapshot.coverage, restrictedIssues: state.denied.length };
         if (!query.version || Object.entries(version).some(([k, v]) => query.version[k as keyof Version] !== v))

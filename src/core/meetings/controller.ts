@@ -1,4 +1,4 @@
-import { checkRecordingSpace, recordingCapacity, recordingStorageFault, type RecordingSpacePolicy } from "../recording/space";
+import { defaultRecordingSpace, checkRecordingSpace, recordingCapacity, recordingStorageFault, type RecordingSpacePolicy } from "../recording/space";
 import { readJsonFile, readOptionalJsonFile, readRegularFile } from '../read-file';
 import { loadConfiguration, restoreAndRestart } from '../configuration-load';
 import { Projects } from '../projects/projects';
@@ -162,19 +162,24 @@ function validManifestFields(s: Session) {
 }
 
 // Read only. Never run startup recovery or reconcile a journal to establish ownership.
-function matchesManifest(directory: string, id: string) {
+function readMatchingManifest(directory: string, session: Session, knownStamp?: string) {
     const path = join(directory, "session.json");
     const before = lstatSync(path, { bigint: true });
-    if (!before.isFile() || before.nlink !== 1n) return false;
+    if (!before.isFile() || before.nlink !== 1n) return;
+    const stamp = [before.dev, before.ino, before.ctimeNs, before.mtimeNs, before.size, before.mode].join('/');
+    if (knownStamp === stamp) return { stamp, session: undefined };
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const stat = fstatSync(fd, { bigint: true });
         if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== before.dev || stat.ino !== before.ino ||
-            stat.size > 32n * 1024n * 1024n) return false;
-        const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd)));
-        if (manifest?.id !== id || !validManifestFields(manifest) || !terminal(manifest.status)) return false;
+            stat.size > 32n * 1024n * 1024n) return;
+        const manifest: Session = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fd)));
+        if (manifest?.id !== session.id || manifest.createdAt !== session.createdAt ||
+            manifest.projectId !== session.projectId || manifest.scheduleId !== session.scheduleId ||
+            !validManifestFields(manifest) || !terminal(manifest.status)) return;
         const after = lstatSync(path, { bigint: true });
-        return after.dev === stat.dev && after.ino === stat.ino && after.ctimeNs === stat.ctimeNs;
+        if (after.dev === stat.dev && after.ino === stat.ino && after.ctimeNs === stat.ctimeNs &&
+            before.ctimeNs === stat.ctimeNs) return { stamp, session: manifest };
     } finally {
         closeSync(fd);
     }
@@ -355,6 +360,10 @@ export class Controller {
             throw new AppError(404, "Session not found");
         return this.checkedDirectory(this.recordingDirectories.get(id)?.path ?? join(this.recordingsRoot, id));
     }
+    get recordingReserveBytes() {
+        const policy = this.recordingStorage.policy ?? defaultRecordingSpace;
+        return policy.minimumFreeBytes + policy.finalizationReserveBytes;
+    }
     recordingCapacity() {
         return recordingCapacity(this.recordingsRoot, this.recordingStorage.available, this.recordingStorage.policy);
     }
@@ -425,17 +434,23 @@ export class Controller {
         return this.active?.id === id || !!session && !terminal(session.status);
     }
     // Match the indexed directory even if another directory now has the same name.
-    deletionDirectory(id: string) {
+    // A caller caching a projection may reuse it only for the same verified file stamp.
+    // Destructive operations always read the full manifest.
+    verifiedRecording(id: string, knownStamp?: string) {
         this.assertWritable(id);
         this.assertUnambiguous(id);
         if (!this.sessions.has(id)) throw new AppError(404, "Session not found");
         const indexed = this.recordingDirectories.get(id);
         try {
             const current = directoryIdentity(this.getSessionDirectory(id));
-            if (indexed && indexed.identity === current.identity && matchesManifest(current.path, id)) return current.path;
+            if (indexed && indexed.identity === current.identity) {
+                const manifest = readMatchingManifest(current.path, this.sessions.get(id)!, knownStamp);
+                if (manifest) return { directory: current.path, ...manifest };
+            }
         } catch { /* Missing, unsafe or replaced folder or manifest. */ }
         throw new AppError(409, "Cannot verify the recording folder or session.json. Check the recording and restart the server to rebuild the index.");
     }
+    deletionDirectory(id: string) { return this.verifiedRecording(id).directory; }
     deleteSession(id: string) {
         const directory = this.deletionDirectory(id);
         if (this.recordingInUse(id))
@@ -475,12 +490,15 @@ export class Controller {
         }
         unlinkSync(journal);
     }
+    private assignmentRevision = 0;
+    get membershipRevision() { return this.assignmentRevision; }
     setProject(id: string, projectId: unknown) {
         const session = this.sessions.get(id);
         if (!session) throw new AppError(404, "Session not found");
         const next = { ...session, projectId: this.projects.assignment(projectId) };
         this.save(next);
         session.projectId = next.projectId;
+        this.assignmentRevision++;
         return structuredClone(session);
     }
     associateSchedule(id: string, scheduleId: string, purpose: "meeting" | "legacy-summary" = "meeting") {
@@ -493,6 +511,7 @@ export class Controller {
         const field = purpose === "legacy-summary" ? "summaryScheduleId" : "scheduleId";
         this.save({ ...session, [field]: scheduleId });
         session[field] = scheduleId;
+        if (field === "scheduleId") this.assignmentRevision++;
     }
     async startSession(raw: StartInput, scheduleId?: string, preset?: Pick<Session, "summaryModel">) {
         if (!this.accepting) throw new AppError(503, "The server is shutting down.");

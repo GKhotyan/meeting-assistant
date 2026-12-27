@@ -189,6 +189,11 @@ export class AnalyticsHost {
         const host = this;
         return {
             storage,
+            snapshotStamp() {
+                const s = host.store.analyticsSnapshot(namespace).stat();
+                if (host.publication || !s?.isFile() || s.nlink !== 1n) throw new AnalyticsError('stale');
+                return [s.dev, s.ino, s.ctimeNs, s.mtimeNs, s.size, s.mode].join('/');
+            },
             async query(query: Query, signal?: AbortSignal, liveRunId?: string) {
                 // Serialize a read racing a replace. Re-read all guards and revisions after it settles.
                 if (host.publication) await host.publication.catch(() => {});

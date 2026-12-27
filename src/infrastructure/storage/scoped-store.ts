@@ -32,7 +32,7 @@ export class ScopedStore {
         }
     }
     /** Validate the entire selection before unlinking. Missing files are already clean. */
-    removeFiles(files: string[][]) {
+    private selectedFiles(files: string[][]) {
         const directories = new Map<string, Set<string>>();
         for (const parts of files) {
             const path = this.path(parts);
@@ -54,7 +54,11 @@ export class ScopedStore {
                 paths.push(path);
             }
         }
-        for (const path of paths) {
+        return paths;
+    }
+    validateRemoval(files: string[][]) { this.selectedFiles(files); }
+    removeFiles(files: string[][]) {
+        for (const path of this.selectedFiles(files)) {
             try { unlinkSync(path); }
             catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

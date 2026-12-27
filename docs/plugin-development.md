@@ -38,7 +38,8 @@ All built-ins receive the common context described above. The matrix lists addit
 | Screen OCR | Ready screenshot streams and timestamp sidecars | Meeting GET/POST and OCR tab. Local OCR subprocess | Saved intervals and `analyze` |
 | AI Screen Analysis | Ready screenshot streams and timestamp sidecars, host image-model adapter | Meeting GET/POST, model and request-policy settings, analysis tab | Saved intervals and `analyze` |
 | Jira Cloud | Own Jira connection and token, linked project, saved issue keys and summary | Meeting lookups, saved update previews, manual writes to Meeting Assistant Comment, connection and project actions, Jira tabs | Saved issue context and `issues` |
-| Jira Analytics | Read-only project reader and scoped analytics snapshot port | Project verification, manual refresh, local points and issue history, Analytics tab | None |
+| Jira Analytics | Read-only project reader and scoped analytics snapshot port | Project verification, manual refresh, local points and issue history, Analytics tab, local issue permissions for the host | None |
+| Issue Insights | Host activation and deactivation only | Local storage lifecycle, no routes or UI contributions | None |
 | Outgoing Webhooks | Own destination, token and mapping, full saved summary artifact for formatting and delivery identity | Connection settings, meeting status and send/retry requests, Webhook tab | No summary hook. Schedule step `send` |
 
 Jira's `context.jira.connection.get()` returns its own site URL, account email and API token to the built-in backend. Jira can read issues and project statuses at that site with the configured account and read prepared update text from the saved summary. Outgoing Webhooks' `context.outgoingWebhooks.connection.get()` returns its own URL, X-API-Key token and mapping to the built-in backend for delivery. Both adapters read and save their own record in the encrypted credentials document. HTTP responses expose safe settings metadata and keep stored tokens out of browser responses. These adapters expose neither the credential store nor another plugin's credentials. The image model adapter resolves provider credentials inside the host.
@@ -138,6 +139,12 @@ Jira Analytics is registered separately from Jira Cloud, starts disabled, and co
 The host controls filesystem paths, size limits, the worker and the final pre-publication guard. The plugin owns schema validation, access rules, coverage and point calculation. The worker reads and validates the single revisioned snapshot and writes its atomic replacement off the main event loop. Paged points and issue details are tied to the current snapshot and criteria revisions. The 64 MiB allowance is specific to analytics snapshots. Ordinary scoped records retain their 1 MiB limit. Binding, preferences and durable access state use separate records.
 
 The backend creates its coordinator on activation. Deactivation aborts active work and closes the worker. Shutdown uses the same cleanup through the manager. Browser unmount cancels local requests and clears its view and card cache. An accepted refresh belongs to the backend and can finish after the tab is closed. See the [manual operations contract](manual-operation-api.md#jira-analytics).
+
+## Issue Insights
+
+This backend-only plugin starts disabled. Its factory receives only two lifecycle operations from the composition root. The host owns the internal structured observation API, worker, paths, access checks and deletion. There is no extraction, external processing or issue view. First activation requires a compatible runtime with `node:sqlite` and backup support (Node 22.16+, 23.8+ or 24 and later within their respective release lines).
+
+On activation Jira Analytics registers a server-only reader for the current project binding, revisions and permitted issue ID/key pairs. It uses the validated local snapshot independently of chart filters. Disabling either plugin invalidates grants. An unconfirmed mention in a confirmed project scope may be retained without a verified issue ID. Only verified links can appear in issue history. The host resolves current meeting membership and checks transcript versions for the selected page.
 
 ## Outgoing Webhooks
 

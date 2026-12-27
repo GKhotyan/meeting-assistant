@@ -7,7 +7,16 @@ import { resolveSettings } from './settings';
 import type { Binding, Preferences, SavedPreferences, StoredCatalog } from './storage';
 import { criteria, current, cursor, fields, requireValid, revision, savedCriteria, timeRange, view, type Input } from './views';
 
-export interface AnalyticsPorts extends Dependencies { close(): Promise<void> }
+export type LocalIssueReader = (id: string, signal: AbortSignal) => Promise<{
+    localProject: string; site: string; jiraProject: string; connectionId: string; scopeRev: string;
+    bindingRev: string; accessRev: string; snapshotRev: string; criteriaRev: string; checkedMs: number;
+    issues: ReadonlyMap<string, string>; assertCurrent(): void;
+}>;
+
+export interface AnalyticsPorts extends Dependencies {
+    close(): Promise<void>;
+    registerReader?(reader?: LocalIssueReader): void;
+}
 const groups = ['statuses', 'types', 'priorities', 'resolutions'] as const;
 type Group = typeof groups[number];
 const selectionKeys = ['action', 'key', 'bindingRevision', 'prefsRevision', 'catalogRevision', 'start', 'end'];
@@ -51,6 +60,41 @@ class AnalyticsApi {
     private idle(id: string) {
         if (this.jobs.progress(id)?.status === 'running') throw new AnalyticsError('busy');
     }
+
+    readonly permissions: LocalIssueReader = async (id, signal) => {
+        const scope = this.jobs.local(id);
+        const { binding, state, preferences } = scope.storage.context('start');
+        current(state && !state.checking && !state.restricted && state.scopeRevision === binding.scopeRevision);
+        const stamp = scope.snapshotStamp?.();
+        current(stamp);
+        const assertCurrent = () => {
+            const now = scope.storage.context('return');
+            current(now.binding.revision === binding.revision && now.binding.scopeRevision === binding.scopeRevision &&
+                now.state?.revision === state.revision && now.state.scopeRevision === binding.scopeRevision &&
+                !now.state.checking && !now.state.restricted && now.state.grant === state.grant &&
+                now.state.denied.length === state.denied.length && now.state.denied.every((v, i) => v === state.denied[i]) &&
+                now.preferences?.revision === preferences?.revision && scope.snapshotStamp?.() === stamp);
+        };
+        const issues = new Map<string, string>();
+        let cursor: number | undefined;
+        let snapshotRev: string | undefined;
+        do {
+            const result = await scope.query({ kind: 'permissions', cursor }, signal);
+            assertCurrent();
+            current(result.status === 'permissions' && result.version.accessRevision === state.revision &&
+                result.version.bindingRevision === binding.revision);
+            snapshotRev ??= result.version.snapshotRevision;
+            current(snapshotRev === result.version.snapshotRevision);
+            for (const { issueId, key } of result.items) issues.set(issueId, key);
+            cursor = result.nextCursor;
+            if (cursor === undefined) return {
+                localProject: id, site: binding.site, jiraProject: binding.jiraProjectId,
+                connectionId: binding.connectionId, scopeRev: binding.scopeRevision, bindingRev: binding.revision,
+                accessRev: state.revision, snapshotRev, criteriaRev: criteria(id, result.version, preferences),
+                checkedMs: result.checkedMs, issues, assertCurrent,
+            };
+        } while (true);
+    };
 
     private async local(id: string, signal: AbortSignal) {
         const scope = this.jobs.local(id);
@@ -292,13 +336,16 @@ export function createJiraAnalytics(factory?: () => AnalyticsPorts): Plugin {
     return {
         manifest,
         activate() {
-            if (!api && factory && manifest.id === 'jira-analytics' && manifest.capabilities.includes('jira:read-project'))
+            if (!api && factory && manifest.id === 'jira-analytics' && manifest.capabilities.includes('jira:read-project')) {
                 api = new AnalyticsApi(factory());
+                api.ports.registerReader?.(api.permissions);
+            }
         },
         async deactivate() {
             const old = api;
             api = undefined;
             if (!old) return;
+            old.ports.registerReader?.();
             try { await old.jobs.shutdown(); }
             finally { await old.ports.close(); }
         },
