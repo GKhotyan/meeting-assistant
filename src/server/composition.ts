@@ -1,3 +1,4 @@
+import { createInsightsHost } from './issue-insights-host';
 import { storageUsage } from './storage-usage';
 import { ffmpegEnvironment } from '../infrastructure/recording-environment';
 import { WorkLifecycle } from '../core/work-lifecycle';
@@ -141,9 +142,15 @@ export function composeServices(controller: Controller, options: {
         if (count > 0) pluginJobs.set(id, count);
         else pluginJobs.delete(id);
     };
+    const deleting = new Set<string>();
+    const insights = createInsightsHost({
+        meetings: controller, schedules: options.schedules ?? (() => []), work, deleting,
+        active: id => plugins.getStatus(id).status === 'active',
+    });
     function analyticsPorts() {
         const host = new AnalyticsHost(controller.root);
         return {
+            registerReader: insights.registerReader,
             reader: createJiraProjectReader({
                 getConnection: jira.connection.get,
                 projectExists: projectId => !!controller.projects.get(projectId),
@@ -158,15 +165,20 @@ export function composeServices(controller: Controller, options: {
             close: () => host.shutdown(),
         };
     }
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts),
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, insights.lifecycle),
         id => createPluginContext(id, controller, transcriptions, summaries, () => plugins.settings(id), storage,
             plugins.get(id).capabilities.includes('screenshots:read'), id === 'jira' ? jira : undefined,
             id === 'outgoing-webhooks' ? outgoingWebhooks : undefined,
             id === 'ai-screen-analysis' && plugins.get(id).capabilities.includes('llm:analyze-image') ? imageAnalysis : undefined,
             work.stopping),
         undefined, id => controller.assertWritable(id), work);
+    const unsubscribeSources = controller.events.subscribe({
+        async dispatch(event) {
+            if (event.type === 'transcript.completed') insights.invalidate(event.meetingId);
+        },
+    });
     const unsubscribe = controller.events.subscribe(plugins);
-    const ready = controller.readOnly ? Promise.resolve() : plugins.start();
+    const ready = controller.readOnly ? Promise.resolve() : plugins.start().then(insights.started);
     const { automation, closeAutomation } = composeAutomation(controller, transcriptions, summaries, plugins, options.schedules ?? (() => []), ready, {
         ai, compatibleModels, sttModel: deepgramProvider.model, sttKey: () => deepgram.key(),
         image: () => imageAutomationSettings(pluginSettings, imageAnalysis),
@@ -174,17 +186,28 @@ export function composeServices(controller: Controller, options: {
     });
     const cleanup = new MediaCleanup(controller,
         (id, file) => transcriptions.hasSavedTranscript(id, file),
-        id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || pluginJobs.has(id),
+        id => transcriptions.isRunning(id) || summaries.isRunning(id) || automation.isRunning(id) || pluginJobs.has(id) || insights.busy(id),
         () => ffmpegEnvironment(false));
-    const removeMeetingData = (id: string) => {
-        const index = meetingDataKeys(id, jiraIssueSources.map(source => source.id));
+    const cleanupFailure = () => new AppError(503,
+        'Plugin data cleanup is incomplete. Check storage and retry deletion. The recording folder was kept.');
+    async function deleteMeeting(id: string) {
+        work.assertOpen();
+        if (deleting.has(id)) throw new AppError(409, 'Meeting deletion is already in progress.');
+        deleting.add(id);
+        const files = meetingDataKeys(id, jiraIssueSources.map(source => source.id))
+            .flatMap(({ plugin, keys }) => keys.map(key => ['plugins', plugin, key + '.json']));
         try {
-            storage.removeFiles(index.flatMap(({ plugin, keys }) => keys.map(key => ['plugins', plugin, key + '.json'])));
-        } catch {
-            throw new AppError(503, 'Plugin data cleanup is incomplete. Check storage and retry deletion. The recording folder was kept.');
-        }
-    };
-    const deleteMeeting = (id: string) => cleanup.deleteMeeting(id, removeMeetingData);
+            await work.track(cleanup.deleteMeeting(id, () => {
+                try { storage.removeFiles(files); }
+                catch { throw cleanupFailure(); }
+            }, () => {
+                try {
+                    storage.validateRemoval(files);
+                    return insights.purge(id)?.catch(() => { throw cleanupFailure(); });
+                } catch { throw cleanupFailure(); }
+            }));
+        } finally { deleting.delete(id); }
+    }
     const storageSettings = new StorageSettings(storage, cleanup);
     const measureStorage = storageUsage(controller, jiraIssueSources.map(source => source.id));
     let closing: Promise<void> | undefined;
@@ -197,6 +220,7 @@ export function composeServices(controller: Controller, options: {
         controller.stopAccepting();
         storageSettings.close();
         unsubscribe();
+        unsubscribeSources();
         const idle = Promise.all([closeAutomation(), work.drain()]);
         const remaining = (deadline: number) => Math.max(0, deadline - performance.now());
         let cancelTimer: NodeJS.Timeout | undefined;
@@ -206,10 +230,14 @@ export function composeServices(controller: Controller, options: {
             work.cancel();
             automation.close();
             await Promise.all([idle, plugins.close()]);
+            await insights.close();
         };
         try {
             const deadline = new Promise<never>((_, reject) => {
-                cleanupTimer = setTimeout(() => reject(Error('Service cleanup timed out')), remaining(cleanupUntil));
+                cleanupTimer = setTimeout(() => {
+                    insights.terminate();
+                    reject(Error('Service cleanup timed out'));
+                }, remaining(cleanupUntil));
             });
             const results = await Promise.race([Promise.allSettled([finishJobs(), zoom.close()]), deadline]);
             if (results.some(result => result.status === 'rejected')) throw Error('Service shutdown failed');
@@ -218,5 +246,5 @@ export function composeServices(controller: Controller, options: {
             clearTimeout(cleanupTimer);
         }
     }
-    return { imageProvider: () => savedImageProvider(pluginSettings), stopping: work.stopping, close, sessionCards, cleanup, storageSettings, measureStorage, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready };
+    return { issueInsights: insights.api, imageProvider: () => savedImageProvider(pluginSettings), stopping: work.stopping, close, sessionCards, cleanup, storageSettings, measureStorage, zoom, ai, compatibleModels, deepgram, localSTT, stt, llm, llmUsage, transcriptions, summaries, overviews, plugins, automation, deleteMeeting, ready };
 }

@@ -29,6 +29,18 @@ function validAttempt(state: TranscriptionState) {
             typeof options.language === 'string' && typeof options.diarize === 'boolean'));
 }
 
+// Read the durable attempt and any retained success without triggering restart recovery.
+export function readTranscriptionFile(path: string): TranscriptionState {
+    const state: TranscriptionState = readJsonFile(path, maxBytes);
+    if (!validAttempt(state) || (state.status === 'idle' && state.transcript !== undefined)) throw Error();
+    if (state.transcript !== undefined && (!state.transcript || !validTranscript(state.transcript))) {
+        // Keep the existing unavailable card without exposing malformed data to plugins.
+        if (state.status === 'completed') return { status: 'completed' };
+        throw Error();
+    }
+    return state;
+}
+
 export class Transcriptions {
     private active = new Map<string, TranscriptionState>();
     constructor(private controller: MeetingReader, private providers: STTProviders, private defaultProvider: string, private events?: EventSink, private work = new WorkLifecycle()) { }
@@ -59,14 +71,7 @@ export class Transcriptions {
         if (active)
             return structuredClone(active);
         try {
-            const state: TranscriptionState = readJsonFile(path, maxBytes);
-            if (!validAttempt(state) || (state.status === 'idle' && state.transcript !== undefined)) throw Error();
-            if (state.transcript !== undefined && (!state.transcript || !validTranscript(state.transcript))) {
-                // Keep the existing unavailable card without exposing malformed data to plugins.
-                if (state.status === 'completed') return { status: 'completed' };
-                throw Error();
-            }
-            return state;
+            return readTranscriptionFile(path);
         }
         catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT')

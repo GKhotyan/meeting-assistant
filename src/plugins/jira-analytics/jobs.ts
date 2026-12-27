@@ -22,6 +22,7 @@ export interface Progress extends Counters {
     warningCode?: 'metadata-write-failed';
 }
 interface Scope {
+    snapshotStamp?(): string;
     storage: AnalyticsStorage;
     query(query: Query, signal?: AbortSignal, liveRunId?: string): Promise<QueryResult>;
     replace(snapshot: Snapshot, signal?: AbortSignal): Promise<{ revision: string; durable: boolean }>;

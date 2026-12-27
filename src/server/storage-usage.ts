@@ -27,7 +27,11 @@ export function storageUsage(controller: Controller, jiraSources: readonly strin
             const names = new Set<string>();
             for await (const entry of entries) {
                 if (!entry.isFile()) continue;
-                if (entry.name.endsWith('.tmp')) counts.temporaryBytes += await regularBytes(join(directory, entry.name));
+                if (plugin.name === 'issue-insights' && entry.name === 'insights.sqlite')
+                    counts.pluginResultBytes += await regularBytes(join(directory, entry.name));
+                else if (plugin.name === 'issue-insights' && /^insights\.sqlite-(journal|wal|shm)$/.test(entry.name))
+                    counts.temporaryBytes += await regularBytes(join(directory, entry.name));
+                else if (entry.name.endsWith('.tmp')) counts.temporaryBytes += await regularBytes(join(directory, entry.name));
                 else if (entry.name.endsWith('.json')) names.add(entry.name);
             }
             if (names.size) pluginResults.set(plugin.name, names);

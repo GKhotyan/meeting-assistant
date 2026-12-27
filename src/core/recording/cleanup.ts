@@ -92,16 +92,28 @@ export class MediaCleanup {
         return this.meetings.recordingInUse(id) || this.isBusy(id);
     }
 
-    async deleteMeeting(id: string, removeMeetingData: (id: string) => void) {
+    async deleteMeeting(id: string, removeMeetingData: (id: string) => void,
+        prepareRemoval?: (id: string) => Promise<void> | undefined) {
         const assertIdle = () => {
             if (this.locallyBusy(id))
                 throw new AppError(409, 'Wait for recording and meeting processing to finish before deleting this meeting.');
         };
         assertIdle();
         const directory = this.meetings.deletionDirectory(id);
+        assertIdle();
+        const manifestStamp = () => {
+            try {
+                const s = lstatSync(join(directory, 'session.json'), { bigint: true });
+                if (s.isFile() && s.nlink === 1n) return [s.dev, s.ino, s.ctimeNs].join('/');
+            } catch { /* Treat an inaccessible file as a lost identity. */ }
+            throw new AppError(409, 'The recording changed. Check the recording before deleting.');
+        };
+        const before = prepareRemoval && manifestStamp();
+        const preparation = prepareRemoval?.(id);
+        if (preparation) await preparation;
         // Recheck local activity before removing plugin data, then keep both deletions synchronous.
         assertIdle();
-        if (directory !== this.meetings.deletionDirectory(id))
+        if (directory !== this.meetings.deletionDirectory(id) || (preparation && before !== manifestStamp()))
             throw new AppError(409, 'The recording folder changed. Check the recording before deleting.');
         removeMeetingData(id);
         assertIdle();

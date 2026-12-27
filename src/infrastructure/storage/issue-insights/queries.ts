@@ -1,0 +1,144 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import type { Batch, Candidate, Command, Context, Fact, Pair, ResultMeta, Row } from './contracts';
+import { ensure, StorageError } from './errors';
+import { evidenceFields, fragments, type Span } from './projection';
+import { asFact, bytes, digest, spoken, validateFact, verifiedDedup } from './validation';
+
+export const metaFields = `r.seq,a.run,a.input_hash inputHash,a.transcript_ver transcriptVer,r.saved_ms savedMs,
+    r.extractor,r.model,r.prompt_hash promptHash,r.params_hash paramsHash,r.destination_hash destinationHash,
+    r.sources_hash sourcesHash,r.coverage,r.output_hash outputHash,r.format`;
+type Flat = Omit<ResultMeta, 'profile'> & ResultMeta['profile'];
+export function metadata(r: Flat): ResultMeta {
+    const { seq, run, inputHash, transcriptVer, savedMs, extractor, model, promptHash, paramsHash, destinationHash,
+        sourcesHash, coverage, outputHash, format } = r;
+    return {
+        seq, run, inputHash, transcriptVer, savedMs, profile: { extractor, model, promptHash, paramsHash, destinationHash },
+        sourcesHash, coverage, outputHash, format
+    };
+}
+
+type PageCommand = Extract<Command, { op: 'getIssueHistory' | 'getIssueMeetings' | 'getIssuesByMeeting' }>;
+type Position = (string | number)[];
+type Cursor = { key: string; after: Position; expires: number };
+type RecordRow = Flat & Fact & {
+    mid: string; issueId: string; createdMs: number; roles: string; occurrences: number; pending: number;
+    ref: string; oid: string; origin: Row['origin']; spokenMs: number | null; spelling: string;
+    manual: number; editRev: number;
+    factPatch: string | null; originalFact: string; dedup: string;
+};
+
+// Keep the issue range outermost even after ANALYZE. The type index alone is
+// inappropriate for one issue among thousands of meetings.
+export function pageQuery(c: PageCommand, sid: number, after?: Position, ids: string[] = []) {
+    const history = c.op === 'getIssueHistory';
+    const reverse = c.op === 'getIssuesByMeeting';
+    const speech = history && c.p.clock === 'speech';
+    const clock = speech ? 'o.spoken_ms' : 'm.created_ms';
+    const order = history ? clock + ',m.mid,m.ref,o.oid' : reverse ? 'm.issue_id' : 'm.created_ms,m.mid';
+    const where = ["m.link='verified'", 'm.sid=?'];
+    const args: SQLInputValue[] = [sid];
+    if (reverse) {
+        where.push('m.mid=?', 'm.issue_id IN (SELECT value FROM json_each(?))');
+        args.push(c.p.mid, JSON.stringify(ids));
+    } else {
+        where.push('m.issue_id=?');
+        args.push(c.p.issueId);
+        if (c.p.period) {
+            where.push(clock + '>=?', clock + '<?');
+            args.push(c.p.period.fromMs, c.p.period.toMs);
+        }
+        if (history || c.p.discussionOnly) where.push("m.role='discussion'");
+    }
+    if (history) {
+        const q = c.p;
+        where.push('o.review=0');
+        if (speech) where.push('o.spoken_ms IS NOT NULL');
+        if (q.kinds) {
+            where.push('o.kind IN (' + q.kinds.map(() => '?').join(',') + ')');
+            args.push(...q.kinds);
+        }
+        for (const field of ['certainty', 'state', 'category'] as const) {
+            if (q[field] !== undefined) { where.push('o.' + field + '=?'); args.push(q[field]); }
+        }
+    }
+    if (after) {
+        where.push('(' + order + ') > (' + after.map(() => '?').join(',') + ')');
+        args.push(...after);
+    }
+    // A previous rejection may have no identifiable counterpart after a transcript change.
+    where.push(`NOT EXISTS(SELECT 1 FROM correction c WHERE c.sid=m.sid AND c.mid=m.mid
+        AND c.disposition='pending' AND c.target='link')`);
+    const columns = history ? `m.ref,m.spelling,o.oid,o.kind,o.body,o.origin,o.category,o.certainty,o.state,
+        o.episode_id episodeId,o.event_ms eventMs,o.event_basis eventBasis,o.spoken_ms spokenMs,h.edit_rev editRev,
+        m.method='manual' AS manual,o.dedup,o.original_fact originalFact,
+        (SELECT c.patch FROM correction c WHERE c.sid=m.sid AND c.mid=m.mid
+            AND c.target='fact' AND c.anchor=o.anchor AND c.disposition='applied' AND c.disposition<>'superseded') factPatch`
+        : 'group_concat(DISTINCT m.role) roles,count(*) occurrences';
+    const sql = `SELECT m.created_ms createdMs,m.mid,m.issue_id issueId,${columns},${metaFields},
+        EXISTS(SELECT 1 FROM correction c WHERE c.sid=m.sid AND c.mid=m.mid AND c.disposition='pending') pending
+        FROM mention m ${reverse ? '' : 'INDEXED BY by_issue'}
+        ${history ? 'CROSS JOIN observation o INDEXED BY by_mention ON (o.sid,o.mid,o.ref)=(m.sid,m.mid,m.ref)' : ''}
+        CROSS JOIN result r ON (r.sid,r.mid)=(m.sid,m.mid)
+        CROSS JOIN attempt a ON a.seq=r.seq
+        CROSS JOIN meeting h ON (h.sid,h.mid)=(m.sid,m.mid)
+        WHERE ${where.join(' AND ')}
+        ${history ? '' : 'GROUP BY ' + order}
+        ORDER BY ${order} LIMIT ?`;
+    args.push((c.p.limit ?? 50) + 1);
+    return { sql, args };
+}
+
+export class Pages {
+    private cursors = new Map<string, Cursor>();
+    constructor(private db: DatabaseSync) { }
+
+    read(c: PageCommand, ctx: Context, sid: number, epoch: number): Batch {
+        const { cursor, limit = 50, ...query } = c.p;
+        const key = digest('cursor', c.op, query, ctx.generation, epoch);
+        const previous = cursor ? this.cursors.get(cursor) : undefined;
+        if (cursor) ensure(previous?.key === key && previous.expires > Date.now(), 'cursor');
+        const { sql, args } = pageQuery(c, sid, previous?.after, ctx.issueIds);
+        const rows = this.db.prepare(sql).all(...args) as RecordRow[];
+        const spans = this.db.prepare('SELECT ' + evidenceFields + ' FROM evidence WHERE sid=? AND mid=? AND oid=? ORDER BY pos');
+        const candidates: Candidate[] = [];
+        let size = 512, next = null;
+        let after: Position | undefined;
+        for (const r of rows.slice(0, limit)) {
+            const meta = metadata(r);
+            const { mid, createdMs, issueId } = r;
+            const base = { mid, createdMs, issueId, fresh: { state: 'unavailable', reason: 'unverified' } as const };
+            let item: Pair | Row;
+            if (c.op === 'getIssueHistory') {
+                const { run, transcriptVer, extractor, coverage, editRev, spelling, spokenMs, ref, oid, origin, kind, body,
+                    category, certainty, state, episodeId, eventMs, eventBasis } = r;
+                const evidence = fragments(spans.all(sid, mid, oid) as Span[], transcriptVer);
+                ensure(spoken(evidence[0]) === spokenMs, 'corrupt');
+                item = {
+                    ...base, run, transcriptVer, extractor, coverage, editRev, spelling, spokenMs, ref, oid, origin, kind, body,
+                    category, certainty, state, episodeId, eventMs, eventBasis, corrected: !!r.manual || !!r.factPatch, evidence
+                };
+                try {
+                    const expected = r.factPatch ? JSON.parse(r.factPatch).value : JSON.parse(r.originalFact);
+                    validateFact(item);
+                    ensure(isDeepStrictEqual(asFact(item), expected));
+                    ensure(verifiedDedup(transcriptVer, issueId, item) === r.dedup);
+                } catch { throw new StorageError('corrupt'); }
+            } else {
+                item = { ...base, occurrences: r.occurrences, roles: r.roles.split(',').sort() as Pair['roles'] };
+            }
+            size += bytes(item) + 128;
+            if (size > 256 * 1024) { ensure(after, 'too-large'); break; }
+            candidates.push({ item, meta, pending: !!r.pending });
+            after = c.op === 'getIssueHistory' ? [c.p.clock === 'speech' ? r.spokenMs! : createdMs, mid, r.ref, r.oid] :
+                c.op === 'getIssueMeetings' ? [createdMs, mid] : [issueId];
+        }
+        if (after && rows.length > candidates.length) {
+            next = randomUUID();
+            if (this.cursors.size >= 1024) this.cursors.delete(this.cursors.keys().next().value!);
+            this.cursors.set(next, { key, after, expires: Date.now() + 600000 });
+        }
+        return { candidates, next };
+    }
+}
