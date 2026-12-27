@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -170,12 +170,18 @@ test('scoped drafts, full multi-page KPIs, exact views, detail, coverage and sta
     const detail = await request(query('issue', { ...card, view: 'detail' }));
     assert.equal(detail.intervals.length, 2);
     assert.equal(detail.url, 'https://fixture.atlassian.net/browse/EX-501');
+    await request('preferences', 'PUT', { expectedRevision: saved.prefsRevision, catalogRevision: saved.catalogRevision,
+        patch: { visiblePercentiles: [95] } });
+    const displayed = await request(query('issue', card));
+    assert.deepEqual(displayed, result, 'Display preferences keep the rendered points token valid for issue reads');
     await request(query('issue', { ...card, issueId: '888' }), 'GET', undefined, 409);
     await request(query('points', { ...next, end: new Date(range.endMs - day).toISOString() }), 'GET', undefined, 409);
     await request(query('points', { ...next, snapshotRevision: 'stale' }), 'GET', undefined, 409);
     await request(prefix.replace(project.id, other.id) + query('issue', card), 'GET', undefined, 409);
     const outside = await request(query('points', { ...params, start: new Date(range.startMs - day).toISOString() }));
-    assert.equal(outside.coverage.state, 'additional-data-required');
+    assert.equal(outside.coverage.state, 'as-of');
+    assert.deepEqual(outside.coverage.effectiveRange, range);
+    assert.deepEqual(outside.items, a.items);
     await toggle(true, 'jira');
     assert.equal((await request('/api/projects/' + project.id + '/jira')).project, null);
     await request('sync', 'POST', input, 409);
@@ -300,6 +306,67 @@ test('catalog and history pages are bounded, masks checked, empty settings retai
     await request(query('issue', args), 'GET', undefined, 409);
     assert.deepEqual((await state()).prefs.completionIds, []);
     assert.equal(jira.calls.length, calls);
+});
+
+test('empty verified periods, partial coverage and the next unchecked calendar day are distinct', async t => {
+    const { enabled, setup, request, wait, sync, state, points, jira } = await environment(t, fixture([]));
+    await enabled();
+    await setup();
+    const midnight = (Math.floor(Date.now() / day) + 1) * day;
+    const run = await sync();
+    const selection = { ...run, end: new Date(midnight + day).toISOString() };
+    const form = await request(query('form', { action: selection.action, start: selection.start, end: selection.end,
+        bindingRevision: selection.bindingRevision, prefsRevision: selection.prefsRevision, catalogRevision: selection.catalogRevision }));
+    await wait((await request('sync', 'POST', { ...selection, formVersion: form.formVersion })).runId);
+    const saved = await state();
+    const calls = jira.calls.length;
+    const read = (start: number, end: number) => request(query('points', { ...points(saved),
+        start: new Date(start).toISOString(), end: new Date(end).toISOString() }));
+    const empty = await read(range.startMs, range.endMs);
+    assert.equal(empty.coverage.state, 'complete');
+    assert.deepEqual(empty.items, []);
+    const partial = await read(midnight - day, midnight);
+    assert.equal(partial.coverage.state, 'as-of');
+    assert.deepEqual(partial.coverage.uncheckedTail, { startMs: saved.coverage.checkedAtMs, endMs: midnight });
+    assert.deepEqual(partial.items, []);
+    for (const boundary of [saved.coverage.checkedAtMs, midnight]) {
+        const unchecked = await read(boundary, midnight + day);
+        assert.equal(unchecked.coverage.state, 'additional-data-required');
+        assert.equal(unchecked.items, undefined);
+    }
+    assert.equal(jira.calls.length, calls);
+});
+
+test('completion status limit applies to masks and forms, and legacy preferences can be corrected', async t => {
+    const jira = fixture([issue(1)]);
+    const completionIds = Array.from({ length: 1001 }, (_, i) => String(1000 + i));
+    jira.groups[0].statuses.push(...completionIds.map(id => ({ ...jira.groups[0].statuses[0], id, name: 'Stage ' + id })));
+    const { enabled, setup, request, wait, sync, root, state } = await environment(t, jira);
+    await enabled();
+    await setup();
+    const original = await state();
+    const edit = { expectedRevision: original.prefsRevision, catalogRevision: original.catalogRevision };
+    const calls = jira.calls.length;
+    const invalid = await request('preferences', 'PUT', { ...edit, patch: { completionIds } }, 409);
+    assert.match(JSON.stringify(invalid), /at most 1000 completion statuses/);
+    const mask = '0'.repeat(7) + '1'.repeat(1001) + '00';
+    const invalidMask = await request('preferences', 'PUT', { ...edit, patch: { completionIds: mask } }, 409);
+    assert.match(JSON.stringify(invalidMask), /at most 1000 completion statuses/);
+    await request('preferences', 'PUT', { ...edit, patch: { completionIds: completionIds.slice(0, -1), cycleIds: ['101'] } });
+    assert.equal((await sync()).action, 'sync');
+    const folder = join(root, 'plugins/jira-analytics');
+    const file = join(folder, readdirSync(folder).find(name => name.startsWith('prefs-'))!);
+    const persisted = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...persisted, completionIds }));
+    const legacy = await state();
+    assert.deepEqual(legacy.prefs.completionIds, completionIds);
+    const form = await request(query('form', { action: 'sync', ...dates, bindingRevision: legacy.bindingRevision,
+        prefsRevision: legacy.prefsRevision, catalogRevision: legacy.catalogRevision }), 'GET', undefined, 409);
+    assert.match(JSON.stringify(form), /at most 1000 completion statuses/);
+    await request('preferences', 'PUT', { expectedRevision: legacy.prefsRevision, catalogRevision: legacy.catalogRevision,
+        patch: { completionIds: ['8'] } });
+    assert.equal(jira.calls.length, calls);
+    await wait((await request('sync', 'POST', await sync())).runId);
 });
 
 test('registration without infrastructure fails closed on use', async () => {

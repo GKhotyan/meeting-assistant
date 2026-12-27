@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { JiraReadError, type JiraIssueType, type JiraOffset, type JiraOffsetPage, type JiraProjectIssue,
     type JiraProjectSession, type JiraSearch, type JiraStatusChange } from '../../plugin-sdk';
 import { buildCatalog, type CatalogInput } from './catalog';
@@ -79,10 +80,26 @@ export async function directories(run: Run, discover: boolean): Promise<CatalogI
     const types = await optional(() => run.read(() => session.types(signal)));
     const workflowStatuses = await optional(() => run.read(() => session.statuses(signal)));
     if (!types.length || !workflowStatuses.some(g => g.statuses.length)) partial = true;
-    if ([...types, ...workflowStatuses].some(t => t.hierarchyLevel === undefined &&
+    const projectTypes = [...types, ...workflowStatuses];
+    let nonEpicTypeIds: Set<string> | undefined;
+    if (projectTypes.some(t => t.hierarchyLevel === undefined &&
         !types.some(other => other.id === t.id && other.hierarchyLevel !== undefined))) {
-        const epics = await optional(() => run.read(() => session.types(signal, 1)));
-        for (const type of epics) types.push({ ...type, hierarchyLevel: 1 });
+        // Keep a successful empty response distinct from an unavailable directory.
+        const [epics] = await optional(async () => [await run.read(() => session.types(signal, 1))]);
+        if (epics) {
+            const ids = new Set(epics.map(type => type.id));
+            const typeIds = new Set(types.map(type => type.id));
+            const consistent = projectTypes.every(type => {
+                if (type.subtask === true && ids.has(type.id)) return false;
+                return type.hierarchyLevel === undefined || (type.hierarchyLevel === 1) === ids.has(type.id);
+            });
+            if (consistent) {
+                if (epics.every(type => typeIds.has(type.id))) {
+                    nonEpicTypeIds = new Set(types.filter(type => !ids.has(type.id)).map(type => type.id));
+                }
+                for (const type of epics) types.push({ ...type, hierarchyLevel: 1 });
+            } else partial = true;
+        }
     }
     const priorities = await optional(() => offsets(run, page => session.prioritiesPage(page, signal)));
     const resolutions = await optional(() => offsets(run, page => session.resolutionsPage(page, signal)));
@@ -93,14 +110,14 @@ export async function directories(run: Run, discover: boolean): Promise<CatalogI
             mode: 'updated', start: '1970-01-01', maxResults: 100,
         }, signal))).issues);
     }
-    return { types, workflowStatuses, priorities, resolutions, issues, partial };
+    return { types, workflowStatuses, priorities, resolutions, issues, partial, nonEpicTypeIds };
 }
 
 export function catalog(input: CatalogInput, preferences?: SavedPreferences): StoredCatalog {
     const partial = input.partial || [input.types, input.priorities, input.resolutions].some(list => list?.some(v => !v.name)) ||
         input.workflowStatuses?.some(group => !group.name || group.statuses.some(status => !status.name)) ||
         input.issues?.some(issue => [issue.type, issue.status, issue.priority, issue.resolution].some(v => v && !v.name));
-    const result = buildCatalog({ ...input, partial, priorityColors: preferences?.priorityColors }, preferences);
+    const result = buildCatalog({ ...input, partial }, preferences, preferences?.priorityColors);
     return { ...result, statusIdsByType: Object.fromEntries(result.statusIdsByType) };
 }
 
@@ -146,6 +163,8 @@ async function search(run: Run, range: TimeRange, statusIds: readonly string[]) 
             if (page.warningCount || page.isLast !== !page.nextPageToken) incomplete();
             token = advance(seen, page.nextPageToken);
             if (!token) return found;
+            // Buffered responses can resolve in one turn across the entire search.
+            await setImmediate(undefined, { signal: run.signal });
         }
     }
     return incomplete();
@@ -223,7 +242,25 @@ async function bulk(run: Run, ids: string[]) {
 
 async function single(run: Run, issueId: string) {
     try {
-        return (await offsets(run, page => run.session.issueChangesPage({ ...page, issueId }, run.signal))).flat();
+        const read = () => {
+            const seen = new Set<string>();
+            return offsets(run, async page => {
+                const result = await run.session.issueChangesPage({ ...page, issueId }, run.signal);
+                if (result.historyIds.length !== result.values.length) incomplete();
+                for (const id of result.historyIds) {
+                    if (seen.has(id)) incomplete();
+                    seen.add(id);
+                }
+                return result;
+            });
+        };
+        let rows;
+        try { rows = await read(); }
+        catch (error) {
+            if (!(error instanceof JiraReadError) || error.code !== 'invalid-response') throw error;
+            rows = await read();
+        }
+        return rows.flat();
     } catch (error) {
         if (!unavailable(error)) throw error;
         run.restrict([issueId]);
@@ -335,7 +372,7 @@ async function collect(run: Run, input: CatalogInput, preferences: SavedPreferen
                 }
             }
             pending = changed;
-            await new Promise<void>(resolve => setImmediate(resolve));
+            await setImmediate(undefined, { signal: run.signal });
         }
     }
     run.check();

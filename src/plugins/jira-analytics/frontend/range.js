@@ -101,3 +101,19 @@ export function calendarRange(period, { nowMs, timeZone }) {
     if (startMs >= endMs) return invalid('empty-range');
     return { state: /** @type {const} */ ('valid'), startMs, endMs };
 }
+
+/**
+ * Select a candidate for the local points request. The server still checks its
+ * coverage and signs the range used by the points and issue reads.
+ * @param {import('../model').TimeRange} requested
+ * @param {PeriodSelection['preset']} preset
+ * @param {(import('../model').TimeRange & { checkedAtMs: number, statusIds: readonly string[] }) | undefined} snapshot
+ * @param {readonly string[]} completionIds
+ */
+export function pointsRange(requested, preset, snapshot, completionIds) {
+    if (preset === 'custom' || !snapshot || !completionIds.length) return requested;
+    const endMs = Math.min(snapshot.endMs, snapshot.checkedAtMs);
+    if (requested.startMs < snapshot.startMs || requested.startMs >= endMs || requested.endMs <= endMs ||
+        completionIds.some(id => !snapshot.statusIds.includes(id))) return requested;
+    return { startMs: requested.startMs, endMs };
+}

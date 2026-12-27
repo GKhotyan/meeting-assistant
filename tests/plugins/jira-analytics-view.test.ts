@@ -6,7 +6,7 @@ import { reconstructHistory } from '../../src/plugins/jira-analytics/history';
 import { calculateCycleTime } from '../../src/plugins/jira-analytics/cycle-time';
 import { buildCatalog } from '../../src/plugins/jira-analytics/catalog';
 import { resolveSettings } from '../../src/plugins/jira-analytics/settings';
-import { calendarRange } from '../../src/plugins/jira-analytics/frontend/range.js';
+import { calendarRange, pointsRange } from '../../src/plugins/jira-analytics/frontend/range.js';
 import { buildSample } from '../../src/plugins/jira-analytics/frontend/sample.js';
 
 const day = 86_400_000;
@@ -28,6 +28,37 @@ function point(id: number | string, cycleMs: number, overrides: Partial<Scatterp
         completionMs: Date.UTC(2026, 6, 10), cycleMs, cycleDays: cycleMs / day, ...overrides,
     };
 }
+
+test('relative presets can read a covered prefix through the snapshot verification time', () => {
+    const nowMs = Date.parse('2026-12-26T14:00:00Z');
+    const checkedAtMs = Date.parse('2026-12-25T21:28:00Z');
+    for (const preset of ['last-30-days', 'last-3-months', 'last-6-months', 'last-12-months'] as const) {
+        const requested = calendarRange({ preset }, { timeZone: 'UTC', nowMs });
+        assert.equal(requested.state, 'valid');
+        const snapshot = { startMs: preset === 'last-30-days' ? Date.UTC(2026, 8, 26) : requested.startMs,
+            endMs: Date.UTC(2026, 11, 26), checkedAtMs, statusIds: ['8', '9'] };
+        if (preset === 'last-30-days') assert.equal(requested.startMs, Date.UTC(2026, 10, 27));
+        assert.deepEqual(pointsRange(requested, preset, snapshot, ['8']), { startMs: requested.startMs, endMs: checkedAtMs });
+        assert.equal(pointsRange(requested, 'custom', snapshot, ['8']), requested);
+        assert.equal(pointsRange(requested, preset, snapshot, ['99']), requested);
+        assert.equal(pointsRange(requested, preset, { ...snapshot, startMs: requested.startMs + 1 }, ['8']), requested);
+        assert.equal(pointsRange(requested, preset, { ...snapshot, checkedAtMs: requested.startMs }, ['8']), requested);
+        const historical = { ...snapshot, endMs: checkedAtMs - 1 };
+        assert.equal(pointsRange(requested, preset, historical, ['8']).endMs, historical.endMs);
+    }
+});
+
+test('points count a user exclusion once and distinguish unknown fields, conflicts and out-of-range data', () => {
+    const typeOne = point(1, day, { typeId: '4', priorityId: '6', resolutionId: '10' });
+    const typeTwo = point(2, day, { typeId: '7' });
+    const data = buildSample([typeOne, typeOne, typeTwo, point(3, day, { resolutionId: undefined }),
+        point(4, day, { priorityId: undefined }), point(5, day), point(5, day + 1),
+        point(6, day, { completionMs: wide.endMs, typeId: '4' }), point(7, day, { resolutionId: null })], wide,
+    { typeIds: ['1'], priorityIds: ['5'], excludedResolutionIds: ['10'], includeUnknownPriority: false }, []);
+    assert.equal(data.filteredOut, 2);
+    assert.deepEqual(data.exclusions, { unknownPriority: 1, unknownResolution: 1, conflictingIssues: 1 });
+    assert.equal(data.kpis.completedIssues, 1);
+});
 
 test('rolling presets include today and shift the exclusive calendar boundary', () => {
     for (const [preset, start] of [
@@ -90,6 +121,31 @@ test('completion date alone selects a point; work before the range is counted', 
     assert.equal(buildSample([result.point], before, filters, []).kpis.completedIssues, 0);
 });
 
+test('Cycle Time uses elapsed hours on 23-hour and 25-hour calendar days', () => {
+    for (const [created, completed, date, expectedHours] of [
+        ['2026-03-08T00:00:00-05:00', '2026-03-09T00:00:00-04:00', '2026-03-09', 23],
+        ['2026-11-01T00:00:00-04:00', '2026-11-02T00:00:00-05:00', '2026-11-02', 25],
+    ] as const) {
+        const createdMs = Date.parse(created), completionMs = Date.parse(completed);
+        const issue: JiraProjectIssue = {
+            id: '1', projectId: '2', key: 'TEST-1', summary: 'Fixture',
+            createdMs, updatedMs: completionMs, status: { id: '8', name: 'Done' },
+            type: { id: '1', name: 'Task', hierarchyLevel: 0 }, priority: null,
+        };
+        const history = reconstructHistory({ issue, asOfMs: completionMs + day }, {
+            complete: true, events: [{ historyId: '1', itemIndex: 0, atMs: completionMs, fromId: '7', toId: '8' }],
+        });
+        const result = calculateCycleTime(history, { completionIds: ['8'], cycleIds: ['7'] });
+        assert.equal(result.state, 'point');
+        const range = custom(date, date, 'America/New_York');
+        assert.equal(range.state, 'valid');
+        assert.equal(result.point.completionMs, range.startMs);
+        const sample = buildSample([result.point], range, filters, [50]);
+        assert.equal(sample.kpis.medianMs, expectedHours * 3_600_000);
+        assert.equal(result.point.cycleDays, expectedHours / 24);
+    }
+});
+
 test('only filtered points participate, with missing resolution and priority distinct from null', () => {
     const catalog = buildCatalog({
         types: [{ id: '1', name: 'Task', hierarchyLevel: 0 }, { id: '2', name: 'Custom epic', hierarchyLevel: 1 }],
@@ -145,6 +201,8 @@ test('nearest rank handles empty, single, odd, repeated and outlying observation
     const single = buildSample([point(1, 0)], wide, filters, allRanks);
     assert.deepEqual(Object.values(single.percentiles), [0, 0, 0, 0, 0, 0]);
     assert.equal(single.smallSample, true);
+    const pair = buildSample([point(1, 9 * day), point(2, 0)], wide, filters, allRanks);
+    assert.deepEqual(Object.values(pair.percentiles), [0, 0, 9 * day, 9 * day, 9 * day, 9 * day]);
     const odd = buildSample([point(1, 1_000_000 * day), point(2, 2), point(3, 0), point(4, 2), point(5, 1)], wide, filters, allRanks);
     assert.deepEqual(Object.values(odd.percentiles), [1, 2, 2, 1_000_000 * day, 1_000_000 * day, 1_000_000 * day]);
     for (const [n, answers] of [
@@ -178,4 +236,28 @@ test('conflicting duplicate issue versions never publish order-dependent points'
     assert.deepEqual(sample.sortedCycleMs, [3]);
     assert.equal(sample.exclusions.conflictingIssues, 1);
     assert.deepEqual(sample, buildSample([...points].reverse(), wide, filters, []));
+});
+
+test('checkbox preferences preserve empty and explicit sets, and defaults apply to new Jira IDs', async () => {
+    const { optionSelection } = await import('../../src/plugins/jira-analytics/frontend/filters.js');
+    const catalog = buildCatalog({
+        types: [
+            { id: '1', name: 'Renamed task', hierarchyLevel: 0 },
+            { id: '2', name: 'Custom epic', hierarchyLevel: 1 },
+            { id: '3', name: 'New task', hierarchyLevel: 0 },
+            { id: '4', name: 'Subtask', hierarchyLevel: -1 },
+        ],
+        priorities: [{ id: '7', name: 'Renamed' }, { id: '8', name: 'New priority' }],
+    });
+    const types = optionSelection(['2'], 2, ['1']);
+    const priorities = optionSelection([null], 2, [null, '7']);
+    assert.deepEqual(resolveSettings(catalog, { types, priorities }).filters, {
+        typeIds: ['2', '3'], priorityIds: [null, '8'], includeUnknownPriority: false, excludedResolutionIds: [],
+    });
+    const empty = optionSelection([], 2, [null, '7']);
+    assert.deepEqual(resolveSettings(catalog, { priorities: empty }).filters.priorityIds, []);
+    const explicit = optionSelection([null], 2, [null, '7'], empty);
+    assert.deepEqual(resolveSettings(catalog, { priorities: explicit }).filters.priorityIds, [null]);
+    const all = optionSelection([null, '7'], 2, [null, '7'], explicit);
+    assert.deepEqual(resolveSettings(catalog, { priorities: all }).filters.priorityIds, [null, '7', '8']);
 });

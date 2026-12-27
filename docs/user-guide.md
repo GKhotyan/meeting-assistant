@@ -43,6 +43,28 @@ Open a project’s **Overview**, select a period and ask a question such as “W
 
 Overview works from a date-bounded set of summaries. Separate document ingestion and vector search are outside its current scope.
 
+### Jira Analytics
+
+Jira Analytics shows how long completed Jira Cloud issues spent in selected workflow statuses. The **Cycle Time Scatterplot** and its KPIs work on projects with or without meetings and use no AI provider.
+
+1. Enable **Jira Analytics** in **Settings → Plugins**. It starts disabled. Use the existing **Jira Cloud** connection. If you need to create one, enable **Jira Cloud** and save the site, account email and token there. Once the connection is saved, Jira Cloud can be disabled independently.
+2. Open **Projects → your project → Analytics**. Use the suggested Jira project link or enter a Jira project key when there is no link. Choose **Load project settings**, review the verified site and project, and select **Use this project**.
+3. Review **Completion statuses**, which define what counts as finished, and **Cycle time statuses**, which define the time to count. Select a period and choose **Load Jira data**. If the project has too few statuses, use **Load project settings** again after updating the workflow in Jira. Subsequent **Refresh** operations show the destination, full requested period and completion selection for review. Each confirmed refresh fetches the complete set of candidates and their histories for that selection.
+
+Use **Last 30 days**, **Last 3 months**, **Last 6 months**, **Last 12 months**, or **Custom range**. Presets include today in the browser's time zone. Custom dates include both selected days. When the snapshot covers part of the selected period for all selected completion statuses, the chart shows the verified interval. The date range and **Calculation details** show which data was used. A verified period with no completions shows zero. A period entirely outside the verified interval shows **Additional data required**. For a newly selected completion status that requires more data, the tab can show the previous selection with its saved criteria and actual dates until you refresh. Opening the tab, changing periods and filters, hovering, and opening issue details use local data. Jira requests occur only during explicit project discovery or a confirmed load or refresh.
+
+Cycle Time sums actual elapsed calendar time in the selected working statuses, including nights, weekends, and repeat visits after reopening. The completion date is the last entry into the selected completion group for an issue still in that group. A move within the group keeps that date. Work before the selected period can count when the completion falls within the period. Completion statuses never contribute working time. Subtasks are excluded and Epic types are hidden by default.
+
+Each dot represents one issue. The horizontal axis shows completion date and the vertical axis shows Cycle Time in days. Use the sidebar to change issue types, priorities, resolutions, working and completion statuses, or visible percentile lines. **Issues filtered out** counts each otherwise usable issue hidden by a filter once. Technical exclusions count issues for which the chart could not produce a usable result, for example when a verified status history has gaps. A period can also have zero eligible completions.
+
+The KPIs and visible lines use the same filtered sample. Nearest Rank sorts the durations and takes the observation at the rank rounded up. For example, with 0.25, 1, 2 and 9 days, P50 is 1 day and P85 is 9 days. Changing line visibility leaves the sample intact. Treat high percentiles cautiously when few issues are visible.
+
+Hover over a point for a quick view, then select it to open the issue drawer. **Time by status** shows the duration and share of Cycle Time for each included status. **Status history** lists the visits in order and marks which visits contribute to the total. The drawer can open the issue on the verified Jira site.
+
+The app saves one local JSON snapshot per local project, Jira connection and Jira project, up to 64 MiB. Refresh when the displayed data is stale. Choose a shorter period if the snapshot exceeds the limit. To recover damaged or unsupported data, run a new manual load or refresh with the existing settings. Failed refreshes preserve the last valid snapshot, subject to access restrictions.
+
+The app is for one trusted operator. Cached issues reflect the service account's last Jira access check. Offline viewing cannot detect later Jira permission changes. A refresh applies confirmed access restrictions to local views, even if the new snapshot cannot be saved. [Deployment and local data](deployment.md#local-storage-and-shutdown).
+
 ## Recurring meetings
 
 Choose when the bot joins each recurring meeting, with separate weekdays, times, time zones, and recording modes. This example shows two fictional schedules.

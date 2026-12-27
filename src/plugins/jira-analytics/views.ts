@@ -3,6 +3,7 @@ import { AnalyticsError, PluginRouteConflict } from '../../plugin-sdk';
 import { isJiraId, type TimeRange } from './model';
 import type { AnalyticsJobs } from './jobs';
 import type { QueryResult, Version } from './query';
+import type { AnalyticsPreferences } from './model';
 
 const secret = randomBytes(32);
 export function revision(...parts: unknown[]) {
@@ -40,8 +41,10 @@ export function timeRange(input: Input) {
     return { startMs, endMs };
 }
 
-export function criteria(id: string, version: Version) {
-    return revision(id, version.bindingRevision, version.accessRevision, version.preferencesRevision, version.snapshotRevision);
+export function criteria(id: string, version: Version, prefs?: AnalyticsPreferences) {
+    // Display preferences are applied to the already loaded points in the browser.
+    return revision(id, version.bindingRevision, version.accessRevision, version.snapshotRevision,
+        prefs?.cycleIds, prefs?.completionIds);
 }
 
 // Only the first points request accepts a state revision. Subsequent pages and issue
@@ -52,8 +55,8 @@ function viewToken(base: string, range: TimeRange, saved: boolean) {
 }
 
 type Available = Extract<QueryResult, { status: 'available' }>;
-export function savedCriteria(id: string, result: Available) {
-    return viewToken(criteria(id, result.version), result.coverage, true);
+export function savedCriteria(id: string, result: Available, prefs?: AnalyticsPreferences) {
+    return viewToken(criteria(id, result.version, prefs), result.coverage, true);
 }
 
 export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal, input: Input, issue: boolean) {
@@ -64,7 +67,7 @@ export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal,
     current(state && !state.checking && !state.restricted);
     const version: Version = { snapshotRevision, bindingRevision: binding.revision, accessRevision: state.revision,
         preferencesRevision: preferences?.revision ?? null };
-    const base = criteria(id, version);
+    const base = criteria(id, version, preferences);
     const offset = cursor(input.cursor);
     const [start, end, flag] = criteriaRevision.split('.');
     const range = issue ? { startMs: Number(start), endMs: Number(end) } : timeRange(input);
@@ -82,8 +85,7 @@ export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal,
         const card = { ...response, issueId, key, summary, type, priority, byStatus, totalMs: point.cycleMs };
         if (view === 'card') return card;
         return { ...card, createdMs, firstWorkMs, completedMs: point.completionMs, reopenCount, url,
-            intervals: intervals.items.map(item => ({ ...item, reason: item.included ? 'included' :
-                item.startMs >= point.completionMs ? 'after-completion' : 'status-not-selected' })),
+            intervals: intervals.items,
             nextCursor: intervals.nextCursor };
     }
     const result = await scope.query({ kind: 'points', ...common }, signal);

@@ -16,6 +16,7 @@ export interface CatalogInput {
     events?: Iterable<JiraStatusChange>;
     /** Explicitly verified upstream. The order of workflowStatuses/statuses is not evidence. */
     verifiedStatusOrder?: readonly JiraId[];
+    nonEpicTypeIds?: ReadonlySet<JiraId>;
     priorityColors?: Readonly<Record<JiraId, string>>;
     partial?: boolean;
 }
@@ -92,15 +93,17 @@ function contrastingColor(value: string | undefined) {
     return (0.937 + 0.05) / (luminance + 0.05) >= 3 ? value.toLowerCase() : undefined;
 }
 
-function assignPriorityColors(priorities: readonly JiraPriority[], saved: Readonly<Record<JiraId, string>> = {}) {
+function assignPriorityColors(priorities: readonly JiraPriority[], ...saved: (Readonly<Record<JiraId, string>> | undefined)[]) {
     const assigned = new Map<JiraId, string>();
     const used = new Set([neutralPriorityColor]);
     const available = (color?: string): color is string => !!color && !used.has(color);
-    for (const [id, value] of Object.entries(saved).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-        const color = contrastingColor(value);
-        if (!isJiraId(id) || !available(color)) continue;
-        assigned.set(id, color);
-        used.add(color);
+    for (const colors of saved) {
+        for (const [id, value] of Object.entries(colors ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+            const color = contrastingColor(value);
+            if (!isJiraId(id) || assigned.has(id) || !available(color)) continue;
+            assigned.set(id, color);
+            used.add(color);
+        }
     }
     // Reserve all usable Jira colors before filling in the missing and colliding assignments.
     for (const { id, statusColor } of priorities) {
@@ -126,13 +129,14 @@ function assignPriorityColors(priorities: readonly JiraPriority[], saved: Readon
     return Object.fromEntries(assigned);
 }
 
-export function buildCatalog(input: CatalogInput, preferences: AnalyticsPreferences = {}): JiraCatalog {
+export function buildCatalog(input: CatalogInput, preferences: AnalyticsPreferences = {}, preferredColors?: CatalogInput['priorityColors']): JiraCatalog {
     const groups = input.workflowStatuses ?? [];
     const issues = input.issues ?? [];
     const projectTypes = groups.map(({ statuses: _statuses, ...type }) => type);
     const types = namedCatalog([...(input.types ?? []), ...projectTypes], issues.map(issue => issue.type),
         selectedIds(preferences.types), 'issue type').flatMap(type => {
-        const kind = classifyIssueType(type);
+        const inferred = classifyIssueType(type);
+        const kind = inferred === 'epic-unknown' && input.nonEpicTypeIds?.has(type.id) ? 'standard' : inferred;
         return kind === 'subtask' ? [] : [{ ...type, kind }];
     });
     const kinds = new Map(types.map(type => [type.id, type.kind]));
@@ -154,7 +158,7 @@ export function buildCatalog(input: CatalogInput, preferences: AnalyticsPreferen
         selectedIds(preferences.priorities), 'priority');
     const resolutions = namedCatalog(input.resolutions ?? [], relevantIssues.flatMap(issue => issue.resolution ?? []),
         preferences.excludedResolutionIds ?? [], 'resolution');
-    const priorityColors = assignPriorityColors(priorities, input.priorityColors);
+    const priorityColors = assignPriorityColors(priorities, preferredColors, input.priorityColors);
 
     const proposedOrder = input.verifiedStatusOrder;
     const currentIds = new Set(statuses.filter(status => status.source === 'jira' || status.source === 'observed')

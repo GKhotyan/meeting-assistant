@@ -1,6 +1,7 @@
 import type { JiraIssueType, JiraProjectIssue, JiraStatusChange } from '../../plugin-sdk';
 
 export type JiraId = string;
+export const MAX_COMPLETION_STATUSES = 1000;
 
 export interface IssueSnapshot {
     issue: JiraProjectIssue;

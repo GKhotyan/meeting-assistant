@@ -36,6 +36,10 @@ The default archive is `./data/recordings/`. On a server, set `RECORDINGS_DIR` a
 
 Run one server with local storage. It locks both directories before recovery, including a separately mounted recordings volume. Damaged shared settings or schedules can put the archive in read-only mode with recovery instructions. The configured access controls still apply. Stop all writers before moving data or restoring a backup.
 
+Jira Analytics keeps issue summaries, fields and status histories under the application data root in `plugins/jira-analytics/`. Protect these files and backups as sensitive Jira data. One JSON snapshot per local project, Jira connection and Jira project is limited to 64 MiB. A refresh requires room for the previous snapshot, its temporary replacement and the recording space reserve. Binding, preferences and access checks use separate records. The API token remains in the encrypted Jira credential store. After a restart the app uses saved data and access state without resuming requests. A manual refresh can replace a damaged snapshot while retaining preferences.
+
+The trusted operator can view cached issues with the last verified Jira access. Revocation on Jira may remain undetected until an explicit refresh. Refresh before relying on current permissions and restrict access to the local data root. [Jira Analytics setup and interpretation](user-guide.md#jira-analytics).
+
 Stop the application gracefully with:
 
 ```sh
@@ -57,6 +61,7 @@ Open **Automation history** on a meeting to check the plan, step outcomes and ti
 | Screen OCR | Screenshots processed on host | Local OCR engine | Manual or workflow | OCR report and timeline |
 | AI Screen Analysis | Top 30% of each selected screenshot, including visible text | Selected image model endpoint | Manual or workflow | Frame checkpoints and issue detections |
 | Jira reads | Issue or project keys, account email and token | Configured Jira Cloud site | Fetch issues, project actions, scheduled OCR lookup or legacy list recovery | Issue snapshots and project links |
+| Jira Analytics | Project and issue identifiers, date and status criteria, account email and token | Configured Jira Cloud site | Explicit project discovery and full manual load or Refresh | Local analytics snapshot, binding, preferences and access state |
 | Summary | Transcript, prompt, optional screen timelines and Jira details | OpenAI, z.ai or compatible endpoint | Manual or workflow | `summary.json` with provenance |
 | Project Overview | Question, meeting IDs and saved summaries | Selected text model | Submit question | Project answer history |
 | Jira Issue Updates | Summary inputs, including cached issue keys, titles, statuses and descriptions | Summary model endpoint | Part of the final summary request. Historical summaries also support a separate manual **Prepare updates** action | Local drafts with supporting quotes |

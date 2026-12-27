@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AnalyticsError, JiraReadError, type JiraProject, type JiraProjectReader, type JiraProjectSelection,
     type JiraProjectSession } from '../../plugin-sdk';
-import { isTimestamp, type TimeRange } from './model';
+import { MAX_COMPLETION_STATUSES, isTimestamp, type TimeRange } from './model';
 import type { Query, QueryResult } from './query';
 import { selection, validateCatalog, type Admission, type AnalyticsStorage, type Binding, type Failure,
     type Identity, type Snapshot, type StoredCatalog } from './storage';
@@ -19,6 +19,7 @@ export interface Progress extends Counters {
     retryAt?: number;
     errorCode?: Failure | 'stale' | 'budget' | 'rate-limited';
     resultRevision?: string;
+    warningCode?: 'metadata-write-failed';
 }
 interface Scope {
     storage: AnalyticsStorage;
@@ -204,7 +205,7 @@ export class AnalyticsJobs {
         let range: TimeRange | undefined;
         if (input.action !== 'discover') {
             if (!scope || !preferences?.initialized || !preferences.completionIds?.length ||
-                preferences.completionIds.length > 1000) throw new AnalyticsError('invalid-preferences');
+                preferences.completionIds.length > MAX_COMPLETION_STATUSES) throw new AnalyticsError('invalid-preferences');
             const { startMs, endMs } = input.range;
             if (!isTimestamp(startMs) || !isTimestamp(endMs) || startMs >= endMs || startMs >= this.time.now() ||
                 startMs < Date.UTC(100, 0) || endMs >= Date.UTC(9999, 0)) throw new AnalyticsError('invalid-query');
@@ -364,9 +365,10 @@ export class AnalyticsJobs {
                             if (cursor !== undefined || !(error instanceof AnalyticsError) ||
                                 !['corrupt', 'unsupported-schema', 'too-large'].includes(error.code)) throw error;
                             storage.invalidateSnapshot(runId);
-                            return { status: 'recheck' as const, items: [], nextCursor: undefined };
+                            return { status: 'recheck' as const, items: [], nextCursor: undefined, priorityColors: undefined };
                         });
                         if (result.status !== 'recheck') return stale();
+                        if (cursor === undefined) inputCatalog.priorityColors = result.priorityColors;
                         for (const id of result.items) previous.add(id);
                         cursor = result.nextCursor;
                     } while (cursor !== undefined);
@@ -383,12 +385,18 @@ export class AnalyticsJobs {
                 });
                 progress.resultRevision = publication.revision;
                 if (!publication.durable) throw new AnalyticsError('durability-uncertain');
+                // The worker has confirmed publication. A later metadata write cannot undo it.
+                try { storage.finish(runId); }
+                catch { progress.warningCode = 'metadata-write-failed'; }
+                if (binding && (binding.key !== project.key || binding.name !== project.name)) {
+                    const { source, linkedRevision } = binding;
+                    try { storage.saveBinding({ source, linkedRevision, key: project.key, name: project.name }, binding.revision); }
+                    catch { progress.warningCode = 'metadata-write-failed'; }
+                }
+                progress.status = 'succeeded';
+                return;
             }
             storage?.finish(runId);
-            if (input.action !== 'discover' && binding && (binding.key !== project.key || binding.name !== project.name)) {
-                const { source, linkedRevision } = binding;
-                storage!.saveBinding({ source, linkedRevision, key: project.key, name: project.name }, binding.revision);
-            }
             progress.status = 'succeeded';
         } catch (error) {
             const code = signal.aborted ? (signal.reason === 'budget' ? 'budget' : 'cancelled') : failure(error);
@@ -412,7 +420,7 @@ export class AnalyticsJobs {
                     storage!.finish(runId, code === 'budget' || code === 'rate-limited' ? 'network' : code === 'stale' ? 'incomplete' : code);
                 } catch (cleanup) {
                     // A stale run cannot clear another writer's marker. A failed durable denial stays closed.
-                    if (cleanup instanceof AnalyticsError && cleanup.code === 'write-failed') progress.errorCode = cleanup.code;
+                    if (code !== 'durability-uncertain' && cleanup instanceof AnalyticsError && cleanup.code === 'write-failed') progress.errorCode = cleanup.code;
                 }
             }
         } finally { progress.finishedMs = this.time.now(); }

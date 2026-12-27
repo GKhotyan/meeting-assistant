@@ -26,19 +26,27 @@ export function resolveSettings(catalog: JiraCatalog, preferences: AnalyticsPref
     if (catalog.verifiedStatusOrder) proposedCycleIds.reverse();
     const cycleIds = [...new Set(preferences.cycleIds ?? proposedCycleIds)];
 
-    const possibleTypes = catalog.types.filter(type => type.kind !== 'subtask-unknown');
-    const priorityIds = catalog.priorities.map(priority => priority.id);
     return {
         completionIds, cycleIds, completionSource,
         overlappingStatusIds: cycleIds.filter(id => completion.has(id)),
         period: preferences.period ?? { preset: 'last-6-months' },
-        visiblePercentiles: [...new Set(preferences.visiblePercentiles ?? ([50, 70, 85, 95, 98] as const))],
-        filters: {
-            typeIds: selected(possibleTypes.map(type => type.id),
-                possibleTypes.filter(type => type.kind === 'standard').map(type => type.id), preferences.types),
-            priorityIds: selected(priorityIds, priorityIds, preferences.priorities),
-            includeUnknownPriority: preferences.priorities?.mode !== 'explicit' && !preferences.priorities?.exclude?.length,
-            excludedResolutionIds: [...new Set(preferences.excludedResolutionIds ?? [])],
-        },
+        visiblePercentiles: visiblePercentiles(preferences),
+        filters: resolveSampleFilters(catalog, preferences),
+    };
+}
+
+export function visiblePercentiles(preferences: AnalyticsPreferences) {
+    return [...new Set(preferences.visiblePercentiles ?? ([50, 70, 85, 95, 98] as const))];
+}
+
+export function resolveSampleFilters(catalog: Pick<JiraCatalog, 'types' | 'priorities'>, preferences: AnalyticsPreferences) {
+    const possibleTypes = catalog.types.filter(type => type.kind !== 'subtask-unknown');
+    const priorityIds = catalog.priorities.map(priority => priority.id);
+    return {
+        typeIds: selected(possibleTypes.map(type => type.id),
+            possibleTypes.filter(type => type.kind === 'standard').map(type => type.id), preferences.types),
+        priorityIds: selected(priorityIds, priorityIds, preferences.priorities),
+        includeUnknownPriority: preferences.priorities?.mode !== 'explicit' && !preferences.priorities?.exclude?.length,
+        excludedResolutionIds: [...new Set(preferences.excludedResolutionIds ?? [])],
     };
 }

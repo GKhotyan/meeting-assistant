@@ -80,7 +80,7 @@ substitute("src/worker/window.ts", { maximizeZoomWindow: async () => {} });
 substitute("src/providers/meeting/zoom/meeting-name.ts", { applyMeetingName: async () => { probe('name-checked'); return 'applied'; } });
 const { createAudioRecorder } = require(join(root, "src/worker/audio.ts"));
 substitute("src/worker/audio.ts", { createAudioRecorder: async (page, dir, onFault, sessionId, policy) => {
-  if (diskScenario) {
+  if (diskScenario || scenario === "synthetic-audio") {
     const { spawnSync } = require('node:child_process');
     const fixture = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440',
       '-t', '0.2', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
 import { AnalyticsHost } from '../../src/server/jira-analytics-storage';
 import { createJiraProjectReader, jiraCredentialTag } from '../../src/server/jira-project-reader';
 import { AnalyticsJobs, type JobInput } from '../../src/plugins/jira-analytics/jobs';
@@ -47,7 +48,7 @@ function environment(t: TestContext, jira = fixture()) {
     function start(reserve = 0) {
         const host = new AnalyticsHost(root, reserve);
         const jobs = new AnalyticsJobs({ reader: createJiraProjectReader(jira), credentialTag: jiraCredentialTag,
-            open: host.open.bind(host), setup: host.setup.bind(host), time,
+            open: (...args) => host.open(...args), setup: host.setup.bind(host), time,
             activity: busy => { activity += busy ? 1 : -1; } });
         t.after(async () => { await jobs.shutdown(); await host.shutdown(); });
         return { host, jobs };
@@ -228,7 +229,9 @@ test('reopen leaves a verified empty selection, re-close sums both visits, range
     await e.success(refresh);
     assert.equal((await points(scope)).items.length, 1);
     assert.deepEqual(JSON.parse(e.file()).coverage.statusIds, ['9']);
-    assert.equal((await scope.query({ kind: 'points', version: (await points(scope)).version, range: wide })).status, 'coverage');
+    const clipped = await points(scope, wide);
+    assert.equal(clipped.coverage.state, 'as-of');
+    assert.deepEqual(clipped.items.map(item => item.issueId), ['1']);
 });
 
 test('a change during history fetch repeats just that history, while persistent version churn cannot publish', async t => {
@@ -267,6 +270,21 @@ test('only a completed individual check can exclude an inconsistent history, emp
         ? Response.json({ values: [], startAt: 0, maxResults: 100, total: 2, isLast: false }) : undefined;
     assert.equal((await e.run(refresh).done).status, 'failed');
     assert.equal(e.file(), before);
+});
+
+test('a multi-page search allows other event-loop work between already available pages', async t => {
+    const e = environment(t, fixture(Array.from({ length: 201 }, (_, i) => issue(i + 1))));
+    await e.setup();
+    let pages = 0;
+    let yielded = false;
+    e.jira.override = ({ path }) => {
+        if (path !== 'search/jql') return;
+        if (pages++ > 0) assert.ok(yielded, 'The previous search page starved the event loop');
+        yielded = false;
+        setImmediate(() => { yielded = true; });
+    };
+    await e.success(load);
+    assert.equal(pages, 3);
 });
 
 test('incomplete pagination, repeating cursors, and contradictory totals cannot publish', async t => {
@@ -772,4 +790,182 @@ test('a changing total on the fallback changelog blocks publication', async t =>
     };
     assert.equal((await e.run(refresh).done).errorCode, 'incomplete');
     assert.equal(e.file(), before);
+});
+
+test('individual history requires unique raw rows across pages and retries from offset zero once', async t => {
+    const row = issue(1, 0, undefined, 1, ['101', '999', '101', '8'], [day, 2 * day, 3 * day]);
+    const [exit, reenter, done] = row.history;
+    const comment = { id: '90', created: done.created, items: [{ fieldId: 'comment' }] };
+    const complete = [comment, exit, reenter, done];
+    const e = environment(t, fixture([row]));
+    const scope = await e.setup();
+    let offsets: number[] = [];
+    let pass = 0;
+    let fault: 'none' | 'recover' | 'status' | 'non-status' = 'none';
+    e.jira.override = ({ path, params }) => {
+        if (path === 'changelog/bulkfetch') return new Response(null, { status: 405 });
+        if (path !== 'issue/1/changelog') return;
+        const startAt = Number(params.get('startAt'));
+        offsets.push(startAt);
+        if (!startAt) pass++;
+        let values = complete.slice(startAt, startAt + 2);
+        if (fault === 'non-status') {
+            values = [comment, exit, reenter, done, comment].slice(startAt, startAt + 2);
+            return Response.json({ startAt, maxResults: 2, total: 5, values });
+        }
+        if (fault === 'status' || fault === 'recover' && pass === 1)
+            values = startAt ? [done, comment] : [comment, done];
+        return Response.json({ startAt, maxResults: 2, total: 4, values });
+    };
+    await e.success(load);
+    assert.deepEqual(offsets, [0, 2]);
+    assert.equal((await card(scope, '1')).point.cycleMs, 4 * day);
+    const before = e.file();
+    for (fault of ['non-status', 'status'] as const) {
+        offsets = [];
+        pass = 0;
+        const result = await e.run(refresh).done;
+        assert.equal(result.errorCode, 'incomplete', JSON.stringify(result));
+        assert.deepEqual(offsets, fault === 'non-status' ? [0, 2, 4, 0, 2, 4] : [0, 2, 0, 2]);
+        assert.equal(e.file(), before);
+        assert.equal((await card(scope, '1')).point.cycleMs, 4 * day);
+    }
+    fault = 'recover';
+    pass = 0;
+    offsets = [];
+    await e.success(refresh);
+    assert.deepEqual(offsets, [0, 2, 0, 2]);
+    assert.equal((await card(scope, '1')).point.cycleMs, 4 * day);
+});
+
+for (const record of ['state', 'binding'] as const) {
+    test('a confirmed refresh stays successful when its ' + record + ' metadata write fails', async t => {
+        const e = environment(t, fixture([issue(1)]));
+        const scope = await e.setup();
+        const old = await e.success(load);
+        e.jira.rows.push(issue(2));
+        e.jira.override = ({ path }) => path === 'project/27' ? Response.json({ ...project, name: 'Renamed' }) : undefined;
+        const write = ScopedStore.prototype.write;
+        let injected = false;
+        const mock = t.mock.method(ScopedStore.prototype, 'write', function (this: ScopedStore,
+            path: string[], value: unknown, durable?: boolean) {
+            const saved = value as { attempt?: { status: string }; name?: string };
+            if (path.at(-1)?.startsWith(record + '-') &&
+                (record === 'state' ? saved.attempt?.status === 'succeeded' : saved.name === 'Renamed')) {
+                injected = true;
+                throw Error('Injected metadata write failure');
+            }
+            return write.call(this, path, value, durable);
+        });
+        const result = await e.run(refresh).done;
+        mock.mock.restore();
+        assert.equal(injected, true);
+        assert.equal(result.status, 'succeeded');
+        assert.equal(result.errorCode, undefined);
+        assert.equal(result.warningCode, 'metadata-write-failed');
+        assert.notEqual(result.resultRevision, old.resultRevision);
+        async function verify(local: Scope) {
+            const state = await local.query({ kind: 'state' });
+            assert.equal(state.status, 'available');
+            assert.equal(state.attempt?.status, 'succeeded');
+            assert.equal(state.attempt?.runId, result.runId);
+            assert.equal(state.version.snapshotRevision, result.resultRevision);
+            assert.deepEqual((await points(local)).items.map(item => item.issueId), ['1', '2']);
+        }
+        await verify(scope);
+        const calls = e.jira.calls.length;
+        await e.jobs.shutdown();
+        await e.host.shutdown();
+        await verify(e.start().jobs.local('local'));
+        assert.equal(e.jira.calls.length, calls);
+    });
+}
+
+test('an uncertain publication reports its own outcome even when the new revision is readable', async t => {
+    const e = environment(t, fixture([issue(1)]));
+    await e.setup();
+    const before = await e.success(load);
+    const open = e.host.open.bind(e.host);
+    t.mock.method(e.host, 'open', (...args: Parameters<AnalyticsHost['open']>) => {
+        const scope = open(...args);
+        return { ...scope, async replace(...input: Parameters<typeof scope.replace>) {
+            const publication = await scope.replace(...input);
+            assert.equal(publication.durable, true);
+            return { ...publication, durable: false };
+        } };
+    });
+    e.jira.rows.push(issue(2));
+    const result = await e.run(refresh).done;
+    assert.equal(result.status, 'failed');
+    assert.equal(result.errorCode, 'durability-uncertain');
+    assert.equal(result.warningCode, undefined);
+    assert.notEqual(result.resultRevision, before.resultRevision);
+    await e.jobs.shutdown();
+    await e.host.shutdown();
+    const state = await e.start().jobs.local('local').query({ kind: 'state' });
+    assert.equal(state.status, 'available');
+    assert.equal(state.version.snapshotRevision, result.resultRevision);
+    assert.equal(state.attempt?.error, 'durability-uncertain');
+});
+
+test('default sample uses confirmed non-Epics and preserves explicit type choices across refreshes', async t => {
+    const e = environment(t, fixture([issue(1, 2), issue(2, 20, undefined, 2), issue(3, 10, undefined, 4),
+        issue(4, 50, undefined, 3)]));
+    for (const type of [...e.jira.groups, ...e.jira.types, ...e.jira.rows.map(row => row.fields.issuetype)]) {
+        if (type.id !== '3') Reflect.deleteProperty(type, 'hierarchyLevel');
+    }
+    const scope = await e.setup();
+    async function check(ids: string[], completedIssues: number, median: number | null, tail: number | null) {
+        const data = await points(scope);
+        assert.deepEqual(data.settings!.filters.typeIds, ids);
+        const sample = buildSample(data.items, range, data.settings!.filters, []);
+        assert.deepEqual(sample.kpis, { completedIssues, medianMs: median, p85Ms: tail, p95Ms: tail });
+        assert.ok(!data.items.some(item => item.typeId === '3'));
+    }
+    await e.success(load);
+    await check(['1', '4'], 2, 2 * day, 10 * day);
+    const ordinary = (await card(scope, '1')).type!;
+    assert.equal(ordinary.kind, 'standard');
+    assert.equal(ordinary.hierarchyLevel, undefined);
+    assert.equal((await card(scope, '2')).type!.kind, 'epic');
+    edit(scope, { types: { mode: 'defaults', include: ['2'], exclude: ['4'] } });
+    await e.success(refresh);
+    await check(['1', '2'], 2, 2 * day, 20 * day);
+    edit(scope, { types: undefined });
+    for (const response of [
+        () => new Response(null, { status: 404 }),
+        () => Response.json({ values: [e.jira.types[1]], isLast: false }),
+        () => Response.json([{ ...e.jira.types[1], scope: { type: 'PROJECT', project: { id: '99' } } }]),
+        () => Response.json([{ ...e.jira.types[1], hierarchyLevel: 0 }]),
+    ]) {
+        e.jira.override = ({ path, params }) => path === 'issuetype/project' && params.has('level') ? response() : undefined;
+        await e.success(refresh);
+        await check([], 0, null, null);
+        assert.equal((await card(scope, '1')).type!.kind, 'epic-unknown');
+    }
+});
+
+test('a growing and reordered priority directory preserves saved colors by Jira ID', async t => {
+    const e = environment(t, fixture([issue(1)]));
+    const scope = await e.setup();
+    edit(scope, { priorityColors: { '1': '#123456' } });
+    const first = [{ id: '1', name: 'Standard' }, { id: '20', name: 'Urgent' }];
+    let priorities = first;
+    e.jira.override = ({ path }) => path === 'priority/search'
+        ? Response.json({ values: priorities, startAt: 0, maxResults: 100, isLast: true, total: priorities.length })
+        : undefined;
+    await e.success(load);
+    const before = JSON.parse(e.file()).catalog.priorityColors;
+    assert.equal(before['1'], '#123456');
+    assert.ok(before['20']);
+    priorities = [{ id: '20', name: 'Renamed' }, { id: '10', name: 'Added' }, first[0]];
+    await e.success(refresh);
+    const expanded = JSON.parse(e.file()).catalog.priorityColors;
+    assert.deepEqual({ ...expanded, '10': undefined }, { ...before, '10': undefined });
+    assert.ok(expanded['10'] && expanded['10'] !== expanded['20']);
+    priorities = [{ id: '10', name: 'Added' }, first[0]];
+    await e.success(refresh);
+    priorities = [...priorities, first[1]];
+    await e.success(refresh);
+    assert.deepEqual(JSON.parse(e.file()).catalog.priorityColors, expanded);
 });

@@ -8,6 +8,8 @@ data/
 .superpowers/
 superpowers/
 /AUDIT-*.md
+JIRA-ANALYTICS-*.md
+jira-analytics-stabilization/
 /docs/local/
 /docs/research/
 /docs/audit-*.md

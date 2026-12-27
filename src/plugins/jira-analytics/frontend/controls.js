@@ -37,28 +37,68 @@ export function statusGroup(title, labels, selected, change) {
     const group = node('fieldset');
     const legend = node('legend', title);
     const count = node('span', '', 'muted');
-    const list = node('div', '', 'status-list');
+    const options = [...labels].map(([id, name]) => ({ id, name }));
+    const list = checkboxList(options, selected, change, count);
+    list.className = 'status-list';
     legend.append(count);
     group.append(legend, list);
+    return group;
+}
+
+export function checkboxList(options, selected, change, count, { all = false, exclusions = false } = {}) {
+    const list = node('div');
     const values = new Set(selected);
-    function update() { count.textContent = values.size + ' of ' + labels.size; }
-    for (const [id, text] of labels) {
+    function row(name, checked, swatch) {
         const label = node('label');
         const box = node('input');
         box.type = 'checkbox';
-        box.value = id;
-        box.checked = values.has(id);
+        box.checked = checked;
+        label.append(box);
+        if (swatch) label.append(swatch);
+        label.append(node('span', name));
+        list.append(label);
+        return box;
+    }
+    const selectAll = all && row('All', false);
+    const clear = exclusions && button('Clear exclusions', () => select(false), true);
+    if (clear) list.append(clear);
+    const boxes = options.map(({ id, name, color, rank }) => {
+        let swatch;
+        if (rank) swatch = node('span', '', 'percentile-swatch rank-' + rank);
+        if (color) {
+            swatch = node('span', '', 'priority-swatch');
+            swatch.style.backgroundColor = color;
+        }
+        const box = row(name, values.has(id), swatch);
         box.onchange = () => {
             if (box.checked) values.add(id);
             else values.delete(id);
             update();
             change([...values]);
         };
-        label.append(box, node('span', text));
-        list.append(label);
+        return box;
+    });
+    function update() {
+        count.textContent = values.size + ' of ' + options.length;
+        if (clear) clear.disabled = !values.size;
+        if (selectAll) {
+            selectAll.checked = options.length > 0 && values.size === options.length;
+            selectAll.indeterminate = values.size > 0 && !selectAll.checked;
+            selectAll.disabled = !options.length;
+        }
     }
+    function select(checked) {
+        values.clear();
+        options.forEach(({ id }, index) => {
+            boxes[index].checked = checked;
+            if (checked) values.add(id);
+        });
+        update();
+        change([...values]);
+    }
+    if (selectAll) selectAll.onchange = () => select(selectAll.checked);
     update();
-    return group;
+    return list;
 }
 
 const presets = [

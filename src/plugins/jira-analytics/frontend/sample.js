@@ -4,7 +4,7 @@
 /** @typedef {import('../model').PercentileRank} PercentileRank */
 
 /** @type {readonly PercentileRank[]} */
-const ranks = [30, 50, 70, 85, 95, 98];
+export const ranks = [30, 50, 70, 85, 95, 98];
 
 /** @param {ScatterplotPoint} a @param {ScatterplotPoint} b */
 function samePoint(a, b) {
@@ -37,22 +37,32 @@ export function buildSample(points, range, filters, visibleRanks) {
         else if (!samePoint(previous, point)) conflicts.add(point.issueId);
     }
     const exclusions = { unknownPriority: 0, unknownResolution: 0, conflictingIssues: conflicts.size };
+    let filteredOut = 0;
     const filtered = [];
     for (const point of unique.values()) {
-        if (conflicts.has(point.issueId) || point.completionMs < range.startMs || point.completionMs >= range.endMs ||
-            !typeIds.has(point.typeId)) continue;
+        if (conflicts.has(point.issueId) || point.completionMs < range.startMs || point.completionMs >= range.endMs) continue;
+        if (!typeIds.has(point.typeId)) {
+            filteredOut++;
+            continue;
+        }
         if (point.priorityId === undefined) {
             if (!filters.includeUnknownPriority) {
                 exclusions.unknownPriority++;
                 continue;
             }
-        } else if (!priorityIds.has(point.priorityId)) continue;
+        } else if (!priorityIds.has(point.priorityId)) {
+            filteredOut++;
+            continue;
+        }
         if (point.resolutionId === undefined) {
             if (excludedResolutions.size) {
                 exclusions.unknownResolution++;
                 continue;
             }
-        } else if (excludedResolutions.has(point.resolutionId)) continue;
+        } else if (excludedResolutions.has(point.resolutionId)) {
+            filteredOut++;
+            continue;
+        }
         filtered.push(point);
     }
     filtered.sort(comparePoints);
@@ -70,7 +80,7 @@ export function buildSample(points, range, filters, visibleRanks) {
     }
 
     return {
-        points: filtered, sortedCycleMs, percentiles, lines, exclusions,
+        points: filtered, sortedCycleMs, percentiles, lines, exclusions, filteredOut,
         kpis: { completedIssues, medianMs: percentiles[50] ?? null, p85Ms: percentiles[85] ?? null, p95Ms: percentiles[95] ?? null },
         smallSample: completedIssues > 0 && completedIssues < 20,
     };

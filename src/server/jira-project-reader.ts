@@ -231,10 +231,10 @@ function projections(redact: (text: string) => string) {
             ...('resolution' in f && { resolution: f.resolution === null ? null : named(f.resolution) }),
         };
     }
-    function history(value: unknown): JiraStatusChange[] {
+    function history(value: unknown) {
         const row = object(value);
         const historyId = jiraId(row.id), atMs = time(row.created);
-        return list(row.items).flatMap((raw, itemIndex) => {
+        const events = list(row.items).flatMap<JiraStatusChange>((raw, itemIndex) => {
             const item = object(raw);
             valid(typeof item.fieldId === 'string' || typeof item.field === 'string');
             const systemStatus = item.fieldId === 'status' && (item.fieldtype === undefined || item.fieldtype === 'jira');
@@ -247,6 +247,7 @@ function projections(redact: (text: string) => string) {
                 ...(item.toString != null && { toLabel: label(item.toString) }),
             }];
         });
+        return { historyId, events };
     }
     function nextToken(value: unknown) {
         if (value == null) return {};
@@ -326,7 +327,19 @@ function createSession(transport: typeof fetch, connection: JiraCloudConnection,
         },
         async types(signal, level) {
             input(level === undefined || level === 1);
-            return list(await read({ kind: 'types', id: projectId(), level }, signal)).map(parse.type);
+            const id = projectId();
+            const rows = list(await read({ kind: 'types', id, level }, signal));
+            const seen = new Set<string>();
+            return rows.map(row => {
+                const type = parse.type(row);
+                const scope = object(row).scope;
+                if (scope != null && object(scope).type === 'PROJECT')
+                    valid(jiraId(object(object(scope).project).id) === id);
+                valid(!seen.has(type.id) && (level === undefined || type.subtask !== true &&
+                    (type.hierarchyLevel === undefined || type.hierarchyLevel === level)));
+                seen.add(type.id);
+                return type;
+            });
         },
         async statuses(signal) {
             return list(await read({ kind: 'statuses', id: projectId() }, signal)).map(row => ({
@@ -394,7 +407,7 @@ function createSession(transport: typeof fetch, connection: JiraCloudConnection,
                 const group = object(value);
                 const issueId = jiraId(group.issueId);
                 valid(requested.includes(issueId));
-                return { issueId, events: list(group.changeHistories).flatMap(parse.history) };
+                return { issueId, events: list(group.changeHistories).flatMap(row => parse.history(row).events) };
             });
             const next = parse.nextToken(result.nextPageToken);
             valid(result.isLast === undefined || result.isLast === !next.nextPageToken);
@@ -407,7 +420,8 @@ function createSession(transport: typeof fetch, connection: JiraCloudConnection,
             const page = offset(query);
             const result = await read({ kind: 'history', id, page }, signal);
             checkMembership([id]);
-            return offsetPage(result, page, parse.history);
+            const { values, ...bounds } = offsetPage(result, page, parse.history);
+            return { ...bounds, historyIds: values.map(row => row.historyId), values: values.map(row => row.events) };
         },
     };
 }

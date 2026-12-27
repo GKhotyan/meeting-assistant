@@ -1,7 +1,7 @@
 import { AnalyticsError, JiraReadError, PluginRouteConflict, type Plugin, type ProjectPluginRoute } from '../../plugin-sdk';
 import { AnalyticsJobs, type Dependencies, type JobInput } from './jobs';
 import { manifest } from './manifest';
-import { isJiraId } from './model';
+import { MAX_COMPLETION_STATUSES, isJiraId } from './model';
 import { page, type QueryResult } from './query';
 import { resolveSettings } from './settings';
 import type { Binding, Preferences, SavedPreferences, StoredCatalog } from './storage';
@@ -20,6 +20,11 @@ function preferences(saved?: SavedPreferences) {
     if (!saved) return;
     const { identity, schemaVersion, revision, ...prefs } = saved;
     return prefs;
+}
+
+function checkCompletionLimit(ids?: readonly string[]) {
+    if ((ids?.length ?? 0) > MAX_COMPLETION_STATUSES)
+        throw new PluginRouteConflict('Select at most ' + MAX_COMPLETION_STATUSES + ' completion statuses.');
 }
 
 function defaults(catalog: StoredCatalog) {
@@ -110,7 +115,7 @@ class AnalyticsApi {
             catalogRevision, hasCatalog: !!catalog || !!snapshot, attempt: attempt ?? local.attempt,
             ...(snapshot && { lastSuccess: { savedAtMs: snapshot.savedAtMs }, coverage: snapshot.coverage,
                 restrictedIssues: snapshot.restrictedIssues, snapshotRevision: snapshot.version.snapshotRevision,
-                criteriaRevision: criteria(id, snapshot.version), savedCriteriaRevision: savedCriteria(id, snapshot) }) };
+                criteriaRevision: criteria(id, snapshot.version, prefs), savedCriteriaRevision: savedCriteria(id, snapshot, prefs) }) };
     }
 
     private discoveryAttempt(id: string, connectionId?: string) {
@@ -204,8 +209,10 @@ class AnalyticsApi {
         const { storage } = local.scope;
         const now = storage.context('return');
         current(now.binding.revision === local.binding.revision && now.state?.revision === local.accessRevision);
-        const saved = storage.savePreferences({ priorityColors: local.catalog?.priorityColors ?? {}, panelOpen: false,
-            groups: {}, ...preferences(local.prefs), ...patch, initialized: true } as Preferences, local.prefs?.revision);
+        const updated = { priorityColors: local.catalog?.priorityColors ?? {}, panelOpen: false,
+            groups: {}, ...preferences(local.prefs), ...patch, initialized: true } as Preferences;
+        checkCompletionLimit(updated.completionIds);
+        const saved = storage.savePreferences(updated, local.prefs?.revision);
         return { prefs: preferences(saved), prefsRevision: saved.revision };
     }
 
@@ -226,6 +233,7 @@ class AnalyticsApi {
             current(binding.revision === input.bindingRevision && local.prefs && local.prefs.revision === input.prefsRevision &&
                 local.catalogRevision === input.catalogRevision);
             const { completionIds, cycleIds } = local.prefs;
+            checkCompletionLimit(completionIds);
             requireValid(completionIds?.length && cycleIds?.some(v => !completionIds.includes(v)));
             job = { action: local.accessState === 'missing' ? 'load' : 'refresh', range: timeRange(input) };
         }

@@ -93,8 +93,10 @@ export interface JiraProjectSession {
         issueChangeLogs: { issueId: string; events: JiraStatusChange[] }[];
         nextPageToken?: string;
     }>;
-    /** One entry per history, including empty entries for unrelated changes, to preserve offset semantics. */
-    issueChangesPage(page: JiraOffset & { issueId: string }, signal: AbortSignal): Promise<JiraOffsetPage<JiraStatusChange[]>>;
+    /** Each raw history ID aligns with a values entry, even when it contains no status changes. */
+    issueChangesPage(page: JiraOffset & { issueId: string }, signal: AbortSignal): Promise<
+        JiraOffsetPage<JiraStatusChange[]> & { historyIds: string[] }
+    >;
 }
 
 export interface JiraProjectReader {
