@@ -4,9 +4,9 @@ export const manifest: PluginManifest = {
     id: 'issue-insights',
     name: 'Issue Insights',
     version: '1.0.0',
-    description: 'Store structured issue observations locally. Extraction and viewing are not available yet.',
+    description: 'Store issue observations locally. Extract observations from a completed meeting using a selected AI model.',
     enabledByDefault: false,
     pluginApiVersion: 1,
     capabilities: [],
-    uiContributions: [],
+    uiContributions: [{ type: 'meeting-tab', id: 'extract', title: 'Extract Issue Insights', requiresMeetingData: true }],
 };

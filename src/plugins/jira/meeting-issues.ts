@@ -3,7 +3,8 @@ import { PluginRouteConflict, type JiraCloudConnection, type JiraIssueSource, ty
 import { meetingProjectKey } from './project';
 import { transcriptKeys, transcriptSourceId } from './transcript';
 import { jiraClient, savedConnection } from './client';
-import { readSnapshot, scopeFor, snapshotKey, type Issue, type Snapshot } from './saved-issues';
+import type { AdditionalReader, MeetingProof } from './additional';
+import { sealCards, readSnapshot, scopeFor, snapshotKey, type Issue, type Snapshot } from './saved-issues';
 
 export type { Issue } from './saved-issues';
 interface Result {
@@ -46,12 +47,21 @@ function fetchForm(meetingId: string, source: string, connection: JiraCloudConne
 }
 const storageLimit = 1024 * 1024;
 
-function saveSnapshot(context: PluginContext, key: string, snapshot: Snapshot) {
+function saveSnapshot(context: PluginContext, key: string, snapshot: Snapshot,
+    proof?: MeetingProof, source?: string, ids?: Record<string, string>) {
     // Keep descriptions when possible. The scoped store limits the total UTF-8 size.
-    const compact = Buffer.byteLength(JSON.stringify(snapshot)) > storageLimit
-        ? { ...snapshot, issues: snapshot.issues.map(issue => ({
-            ...issue, ...(issue.description && { description: '', descriptionTruncated: true }),
-        })) } : snapshot;
+    function attest(data: Snapshot): Snapshot {
+        if (proof && source && ids && Object.keys(ids).length) {
+            const checkedMs = Date.now();
+            data.proof = { ids, checkedMs, seal: sealCards(proof, source, data, ids, checkedMs) };
+        }
+        return data;
+    }
+    const full = attest(snapshot);
+    const compact = Buffer.byteLength(JSON.stringify(full)) > storageLimit
+        ? attest({ ...snapshot, issues: snapshot.issues.map(issue => ({
+            ...issue, ...(issue.description && { description: '', descriptionTruncated: true as const }),
+        })) }) : full;
     context.storage.write(key, compact);
 }
 
@@ -75,7 +85,8 @@ function readSources(context: PluginContext, meetingId: string) {
     return { configured: Boolean(connection), destination: connection?.baseUrl, sources };
 }
 
-export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: string, busy: boolean) => void) {
+export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: string, busy: boolean) => void,
+    meetingProof?: AdditionalReader['meetingProof']) {
     const running = new Set<string>();
 
     return {
@@ -123,13 +134,19 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             onActivity?.(meetingId, true);
             try {
                 const client = jiraClient(transport, connection, signal);
+                const proof = source === transcriptSourceId || source === 'ai-screen-analysis' ? meetingProof?.(meetingId) : undefined;
+                const ids: Record<string, string> = {};
                 const results: (Issue | undefined)[] = [];
                 let next = 0;
                 async function loadIssues() {
                     while (next < keys.length && !client.expired) {
                         context.stopping?.throwIfAborted();
                         const index = next++;
-                        results[index] = await client.issue(keys[index]);
+                        const issueKey = keys[index];
+                        const scope = proof?.scope;
+                        results[index] = await client.issue(issueKey, scope && issueKey.startsWith(scope.projectKey + '-') ? {
+                            projectId: scope.projectId, accept(id) { ids[issueKey] = id; },
+                        } : undefined);
                     }
                 }
                 await Promise.all(Array.from({ length: Math.min(6, keys.length) }, loadIssues));
@@ -142,7 +159,7 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
                 const issues = results.filter(issue => issue !== undefined);
                 const unavailable = keys.filter((_, index) => !results[index]);
                 if (!unavailable.length || !previous || (!automated && issues.length)) {
-                    try { saveSnapshot(context, key, { scope, issues, unavailable }); }
+                    try { saveSnapshot(context, key, { scope, issues, unavailable }, proof, source, ids); }
                     catch (error) {
                         if (!automated) throw error;
                         // A cache write failure must not stop summary generation.

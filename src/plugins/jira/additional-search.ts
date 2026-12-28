@@ -1,6 +1,8 @@
 import { PluginRouteConflict, type JiraCloudConnection } from '../../plugin-sdk';
 import { descriptionText, jiraRedactor, requestJiraRead } from './client';
 
+export class AdditionalAccessDenied extends PluginRouteConflict {}
+
 export type Selection = { enabled: true; scopeVersion: string; summary: boolean; insights: boolean } &
     ({ mode: 'jql'; jql: string } | { mode: 'statuses'; statusIds: string[] });
 export type CandidateIssue = {
@@ -95,6 +97,8 @@ export async function collect(transport: typeof fetch, connection: JiraCloudConn
         signal.throwIfAborted();
         guard();
         if (result.code) {
+            if (result.code === 'http' && [401, 403].includes(result.status))
+                throw new AdditionalAccessDenied('Jira denied access to additional issues.');
             if (result.code === 'http' && result.status === 400)
                 throw new PluginRouteConflict('Jira rejected this query. Check the JQL or selected statuses.');
             if (issues.length && (result.code === 'network' || result.code === 'response-too-large' ||

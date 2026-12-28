@@ -307,13 +307,17 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 ? { valid: true, message: 'Jira connection successful.' }
                 : { valid: false, message: 'Jira did not return an authenticated account.' };
         },
-        async issue(key: string) {
-            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=summary,status,description');
-            const issue = result.data as { key?: unknown; fields?: {
+        async issue(key: string, identity?: { projectId: string; accept(id: string): void }) {
+            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) +
+                '?fields=summary,status,description' + (identity ? ',project' : ''));
+            const issue = result.data as { key?: unknown; id?: unknown; fields?: {
+                project?: { id?: unknown };
                 summary?: unknown; status?: { name?: unknown }; description?: unknown;
             } } | undefined;
             const fields = issue?.fields;
             if (!fields || typeof fields.summary !== 'string') return;
+            if (identity && fields.project?.id === identity.projectId && issue?.key === key &&
+                typeof issue.id === 'string' && /^[1-9][0-9]{0,31}$/.test(issue.id)) identity.accept(issue.id);
             const canonicalKey = typeof issue?.key === 'string' && issue.key.length <= 128 &&
                 /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(issue.key) ? issue.key : key;
             const text = descriptionText(fields.description, redact);

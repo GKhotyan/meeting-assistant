@@ -2026,3 +2026,12 @@ footer {
 .jira-additional-fields p { margin: 6px 0; font-size: 13px; }
 .jira-additional-fields textarea { width: 100%; resize: vertical; }
 .jira-status-choices:not(:empty) { display: grid; gap: 8px; max-height: 180px; overflow-y: auto; margin: 12px 0; }
+
+.insights-panel { max-width: 760px; }
+.insights-panel h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: .75rem; }
+.insights-panel [data-status] { color: var(--accent); font-size: .9rem; }
+.insights-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; }
+.insights-fields label { min-width: 0; }
+.insights-fields input, .insights-fields select { width: 100%; margin-top: 4px; }
+.insights-panel p { overflow-wrap: anywhere; }
+.insights-panel p:empty { display: none; }

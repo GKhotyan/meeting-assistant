@@ -1,6 +1,7 @@
 import { filesystemCapacity } from '../core/recording/space';
 import { parseConnection } from '../plugins/jira';
 import { createInsightContext } from './issue-insights-context';
+import { manualExtraction } from './issue-insights-manual';
 import { createInsightsHost } from './issue-insights-host';
 import { storageUsage } from './storage-usage';
 import { ffmpegEnvironment } from '../infrastructure/recording-environment';
@@ -158,10 +159,11 @@ export function composeServices(controller: Controller, options: {
     });
     const insights = createInsightsHost({
         meetings: controller, schedules: options.schedules ?? (() => []), work, deleting,
+        models: { ai, llm, usage: llmUsage },
         active, context: createInsightContext(storage, active, () => {
             const saved = parseConnection(jira.connection.get());
             if (saved) return { baseUrl: saved.baseUrl, email: saved.email };
-        }, mid => additional?.read(mid, 'insights')),
+        }, mid => additional?.read(mid, 'insights'), mid => additional?.meetingProof(mid)),
     });
     function analyticsPorts() {
         const host = new AnalyticsHost(controller.root);
@@ -176,9 +178,10 @@ export function composeServices(controller: Controller, options: {
             close: () => host.shutdown(),
         };
     }
-    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, insights.lifecycle, {
+    const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, { ...insights.lifecycle,
+        ...manualExtraction(insights.api, jira.projectId, ai, llm, mid => !!transcriptions.get(mid).transcript) }, {
             reader: projectReader, credentialTag: jiraCredentialTag,
-            register(service) { additional = service; },
+            register(service) { insights.cancelAnalysis(); additional = service; },
             verify(mid) {
                 if (deleting.has(mid)) throw Error('Meeting deletion in progress');
                 controller.verifiedRecording(mid);

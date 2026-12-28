@@ -31,7 +31,11 @@ export function digest(tag: string, ...args: unknown[]) {
 }
 export const profileHash = (input: Input) => digest('profile', input.profile);
 export const inputHash = (scope: Scope, mid: string, createdMs: number, input: Input) =>
-    digest('input', scope, mid, createdMs, input.transcriptVer, input.sourcesHash, profileHash(input), input.coverage);
+    digest('input', scope, mid, createdMs, input.transcriptVer,
+        // The model profile already hashes the actual projected context. Keep
+        // raw snapshot versions separately for admission and provenance.
+        input.profile.extractor.startsWith('issue-llm-') ? input.sourcesHash.split(':')[0] : input.sourcesHash,
+        profileHash(input), input.coverage);
 
 export function freshness(saved: Input | null, current: Current, pending: boolean): Fresh {
     if (!saved) return { state: 'missing' };
@@ -41,9 +45,15 @@ export function freshness(saved: Input | null, current: Current, pending: boolea
     // Keep already validated speech timestamps after media cleanup. Never use
     // this exception to admit a new publication against a missing anchor.
     const archived = current.archivedAudio && 'run' in saved;
-    if (archived ? saved.sourcesHash.split(':')[1] !== current.sourcesHash.split(':')[1]
-        : saved.sourcesHash !== current.sourcesHash) reasons.push('sources');
-    if (profileHash(saved) !== profileHash(current)) reasons.push('profile');
+    const sources = saved.profile.extractor.startsWith('issue-llm-') && current.analysisSources ||
+        current.sourcesHash;
+    if (archived ? saved.sourcesHash.split(':')[1] !== sources.split(':')[1]
+        : saved.sourcesHash !== sources) reasons.push('sources');
+    // A local source lookup has no model selection. Compare the selected
+    // profile separately at analysis preview.
+    const sourceOnly = 'run' in saved && saved.profile.extractor.startsWith('issue-llm-') &&
+        current.profile.extractor === 'structured-transcript-v1';
+    if (!sourceOnly && profileHash(saved) !== profileHash(current)) reasons.push('profile');
     if (saved.coverage !== current.coverage) reasons.push('coverage');
     if (pending) reasons.push('review');
     return reasons.length ? { state: 'stale', reasons } : { state: 'current' };
@@ -234,7 +244,12 @@ export function normalize(packet: Packet, v: string, source?: Source): Packet {
         const l = m.locator;
         ensure(l && typeof l === 'object');
         if (l.channel === 'transcript') {
-            exact(l, 'channel segment firstChar endChar');
+            exact(l, 'channel segment firstChar endChar', 'basis');
+            if ('basis' in l) {
+                exact(l.basis, 'match key');
+                ensure(m.role === 'discussion' && text(l.basis!.key, 128) &&
+                    ['explicit', 'semantic', 'screen', 'ambiguous'].includes(l.basis!.match));
+            }
             if (source) ensure(m.role !== 'display');
             excerpt(l, m.spelling, source);
         } else {

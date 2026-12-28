@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { PluginRouteConflict, type JiraProjectReader, type JiraProjectSession, type PluginContext,
     type PluginEvent, type PluginRoute } from '../../plugin-sdk';
 import { savedConnection } from './client';
-import { collect, query, selection, type Selection } from './additional-search';
+import { AdditionalAccessDenied, collect, query, selection, type Selection } from './additional-search';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sign = (key: string | Buffer, value: unknown) => createHmac('sha256', key).update(JSON.stringify(value)).digest('hex');
@@ -21,8 +21,13 @@ type Attempt = {
     origin: Slot; status: 'Fetching' | 'Completed' | 'Partial' | 'Failed'; requestedAt: string;
     scopeVersion: string; configurationVersion: string; id: string; error?: string;
 };
-type RecordV1 = { schemaVersion: 1; meetingId: string; selected?: Slot; start?: AdditionalSnapshot; manual?: AdditionalSnapshot; attempt?: Attempt };
+type RecordV1 = { schemaVersion: 1; meetingId: string; selected?: Slot; deniedSnapshots?: string[]; start?: AdditionalSnapshot; manual?: AdditionalSnapshot; attempt?: Attempt };
+export type MeetingProof = {
+    scope: Scope;
+    seal(value: unknown): string;
+};
 export type AdditionalReader = {
+    meetingProof(mid: string): MeetingProof | undefined;
     event(event: PluginEvent, config?: unknown): void;
     read(mid: string, consumer: 'summary' | 'insights'): AdditionalSnapshot | undefined;
 };
@@ -117,11 +122,24 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
         return { target, record, view, meeting, result };
     }
 
+    // Independent of the optional delivery search. Only the host and the
+    // Jira fetcher can attest to a card returned for this linked meeting.
+    function meetingProof(mid: string): MeetingProof | undefined {
+        try {
+            if (lifetime.signal.aborted) return;
+            const meeting = context.meetings.get(mid);
+            if (!meeting) return;
+            const { scope, key } = destination(context.jira?.projectId?.(mid));
+            return { scope, seal: value => sign(key, ['jira-meeting/v1', scope, mid, meeting.createdAt, value]) };
+        } catch { return; }
+    }
+
     function read(mid: string, consumer: 'summary' | 'insights') {
         try {
             const record = load(mid);
             if (lifetime.signal.aborted || !record.selected) return;
             const { result } = current(mid, record);
+            if (consumer === 'insights' && result && record.deniedSnapshots?.includes(result.fingerprint)) return;
             if (result?.[consumer]) return result;
         } catch { /* Optional data from an unavailable scope is never supplied. */ }
     }
@@ -188,9 +206,12 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
         } catch (error) {
             const message = signal.aborted ? 'Cancelled or timed out. No automatic retry.' :
                 error instanceof PluginRouteConflict ? error.message : 'Could not save Jira context. Check access and storage.';
-            if (load(mid).attempt?.id === attempt.id)
-                await publish({ ...record, attempt: { ...attempt, status: 'Failed', error: message } },
+            if (load(mid).attempt?.id === attempt.id) {
+                const denied = error instanceof AdditionalAccessDenied
+                    ? { deniedSnapshots: [record.start, record.manual].flatMap(s => s ? [s.fingerprint] : []) } : {};
+                await publish({ ...record, ...denied, attempt: { ...attempt, status: 'Failed', error: message } },
                     () => requireValue(hash(load(mid)) === hash(pending)));
+            }
             throw new PluginRouteConflict(message);
         } finally {
             clearInterval(watch);
@@ -285,12 +306,12 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
         } },
     ];
     return {
-        routes, read,
+        routes, read, meetingProof,
         activate(ctx: PluginContext) {
             context = ctx;
             lifetime = new AbortController();
             reviewKey = randomBytes(32);
-            ports.register({ event, read });
+            ports.register({ event, read, meetingProof });
         },
         deactivate() {
             lifetime.abort();

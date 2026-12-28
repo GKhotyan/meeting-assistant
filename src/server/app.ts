@@ -152,6 +152,7 @@ export function createApp(
         "/core/plugins.js": "core/plugins.js",
         "/plugins/transcript-statistics.js": "plugins/transcript-statistics.js",
         "/plugins/screen-ocr.js": "plugins/screen-ocr.js",
+        "/plugins/issue-insights.js": "plugins/issue-insights.js",
         "/plugins/ai-screen-analysis.js": "plugins/ai-screen-analysis.js",
         "/plugins/jira-analytics.js": "plugins/jira-analytics.js",
         "/plugins/jira.js": "plugins/jira.js",

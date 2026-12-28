@@ -4,6 +4,7 @@ window.PluginUI = (() => {
     'transcript-statistics': () => import('/plugins/transcript-statistics.js'),
     'screen-ocr': () => import('/plugins/screen-ocr.js'),
     'ai-screen-analysis': () => import('/plugins/ai-screen-analysis.js'),
+    'issue-insights': () => import('/plugins/issue-insights.js'),
     'jira-analytics': () => import('/plugins/jira-analytics.js'),
     jira: () => import('/plugins/jira.js'),
     'outgoing-webhooks': () => import('/plugins/outgoing-webhooks.js'),

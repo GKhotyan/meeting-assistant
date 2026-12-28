@@ -10,7 +10,8 @@ type Account = { baseUrl: string; email: string };
 export type InsightContext = ReturnType<typeof createInsightContext>;
 
 export function createInsightContext(storage: Pick<ScopedStore, 'read'>, active: (id: string) => boolean,
-    account: () => Account | undefined, additional?: (mid: string) => ReturnType<AdditionalReader['read']>) {
+    account: () => Account | undefined, additional?: (mid: string) => ReturnType<AdditionalReader['read']>,
+    meetingProof?: AdditionalReader['meetingProof']) {
     const read = (key: string) => storage.read(['plugins', 'jira', key + '.json']);
 
     function projectKey(scope: Scope) {
@@ -46,25 +47,37 @@ export function createInsightContext(storage: Pick<ScopedStore, 'read'>, active:
                 const context: Pick<Source, 'screen' | 'frames' | 'jira' | 'additional'> = screen(mid);
                 if (!owner || owner.baseUrl !== scope.site || !active('jira')) return context;
                 // Search verified these IDs at collection time. They can supply candidate metadata
-                // only. Never extend the grant used by SQL, corrections or issue history.
+                // and meeting-local write proof. They never authorize history or edits.
                 const saved = additional?.(mid);
                 if (saved && saved.localProjectId === scope.localProject && saved.site === scope.site &&
                     saved.projectId === scope.jiraProject && saved.connectionId === scope.connectionId &&
                     saved.linkRevision === permission.linkedRevision && saved.projectKey === permission.projectKey) {
                     const issues = saved.issues.filter(({ id, key }) => !permission.denied.has(id) &&
-                        (!permission.issues.has(id) || permission.issues.get(id) === key) &&
+                        // An old key remains a historical alias after a rename,
+                        // unless it now designates a different issue.
                         (!permitted.has(key) || permission.issues.get(id) === key));
                     context.additional = {
                         sourceVersion: saved.fingerprint, origin: saved.origin, mode: saved.mode, receivedAt: saved.receivedAt,
                         coverage: issues.length === saved.issues.length ? saved.status : 'Partial', issues,
                     };
                 }
+                const proof = meetingProof?.(mid);
+                const bound = proof && proof.scope.localProjectId === scope.localProject && proof.scope.site === scope.site &&
+                    proof.scope.projectId === scope.jiraProject && proof.scope.projectKey === permission.projectKey &&
+                    proof.scope.connectionId === scope.connectionId && proof.scope.linkRevision === permission.linkedRevision
+                    ? proof : undefined;
                 const screenKeys = [...new Set(context.frames?.map(f => f.issueKey))];
                 for (const [source, selection] of [['transcript', keys], ['ai-screen-analysis', screenKeys]] as const) {
                     if (!selection?.length) continue;
                     try {
-                        const issues = readJiraMeetingIssuesV1(read, owner, mid, source, selection)
-                            .filter(issue => permitted.has(issue.key));
+                        const issues = readJiraMeetingIssuesV1(read, owner, mid, source, selection, bound)
+                            .filter(({ key, identity }) => {
+                                if (!identity) return permitted.has(key);
+                                const { id } = identity;
+                                if (permission.denied.has(id)) return false;
+                                if (permitted.has(key) || permission.issues.has(id)) return permission.issues.get(id) === key;
+                                return !context.additional?.issues.some(i => i.key === key && i.id !== id);
+                            });
                         if (issues.length) context.jira = [...(context.jira ?? []), ...issues];
                     } catch { /* A damaged snapshot cannot establish context for this source. */ }
                 }

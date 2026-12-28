@@ -21,7 +21,9 @@ export type Link =
     }
 export type Range = { firstChar: number; endChar: number; segment: number | null }
 export type Locator =
-    | ({ channel: 'transcript' } & Range)
+    | ({ channel: 'transcript'; basis?: {
+        match: 'explicit' | 'semantic' | 'screen' | 'ambiguous'; key: string
+    } } & Range)
     | { channel: 'screen'; frameRef: Id; sourceVersion: Hash }
     | { channel: 'summary'; firstChar: number; endChar: number; sourceVersion: Hash }
 export type Mention = {
@@ -165,17 +167,18 @@ export type Source = {
         frameRef: Id; sourceVersion: Hash; issueKey: string; capturedAtMs?: Ms; endCaptureMs?: Ms; audioOffsetMs?: Ms;
     }[];
     jira?: readonly {
+        identity?: { id: string; checkedMs: number };
         source: 'transcript' | 'ai-screen-analysis'; key: string; summary: string; status: string | null;
         description: string; descriptionTruncated?: boolean;
     }[];
 };
 // Media cleanup can remove the audio anchor independently of saved context.
-export type Current = (Input & { archivedAudio?: true; createdMs?: number }) | 'unverified' | null;
+export type Current = (Input & { archivedAudio?: true; createdMs?: number; analysisSources?: string }) | 'unverified' | null;
 export type Operation = Exclude<keyof InsightsStore, 'close'>;
 export type Args<K extends Operation> = Omit<Parameters<InsightsStore[K]>[0], 'signal'>;
 export type Command = { [K in Operation]: { op: K; p: Args<K> } }[Operation];
 export type Context = {
-    generation: string; issueIds: string[]; current?: Current; source?: Source; now: number;
+    generation: string; issueIds: string[]; writeIds?: string[]; current?: Current; source?: Source; now: number;
 };
 export type Request = { id: number; command: Command; context: Context };
 export type Candidate = { item: Row | Pair; meta: ResultMeta; pending: boolean };

@@ -44,10 +44,10 @@ export function archive(root: string, count = 5) {
     const jira = fixture([{ ...issue(1234), key: 'PIM-1234' }]);
     const connection = jiraConnection(root);
     connection.save(jira.connection);
-    function start(options: ConstructorParameters<typeof Controller>[5] = {}) {
+    function start(options: ConstructorParameters<typeof Controller>[5] = {}, aiFetch?: typeof fetch) {
         const controller = new Controller(root, () => assert.fail('Unexpected recording'), undefined, undefined, undefined, options);
         const services = composeServices(controller, { jiraFetch: jira.jiraFetch,
-            schedules: () => rules, aiFetch: async () => assert.fail('Unexpected LLM request'),
+            schedules: () => rules, aiFetch: aiFetch ?? (async () => assert.fail('Unexpected LLM request')),
             deepgramFetch: async () => assert.fail('Unexpected STT request') });
         return { controller, services, api: services.issueInsights, plugins: services.plugins };
     }

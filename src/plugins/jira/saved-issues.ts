@@ -4,7 +4,9 @@ import type { jiraClient } from './client';
 import { transcriptSourceId } from './transcript';
 
 export type Issue = NonNullable<Awaited<ReturnType<ReturnType<typeof jiraClient>['issue']>>>;
+type CardSeal = { seal(value: unknown): string };
 export interface Snapshot {
+    proof?: { ids: Record<string, string>; checkedMs: number; seal: string };
     scope: string;
     issues: Issue[];
     unavailable: string[];
@@ -37,13 +39,22 @@ export function readSnapshot(storage: { read(key: string): unknown }, key: strin
     return snapshot;
 }
 
+export function sealCards(proof: CardSeal, source: string, snapshot: Snapshot,
+    ids: Record<string, string>, checkedMs: number) {
+    return proof.seal([source, snapshot.scope, snapshot.issues, snapshot.unavailable, ids, checkedMs]);
+}
+
 // Host-only read. The storage key binds the meeting and source, while the
 // stored scope binds the account, site and exact ordered selection.
 export function readJiraMeetingIssuesV1(read: (key: string) => unknown, account: Account, meetingId: string,
-    source: 'transcript' | 'ai-screen-analysis', keys: readonly string[]) {
+    source: 'transcript' | 'ai-screen-analysis', keys: readonly string[], proof?: CardSeal) {
     if ((source !== transcriptSourceId && source !== 'ai-screen-analysis') || !keys.length) return [];
     const snapshot = readSnapshot({ read }, snapshotKey(meetingId, source), account, keys);
+    const saved = snapshot?.proof;
+    const valid = snapshot && proof && saved && saved.seal === sealCards(proof, source, snapshot, saved.ids, saved.checkedMs);
     return (snapshot?.issues ?? []).filter(issue => issue.url === account.baseUrl + '/browse/' + issue.key)
         .map(({ key, summary, status, description, descriptionTruncated }) =>
-            ({ source, key, summary, status, description, ...(descriptionTruncated && { descriptionTruncated }) }));
+            ({ source, key, summary, status, description,
+                ...(valid && saved.ids[key] ? { identity: { id: saved.ids[key], checkedMs: saved.checkedMs } } : {}),
+                ...(descriptionTruncated && { descriptionTruncated }) }));
 }

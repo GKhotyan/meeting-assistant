@@ -31,6 +31,18 @@ function audio(session: Session, version: TranscriptVersion) {
     };
 }
 
+// Unlike the review token, saved freshness ignores fetch timestamps, slot,
+// query revision and other metadata outside the model's source material.
+export function analysisSources(anchor: string, extra: Pick<Source, 'jira' | 'frames' | 'additional'>) {
+    return anchor.split(':')[0] + ':' + digest('analysis-sources',
+        extra.frames?.map(({ issueKey, capturedAtMs, endCaptureMs, audioOffsetMs }) =>
+            [issueKey, capturedAtMs, endCaptureMs, audioOffsetMs]),
+        extra.jira?.map(({ key, summary, description, status, identity }) =>
+            [key, summary, description, status, ...(identity ? [identity.id] : [])]),
+        extra.additional?.issues.map(({ id, key, summary, description, status, type }) =>
+            [id, key, summary, description, status, type]));
+}
+
 export class InsightSources {
     private manifests = new Map<string, { stamp: string; session: Session }>();
     private cache = new Map<string, Cached>();
@@ -138,7 +150,7 @@ export class InsightSources {
             transcriptVer: version.transcriptVer, sourcesHash: contextHash ? anchor + ':' + contextHash : anchor,
             profile, coverage: 'complete',
         };
-        return { current: { ...input, createdMs, ...(archived && { archivedAudio: true as const }) },
+        return { current: { ...input, createdMs, analysisSources: analysisSources(anchor, extra), ...(archived && { archivedAudio: true as const }) },
             input, extra: { ...extra, audioId, audioStartMs } };
     }
 

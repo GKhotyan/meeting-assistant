@@ -116,7 +116,9 @@ export class Repository {
         ensure(ctx.source, 'stale');
         const packet = normalize(p.packet, transcriptVer, ctx.source);
         const allowed = new Set(ctx.issueIds);
-        requireAccess(packet, [], allowed);
+        // Only the new packet may use meeting-specific Delivery identities.
+        // Never extend read or manual correction permissions.
+        requireAccess(packet, [], new Set([...allowed, ...ctx.writeIds ?? []]));
         const outputHash = digest('output', packet);
         return transaction(this.db, () => {
             const sid = this.scope(access.scope).sid;

@@ -7,6 +7,7 @@ type Frame = {
     capturedAtMs?: number; endCaptureMs?: number; audioOffsetMs?: number;
 };
 type JiraDetail = {
+    identity?: { id: string; checkedMs: number };
     source: 'transcript' | 'ai-screen-analysis'; key: string; summary: string; status: string | null;
     description: string; descriptionTruncated?: boolean;
 };
@@ -153,6 +154,9 @@ export function buildMeetingContext(metadata: Metadata, source: ContextSource, r
     for (const [id, key] of permitted) issues.get(key)?.candidateIds.push(id);
     for (const detail of source.jira ?? []) issues.get(detail.key)?.jira.push(detail);
     for (const item of issues.values()) {
+        // Meeting-local proof authorizes this extraction only. Never extend the analytics grant.
+        const ids = new Set(item.jira.flatMap(detail => detail.identity ? [detail.identity.id] : []));
+        if (ids.size === 1 && !item.candidateIds.length && !item.additional) item.candidateIds.push([...ids][0]);
         const id = item.additional?.id;
         if (id && !item.candidateIds.includes(id)) item.candidateIds.push(id);
     }

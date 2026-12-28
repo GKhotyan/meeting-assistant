@@ -484,7 +484,7 @@ async function run() {
     await page.getByText('Import all variants').waitFor();
     await page.reload();
     await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
-    assert.deepEqual(calls.slice(beforeDaily), ['/rest/api/3/issue/PIM-4059?fields=summary,status,description']);
+    assert.deepEqual(calls.slice(beforeDaily), ['/rest/api/3/issue/PIM-4059?fields=summary,status,description,project']);
     saveAiReport('daily');
     await source.locator('option[value="ai-screen-analysis"]').waitFor({ state: 'attached' });
     assert.equal(await source.inputValue(), 'transcript');

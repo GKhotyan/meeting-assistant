@@ -13,6 +13,7 @@ import { digest } from '../infrastructure/storage/issue-insights/validation';
 import { buildMeetingContext, contextAlgorithm, type MeetingContext } from '../plugins/issue-insights/context';
 import { transcriptMentions } from '../plugins/jira';
 import type { LocalIssueReader } from '../plugins/jira-analytics/backend';
+import { createAnalysis, type AnalysisServices } from './issue-insights-analysis';
 import type { InsightContext } from './issue-insights-context';
 import { InsightSources } from './issue-insights-sources';
 import { openInsightsStore, type InsightsHost } from './issue-insights-storage';
@@ -26,13 +27,14 @@ type Options = {
     meetings: ConstructorParameters<typeof InsightSources>[0] & Pick<Controller, 'root' | 'readOnly' | 'recordingReserveBytes'>;
     schedules: ConstructorParameters<typeof InsightSources>[1];
     work: WorkLifecycle;
+    models: AnalysisServices;
     context: InsightContext;
     active(id: string): boolean;
     deleting: Set<string>;
 };
 
 /** One owner per composition. Only the lifecycle pair goes to the built-in plugin. */
-export function createInsightsHost({ meetings, schedules, work, active, deleting, context }: Options) {
+export function createInsightsHost({ meetings, schedules, work, active, deleting, context, models }: Options) {
     const root = resolve(meetings.root);
     const reserveBytes = meetings.recordingReserveBytes;
     const grants = new Map<string, Grant>();
@@ -73,7 +75,23 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         }
     }
 
+    const analysis = createAnalysis({
+        ...models, work, run,
+        context(p) {
+            ensure(active('jira'), 'disabled');
+            return meetingContext(p);
+        },
+        check({ mid, access, signal }, c) {
+            ensure(!signal.aborted, 'cancelled');
+            ensure(active('jira') && authorize(access), 'denied');
+            const current = sources.lookup(access, mid);
+            ensure(current && current !== 'unverified' && current.createdMs === c.createdMs &&
+                current.transcriptVer === c.versions.transcript && current.sourcesHash === c.versions.sources && current.analysisSources, 'stale');
+            return current.analysisSources;
+        },
+    });
     const host: InsightsHost = {
+        analysisWrite: analysis.analysisWrite,
         work, authorize,
         lookup: sources.lookup.bind(sources),
         source: sources.source.bind(sources),
@@ -84,6 +102,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
     function revoke() {
         activation = undefined;
         lifetime.abort();
+        analysis.cancel();
         grants.clear();
         sources.invalidate();
     }
@@ -131,8 +150,12 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         },
     };
 
-    async function access(projectId: string, signal: AbortSignal): Reply<Access> {
+    async function access(projectId: string, signal: AbortSignal, reuse = false): Reply<Access> {
         if (!enabled()) return { ok: false, code: 'disabled' };
+        if (reuse) for (const grant of grants.values()) {
+            if (grant.access.scope.localProject === projectId && authorize(grant.access))
+                return { ok: true, value: structuredClone(grant.access) };
+        }
         const read = reader, epoch = activation!;
         if (!read || !active('jira-analytics')) return { ok: false, code: 'denied' };
         const cancel = AbortSignal.any([signal, lifetime.signal, work.stopping]);
@@ -187,6 +210,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
             const { createdMs, ...p } = structuredClone(raw);
             const { access, mid, input, run, expectedEdit, expectedRev } = p;
             ensure(authorize(access), 'denied');
+            ensure(!input.profile.extractor.startsWith('issue-llm-'), 'denied');
             for (const mention of p.packet.mentions) verify(access, mention.resolution);
             const begin = await s.beginAttempt({ access, mid, input, run, expectedEdit, expectedRev, signal, createdMs, force: true });
             if (!begin.ok) return begin;
@@ -201,32 +225,33 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         });
     }
 
-    // Detached preview only. No observation packet, attempt or database write.
-    function extractContext({ access, mid, signal }: MeetingKey): Reply<MeetingContext> {
-        return run(mid, async () => {
-            ensure(!signal.aborted, 'cancelled');
-            ensure(authorize(access), 'denied');
-            const { projectKey, issues } = grants.get(access.ticket)!.permission;
-            const { createdMs, input, source } = sources.prepare(access, mid);
-            const { transcriptVer: transcript, sourcesHash: sourcesVersion } = input;
-            const analytics = access.snapshotRev;
-            const fingerprint = digest('meeting-context', contextAlgorithm, mid, createdMs, access.scope, projectKey,
-                transcript, sourcesVersion, analytics, access.bindingRev, access.accessRev);
-            const value = buildMeetingContext({
-                meetingId: mid, createdMs, projectKey,
-                versions: { algorithm: contextAlgorithm, transcript, sources: sourcesVersion, analytics, fingerprint },
-            }, source, transcriptMentions, issues);
-            ensure(!signal.aborted, 'cancelled');
-            ensure(authorize(access), 'denied');
-            return { ok: true, value };
-        });
+    function meetingContext({ access, mid, signal }: MeetingKey): MeetingContext {
+        ensure(!signal.aborted, 'cancelled');
+        ensure(authorize(access), 'denied');
+        const { projectKey, issues } = grants.get(access.ticket)!.permission;
+        const { createdMs, input, source } = sources.prepare(access, mid);
+        const { transcriptVer: transcript, sourcesHash: sourcesVersion } = input;
+        const analytics = access.snapshotRev;
+        const fingerprint = digest('meeting-context', contextAlgorithm, mid, createdMs, access.scope, projectKey,
+            transcript, sourcesVersion, analytics, access.bindingRev, access.accessRev);
+        const value = buildMeetingContext({
+            meetingId: mid, createdMs, projectKey,
+            versions: { algorithm: contextAlgorithm, transcript, sources: sourcesVersion, analytics, fingerprint },
+        }, source, transcriptMentions, issues);
+        ensure(!signal.aborted, 'cancelled');
+        ensure(authorize(access), 'denied');
+        return value;
     }
 
-    const api: InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getProcessingState' | 'saveManualCorrection'> & {
+    function extractContext(p: MeetingKey): Reply<MeetingContext> {
+        return run(p.mid, async () => ({ ok: true, value: meetingContext(p) }));
+    }
+
+    const api: typeof analysis.api & InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getProcessingState' | 'saveManualCorrection'> & {
         access: typeof access; saveMeetingResult: typeof saveMeetingResult; extractContext: typeof extractContext;
         prepare(p: MeetingKey): Reply<ReturnType<InsightSources['prepare']>>;
     } = {
-        access, saveMeetingResult, extractContext,
+        ...analysis.api, access, saveMeetingResult, extractContext,
         prepare: p => run(p.mid, async () => {
             ensure(!p.signal.aborted, 'cancelled');
             ensure(authorize(p.access), 'denied');
@@ -263,7 +288,8 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         started() { startup = false; },
         busy: (mid: string) => jobs.has(mid),
         invalidate: (mid: string) => sources.invalidate(mid),
-        registerReader(next?: LocalIssueReader) { grants.clear(); reader = next; },
+        cancelAnalysis: analysis.cancel,
+        registerReader(next?: LocalIssueReader) { analysis.cancel(); grants.clear(); reader = next; },
         terminate() { terminate.abort(); },
         async close() { await queue; if (store) await lifecycle.deactivate(); },
     };

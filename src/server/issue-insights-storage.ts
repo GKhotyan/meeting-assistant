@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { WorkLifecycle } from '../core/work-lifecycle';
 import type {
-    Access, Batch, Command, Context, Current, ErrorCode, InsightsStore, Operation, Output, Page, Pair,
+    Access, Batch, Command, Context, Current, ErrorCode, Input, InsightsStore, Operation, Output, Page, Pair,
     Reply, Request, Response, Row, Source
 } from '../infrastructure/storage/issue-insights/contracts';
 import type { Options } from '../infrastructure/storage/issue-insights/database';
@@ -23,6 +23,7 @@ export interface InsightsHost {
         scan: TranscriptFile[]; checked: Map<string, Current>;
         accept(versions: (TranscriptVersion | null)[]): void;
     };
+    analysisWrite?(access: Access, mid: string, run: string): { ids: string[]; input: Input } | undefined;
     hasSpace(): boolean;
     now?(): number;
     work?: Pick<WorkLifecycle, 'stopping' | 'cancellation' | 'activity'>;
@@ -106,9 +107,16 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             if (current && current !== 'unverified' && current.createdMs !== undefined && 'createdMs' in p)
                 ensure(current.createdMs === p.createdMs, 'stale');
             if ('mid' in p) ensure(current, 'denied');
+            let writeIds: string[] | undefined;
+            if ('input' in p && current && current !== 'unverified' && p.input.profile.extractor.startsWith('issue-llm-')) {
+                const write = host.analysisWrite?.(p.access, p.mid, p.run);
+                ensure(write && isDeepStrictEqual(write.input, p.input), 'denied');
+                writeIds = write.ids;
+                current.profile = write.input.profile;
+            }
             if (job.context) ensure(isDeepStrictEqual(job.context.current, current), 'stale');
             ensure(!job.signal?.aborted, 'cancelled');
-            return { grant, current };
+            return { grant, current, writeIds };
         }
         // Only finalize a known run. In particular a revoked response after an acknowledged
         // BEGIN must not leave the meeting busy until the next process restart.
@@ -144,6 +152,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
+                    if (auth?.writeIds) context.writeIds = auth.writeIds;
                     if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid, context.current ?? null);
                     active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [] };
                     worker.postMessage({ id, command, context } satisfies Request);
@@ -157,7 +166,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
         }
         function submit<K extends Operation>(op: K, arg: Parameters<InsightsStore[K]>[0]): ReturnType<InsightsStore[K]> {
             const result = new Promise<Result>(finish => {
-                if (stopping || host.work?.stopping.aborted) return finish({ ok: false, code: 'stopping' });
+                if (stopping || (host.work?.stopping.aborted && op !== 'finishUnsuccessful')) return finish({ ok: false, code: 'stopping' });
                 if (queue.length >= 32) return finish({ ok: false, code: 'busy' });
                 try {
                     const { signal, ...p } = { signal: undefined as AbortSignal | undefined, ...arg };
