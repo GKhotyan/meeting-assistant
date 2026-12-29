@@ -327,6 +327,41 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         getProcessingState: p => run(p.mid, s => s.getProcessingState(p)),
     };
 
+    // Only the project grant can span meetings. The chart interval authorizes
+    // selection of the point, never a date filter on the underlying discussion.
+    async function readHistory(projectId: string, issueId: string, criteriaRev: string, signal: AbortSignal, start?: string) {
+        const grant = await access(projectId, signal, true);
+        if (!grant.ok || grant.value.criteriaRev !== criteriaRev) return { items: [] };
+        const items: { createdMs: number; kind: string; body: string }[] = [];
+        const limit = 16;
+        let cursor = start;
+        do {
+            const revision = sources.pageRevision;
+            const result = await api.getIssueHistory({ access: grant.value, issueId, signal, meetingView: true,
+                limit: items.length === limit ? limit : limit - items.length, ...(cursor && { cursor }) });
+            if (!result.ok) {
+                if (result.code === 'denied' || result.code === 'disabled') return { items: [] };
+                throw new StorageError(result.code);
+            }
+            // A cold scan can discover a changed source and invalidate its own
+            // continuation. Restart only an unpublished first page, never append
+            // across versions to rows the browser has already displayed.
+            if (revision !== sources.pageRevision && (result.value.next || items.length === limit)) {
+                if (start) throw new StorageError('cursor');
+                items.length = 0;
+                cursor = undefined;
+                continue;
+            }
+            // A raw cursor can lead only to inaccessible meetings. Offer another
+            // page only after finding a readable row, then recheck it on demand.
+            if (items.length === limit && result.value.items.length) return { items, nextCursor: cursor };
+            for (const { createdMs, kind, body } of result.value.items) items.push({ createdMs, kind, body });
+            if (!result.value.next) return { items };
+            cursor = result.value.next;
+        } while (!signal.aborted);
+        throw new StorageError('cancelled');
+    }
+
     function purge(mid: string) {
         sources.invalidate(mid);
         const identity = installedDatabase(root);
@@ -343,7 +378,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
     }
 
     return {
-        api, lifecycle, purge,
+        api, lifecycle, purge, history: { enabled, read: readHistory },
         started() { startup = false; },
         busy: (mid: string) => jobs.has(mid),
         invalidate: (mid: string) => sources.invalidate(mid),

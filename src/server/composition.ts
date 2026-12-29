@@ -174,6 +174,7 @@ export function composeServices(controller: Controller, options: {
         const host = new AnalyticsHost(controller.root);
         return {
             registerReader: insights.registerReader,
+            insights: insights.history,
             reader: projectReader,
             credentialTag: jiraCredentialTag,
             open: host.open.bind(host),

@@ -11,12 +11,12 @@ function compare(a: Position, b: Position) {
         (a.segment ?? missing) - (b.segment ?? missing) || a.firstChar - b.firstChar || a.endChar - b.endChar;
 }
 
-export function meetingObservations({ original, effective }: PacketView, edits: ReturnType<typeof decisions>,
-    issueKeys: readonly [string, string][]): Pick<MeetingObservations, 'groups' | 'limited'> {
-    if (!effective.observations.length) return { limited: false, groups: [] };
+export function readableObservations({ original, effective }: PacketView, edits: ReturnType<typeof decisions>,
+    issueKeys: readonly [string, string][]) {
+    if (!effective.observations.length) return [];
     // An unmatched link correction may be a rejection with no identifiable counterpart.
     if (edits.some(e => e.disposition === 'pending' && e.patch.target === 'link'))
-        return { limited: true, groups: [] };
+        return [];
     const allowed = new Map(issueKeys);
     const links = [...original.mentions, ...effective.mentions].map(m => m.resolution);
     const privateKeys = new Set(links.filter(l => l.issueId && !allowed.has(l.issueId)).map(l => l.verifiedKey));
@@ -55,7 +55,14 @@ export function meetingObservations({ original, effective }: PacketView, edits: 
 
     const sharesRestrictedEvidence = (e: Evidence) => blockedQuotes.has(e.quote) ||
         blockedRanges.get(e.segment)?.some(r => r.firstChar < e.endChar && e.firstChar < r.endChar);
-    const ordered = readable.filter(o => !o.evidence.some(sharesRestrictedEvidence))
+    return readable.filter(o => !o.evidence.some(sharesRestrictedEvidence));
+}
+
+export function meetingObservations(data: PacketView, edits: ReturnType<typeof decisions>,
+    issueKeys: readonly [string, string][]): Pick<MeetingObservations, 'groups' | 'limited'> {
+    const { effective } = data;
+    const mentions = new Map(effective.mentions.map(m => [m.ref, m]));
+    const ordered = readableObservations(data, edits, issueKeys)
         .map(o => ({ o, evidence: [...o.evidence].sort(compare) }))
         .sort((a, b) => compare(a.evidence[0], b.evidence[0]));
     const segmentTimes = new Map<number, number>();

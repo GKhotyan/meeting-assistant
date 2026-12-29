@@ -123,6 +123,11 @@ export function validateCommand(c: Command) {
             if (c.p.current !== null) validateInput(c.p.current);
             break;
         case 'getIssueHistory': {
+            if ('meetingView' in p) {
+                exact(p, 'access issueId meetingView', 'cursor limit');
+                ensure(p.meetingView === true);
+                break;
+            }
             exact(p, 'access issueId', 'cursor limit period clock kinds certainty state category includeStale');
             const q = c.p;
             if ('kinds' in q) ensure(Array.isArray(q.kinds) && q.kinds.length && q.kinds.length <= kinds.length &&

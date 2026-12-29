@@ -39,6 +39,8 @@ Both POSTs return a `runId`. Poll GET `progress?runId={runId}` until it reaches 
 
 GET `state`, `catalog`, `points` and `issue` read local data. The first points page uses the snapshot and criteria revisions from state. Subsequent pages and issue reads use the criteria revision returned with points, which binds the calculation to the requested interval and the snapshot. When coverage is partial, use `coverage.effectiveRange` for the displayed interval. A period with no verified overlap returns `additional-data-required` without points. Use the full requested interval for a manual refresh even if the chart is displaying a shorter interval.
 
+With Issue Insights enabled, the first GET `issue` page for `view=detail` includes an opaque `insightsRevision` bound to the issue and chart selection. GET `meeting-insights` takes that revision, `issueId`, `snapshotRevision` and the chart’s `criteriaRevision`. It returns local `items` with `createdMs`, `kind` and `body` across all meeting dates. Pass an optional `nextCursor` back as `cursor` with the same selection. Reopen the drawer if the cursor expires or the selection changes.
+
 ## Webhook settings
 
 GET and successful PUT at `/api/plugins/outgoing-webhooks/connection` return an empty `url`, a safe `destination` and an opaque `connectionVersion` for a saved connection. The label shows only the origin and a short keyed identifier, so workflows on the same host can be distinguished without exposing paths or query strings. The identifier can change after restart.

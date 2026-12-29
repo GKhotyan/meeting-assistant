@@ -152,7 +152,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
-                    if ((command.op === 'getMeetingObservations' ||
+                    if ((command.op === 'getMeetingObservations' || 'meetingView' in command.p ||
                         (command.op === 'getProcessingState' && command.p.view)) && auth)
                         context.issueKeys = [...(auth.grant.issueKeys ?? [])];
                     if (auth?.writeIds) context.writeIds = auth.writeIds;

@@ -1892,7 +1892,7 @@ footer {
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.jira-analytics :is(.issue-card-times, .issue-bars, .issue-history) { list-style: none; padding: 0; margin: 0; }
+.jira-analytics :is(.issue-card-times, .issue-bars, .issue-history, .issue-insights-list) { list-style: none; padding: 0; margin: 0; }
 .jira-analytics .issue-card-times { margin-top: 8px; }
 .jira-analytics .issue-card-times li {
   border-top: 1px solid var(--line);
@@ -2004,9 +2004,11 @@ footer {
 .jira-analytics .issue-bars progress::-webkit-progress-bar { background: var(--line); border-radius: 4px; }
 .jira-analytics .issue-bars progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
 .jira-analytics .issue-bars progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
-.jira-analytics .issue-history { border-block: 1px solid var(--line); margin-bottom: 10px; }
-.jira-analytics .issue-history li { padding: 5px 0; }
-.jira-analytics .issue-history li + li { border-top: 1px solid var(--line); }
+.jira-analytics .issue-insights-list { font-size: 13px; }
+.jira-analytics .issue-insights-list time { min-width: 12ch; font-size: inherit; font-variant-numeric: tabular-nums; }
+.jira-analytics :is(.issue-history, .issue-insights-list) { border-block: 1px solid var(--line); margin-bottom: 10px; }
+.jira-analytics :is(.issue-history, .issue-insights-list) li { padding: 5px 0; }
+.jira-analytics :is(.issue-history, .issue-insights-list) li + li { border-top: 1px solid var(--line); }
 .jira-analytics .issue-history-label strong { font-weight: 600; }
 .jira-analytics :is(.issue-history-dates, .issue-history-status, .issue-history-legend, .issue-excluded) { color: var(--muted); font-size: 12px; }
 .jira-analytics .issue-history-legend { margin: -3px 0 5px; }

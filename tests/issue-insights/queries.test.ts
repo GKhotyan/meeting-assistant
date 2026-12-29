@@ -119,3 +119,25 @@ sqliteTest('a corrupted effective body cannot appear in a history response', asy
     const s = await reopen();
     assert.deepEqual(await s.getIssueHistory(issue), { ok: false, code: 'corrupt' });
 });
+
+sqliteTest('meeting view pages newest meetings first, preserving speech order and hiding shared restricted evidence', async t => {
+    const { store, host } = await fixture(t);
+    const p = packet();
+    Object.assign(host, { authorize: () => ({ generation: '1', issueIds: host.ids,
+        issueKeys: new Map([[issue.issueId, 'PIM-1234']]) }) });
+    host.snapshot = { ...host.snapshot, segments: [...host.snapshot.segments, { text: 'Later', startMs: 300, endMs: 500 }] };
+    const later = { ...p.observations[0], oid: 'a', body: 'Second', evidence: [{
+        ...p.observations[0].evidence[0], segment: 1, firstChar: 0, endChar: 5, quote: 'Later', startMs: 300, endMs: 500,
+    }] };
+    await save(store, { ...p, observations: [later, ...p.observations] }, 'new', 30);
+    await save(store, p, 'old', 10);
+    await save(store, { ...p, observations: [...p.observations, { ...p.observations[0], oid: 'secret', body: 'PRIVATE-42' }] }, 'hidden', 20);
+    const rows = [];
+    let cursor: string | null = null;
+    do {
+        const page = await ok(store.getIssueHistory({ ...issue, meetingView: true, limit: 1, ...(cursor && { cursor }) }));
+        rows.push(...page.items.map(r => [r.mid, r.body]));
+        cursor = page.next;
+    } while (cursor);
+    assert.deepEqual(rows, [['new', 'Waiting for access'], ['new', 'Second'], ['old', 'Waiting for access']]);
+});

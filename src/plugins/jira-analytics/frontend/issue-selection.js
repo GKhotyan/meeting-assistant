@@ -26,7 +26,7 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
     // This cache belongs to one mounted sample, project and verified binding.
     const cache = new Map();
     const namespace = JSON.stringify([projectId, state.site, state.bindingRevision, snapshot.snapshotRevision, snapshot.criteriaRevision]);
-    let hoverTimer, exitTimer, loadingTimer, accessTimer, request, disposeDrawer, checking;
+    let hoverTimer, exitTimer, loadingTimer, accessTimer, request, drawer, checking;
     let mode, hits = [], index = 0, selected, keyboard, inPopup = false;
 
     const alive = signal => !events.signal.aborted && !signal.aborted;
@@ -38,6 +38,7 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
     function checkAccess(signal) {
         return get('state', undefined, signal).then(current => {
             signal.throwIfAborted();
+            if (!current.insightsEnabled) drawer?.hideInsights();
             if (current.accessState !== 'available' || current.site !== state.site ||
                 current.bindingRevision !== state.bindingRevision || current.catalogRevision !== state.catalogRevision ||
                 current.snapshotRevision !== snapshot.snapshotRevision || current.criteriaRevision !== state.criteriaRevision)
@@ -98,8 +99,8 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
         checking?.abort();
         checking = undefined;
         cancelRequest();
-        disposeDrawer?.();
-        disposeDrawer = undefined;
+        drawer?.dispose();
+        drawer = undefined;
         mode = undefined;
         hits = [];
         inPopup = false;
@@ -192,7 +193,9 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
     function openDrawer(point) {
         close();
         mode = 'drawer';
-        disposeDrawer = showIssueDrawer(target, point, { site: state.site, labels, color, load, onClose: () => close(true) });
+        const loadInsights = (insightsRevision, signal, cursor) => get('meeting-insights',
+            { ...snapshot, issueId: point.issueId, insightsRevision, ...(cursor && { cursor }) }, signal);
+        drawer = showIssueDrawer(target, point, { site: state.site, labels, color, load, loadInsights, onClose: () => close(true) });
         watchAccess();
     }
     function chooseGroup(points) {

@@ -120,7 +120,7 @@ export type Filter = {
     category?: string; includeStale?: boolean
 }
 export type Paging = { cursor?: string; limit?: number }
-export type Search = Filter & Paging
+export type Search = Paging & (Filter | ({ meetingView: true } & { [K in keyof Filter]?: never }))
 export type Row = Observation & {
     mid: Id; createdMs: Ms; spokenMs: Ms | null; issueId: Id; spelling: string
     run: Id; transcriptVer: Hash; extractor: string; editRev: number; corrected: boolean

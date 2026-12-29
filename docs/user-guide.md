@@ -69,6 +69,8 @@ The KPIs and visible lines use the same filtered sample. Nearest Rank sorts the 
 
 Hover over a point for a quick view, then select it to open the issue drawer. **Time by status** shows the duration and share of Cycle Time for each included status. **Status history** lists the visits in order and marks which visits contribute to the total. The drawer can open the issue on the verified Jira site.
 
+With Issue Insights enabled, **Meeting Insights** appears below **Status history** when the issue has readable, up-to-date observations. The drawer loads them locally as soon as you open it. It includes meetings before work started and after completion, even outside the chart dates. The newest meetings appear first. Each row shows the local meeting date, observation type and saved text in its original language. Use **Show more** for older observations. A blocker describes what was discussed at that meeting. Check Jira for the current status.
+
 The app saves one local JSON snapshot per local project, Jira connection and Jira project, up to 64 MiB. Refresh when the displayed data is stale. Choose a shorter period if the snapshot exceeds the limit. To recover damaged or unsupported data, run a new manual load or refresh with the existing settings. Failed refreshes preserve the last valid snapshot, subject to access restrictions.
 
 The app is for one trusted operator. Cached issues reflect the service account's last Jira access check. Offline viewing cannot detect later Jira permission changes. A refresh applies confirmed access restrictions to local views, even if the new snapshot cannot be saved. [Deployment and local data](deployment.md#local-storage-and-shutdown).

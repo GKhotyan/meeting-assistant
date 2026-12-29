@@ -38,7 +38,7 @@ All built-ins receive the common context described above. The matrix lists addit
 | Screen OCR | Ready screenshot streams and timestamp sidecars | Meeting GET/POST and OCR tab. Local OCR subprocess | Saved intervals and `analyze` |
 | AI Screen Analysis | Ready screenshot streams and timestamp sidecars, host image-model adapter | Meeting GET/POST, model and request-policy settings, analysis tab | Saved intervals and `analyze` |
 | Jira Cloud | Own connection and token, project reader, saved issue keys and summary, guarded meeting storage | Project links, status and JQL selection, meeting lookups, update previews, manual writes to Meeting Assistant Comment | Optional recording-start snapshot, saved issue context and `issues` |
-| Jira Analytics | Read-only project reader and scoped analytics snapshot port | Project verification, manual refresh, local points and issue history, Analytics tab, local issue permissions for the host | None |
+| Jira Analytics | Read-only project reader, scoped analytics snapshot port and optional read-only meeting history | Project verification, manual refresh, local points and issue history, Analytics tab, local issue permissions for the host | None |
 | Issue Insights | Scoped host extraction adapter | Completed meeting tab, status, observations, preview and start | Selected LLM endpoint on explicit extraction |
 | Outgoing Webhooks | Own destination, token and mapping, full saved summary artifact for formatting and delivery identity | Connection settings, meeting status and send/retry requests, Webhook tab | No summary hook. Schedule step `send` |
 
@@ -150,11 +150,13 @@ Jira Analytics is registered separately from Jira Cloud, starts disabled, and co
 
 The host controls filesystem paths, size limits, the worker and the final pre-publication guard. The plugin owns schema validation, access rules, coverage and point calculation. The worker reads and validates the single revisioned snapshot and writes its atomic replacement off the main event loop. Paged points and issue details are tied to the current snapshot and criteria revisions. The 64 MiB allowance is specific to analytics snapshots. Ordinary scoped records retain their 1 MiB limit. Binding, preferences and durable access state use separate records.
 
+The optional Meeting Insights adapter reads through the host after the issue query verifies point membership. The host requires a matching project grant and calls `getIssueHistory` with `meetingView: true`. This mode uses the same SQLite worker and readable observation filter as the meeting tab, including checks on original links, corrections, restricted keys and shared evidence. History also requires a verified discussion link and current sources. The chart interval applies only to point selection. Other history callers keep their existing ordering and filters.
+
 The backend creates its coordinator on activation. Deactivation aborts active work and closes the worker. Shutdown uses the same cleanup through the manager. Browser unmount cancels local requests and clears its view and card cache. An accepted refresh belongs to the backend and can finish after the tab is closed. See the [manual operations contract](manual-operation-api.md#jira-analytics).
 
 ## Issue Insights
 
-Issue Insights starts disabled. Its factory receives lifecycle and manual extraction operations from the composition root. The host owns the internal structured observation API, worker, paths, access checks and deletion. The server can extract candidate context locally. The meeting tab shows the destination before the user sends speech and selected context to an LLM. There is no automated observation generation or issue view. First activation requires a compatible runtime with `node:sqlite` and backup support (Node 22.16+, 23.8+ or 24 and later within their respective release lines).
+Issue Insights starts disabled. Its factory receives lifecycle and manual extraction operations from the composition root. The host owns the internal structured observation API, worker, paths, access checks and deletion. The server can extract candidate context locally. The meeting tab shows the destination before the user sends speech and selected context to an LLM. Observation generation remains manual. First activation requires a compatible runtime with `node:sqlite` and backup support (Node 22.16+, 23.8+ or 24 and later within their respective release lines).
 
 For a linked project, enable Jira Integration and use **Fetch issues** on the meeting’s **Jira** tab. A signed card or selected additional issue can confirm the stable ID for that meeting. The host checks membership, meeting creation time, account, project link and saved sources locally. Jira Analytics is optional.
 

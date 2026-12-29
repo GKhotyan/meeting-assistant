@@ -2,6 +2,7 @@ import { formatDuration } from '../cycle-time.ts';
 import { button, node } from './controls.js';
 import { issueMeta, priorityDot, statusLabel } from './issue-card.js';
 
+const meetingDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const timestamp = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 const clockTime = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short' });
 const timestampWithZone = new Intl.DateTimeFormat('en-GB', {
@@ -100,7 +101,50 @@ function historyRow(interval, labels) {
     return row;
 }
 
-export function showIssueDrawer(target, point, { site, labels, color, load, onClose }) {
+function showInsights(content, revision, load, signal) {
+    const section = node('section', '', 'issue-section');
+    const list = node('ol', '', 'issue-insights-list');
+    const message = node('div', '', 'muted');
+    message.setAttribute('role', 'status');
+    const more = button('Show more', append, true);
+    section.append(node('h3', 'Meeting Insights'), list, more, message);
+    signal.addEventListener('abort', () => section.remove(), { once: true });
+    let cursor;
+    async function append() {
+        more.disabled = true;
+        try {
+            const page = await load(revision, signal, cursor);
+            if (signal.aborted) return;
+            if (!page.items.length) return section.remove();
+            const previous = list.children.length;
+            for (const { createdMs, kind, body } of page.items) {
+                const row = node('li');
+                row.tabIndex = -1;
+                const meta = node('div', '', 'insights-observation-meta');
+                const time = node('time', meetingDate.format(createdMs), 'muted');
+                time.dateTime = new Date(createdMs).toISOString();
+                const label = kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ');
+                const type = node('strong', label, 'insights-observation-type');
+                type.dataset.kind = kind;
+                meta.append(time, type);
+                row.append(meta, node('p', body, 'insights-observation-text'));
+                list.append(row);
+            }
+            cursor = page.nextCursor;
+            more.hidden = !cursor;
+            if (previous) list.children[previous].focus();
+            else content.append(section);
+        } catch {
+            if (signal.aborted) return;
+            message.textContent = 'Meeting insights are temporarily unavailable.';
+            section.replaceChildren(message);
+            content.append(section);
+        } finally { more.disabled = false; }
+    }
+    append();
+}
+
+export function showIssueDrawer(target, point, { site, labels, color, load, loadInsights, onClose }) {
     const dialog = node('dialog', '', 'analytics-issue-drawer');
     const title = node('h2', 'Issue details');
     title.id = 'analytics-issue-title';
@@ -115,12 +159,14 @@ export function showIssueDrawer(target, point, { site, labels, color, load, onCl
     target.append(dialog);
     const request = new AbortController();
     const { signal } = request;
+    const insights = new AbortController();
     let loading, disposed = false;
 
     function dispose() {
         if (disposed) return;
         disposed = true;
         request.abort();
+        insights.abort();
         clearTimeout(loading);
         if (dialog.open) dialog.close();
         dialog.replaceChildren();
@@ -178,6 +224,8 @@ export function showIssueDrawer(target, point, { site, labels, color, load, onCl
         append(issue);
         content.replaceChildren(node('p', issue.summary, 'issue-summary'), node('div', issueMeta(issue), 'muted'),
             issueFacts(issue), timeByStatus(issue, labels), history);
+        if (issue.insightsRevision && !insights.signal.aborted)
+            showInsights(content, issue.insightsRevision, loadInsights, insights.signal);
     }
 
     dialog.showModal();
@@ -188,5 +236,5 @@ export function showIssueDrawer(target, point, { site, labels, color, load, onCl
     }).catch(() => {
         if (!signal.aborted) content.textContent = 'Could not load issue details.';
     }).finally(() => clearTimeout(loading));
-    return dispose;
+    return { dispose, hideInsights: () => insights.abort() };
 }
