@@ -1,19 +1,29 @@
 require('tsx/cjs');
 const assert = require('node:assert/strict');
-const { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { chromium } = require('playwright');
+const { issueRows, saveReview } = require('./issue-insights/meeting-view-fixture.ts');
 const { archive, provision } = require('./issue-insights/application.ts');
 const { createApp } = require('../src/server/app.ts');
 const { Scheduler } = require('../src/core/scheduling/schedules.ts');
 
 (async () => {
   const root = mkdtempSync(join(tmpdir(), 'insights-browser-'));
-  const files = archive(root, 1);
+  const files = archive(root, 4);
+  files.jira.rows.push(...issueRows());
   const mid = files.mids[0];
   const manifest = join(files.dirs[0], 'session.json');
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest)), meetingName: 'Product standup', botName: 'Meeting notes' }));
+  const transcriptFile = join(files.dirs[0], 'transcription.json');
+  const manual = JSON.parse(readFileSync(transcriptFile, 'utf8'));
+  manual.transcript.text = manual.transcript.segments[0].text = 'PIM-1234 needs access.';
+  writeFileSync(transcriptFile, JSON.stringify(manual));
+  for (const [i, name] of [[1, 'Workspace review'], [2, 'Meeting with no issue observations'], [3, 'Unlinked action review']]) {
+    const file = join(files.dirs[i], 'session.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), meetingName: name, projectId: files.project }));
+  }
   const requests = [];
   let finish;
   const app = files.start({}, async (_, init) => {
@@ -35,9 +45,11 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     const shot = async name => {
-      if (!process.env.INSIGHTS_SCREENSHOTS) return;
-      mkdirSync(process.env.INSIGHTS_SCREENSHOTS, { recursive: true });
-      await page.screenshot({ path: join(process.env.INSIGHTS_SCREENSHOTS, name + '.png') });
+      const viewShots = ['multiple-issues', 'evidence', 'unlinked', 'narrow-observations', 'empty', 'outdated'];
+      const folder = viewShots.includes(name) ? process.env.INSIGHTS_OBSERVATION_SCREENSHOTS : process.env.INSIGHTS_SCREENSHOTS;
+      if (!folder) return;
+      mkdirSync(folder, { recursive: true });
+      await page.screenshot({ path: join(folder, name + '.png') });
     };
     const tab = name => page.getByRole('tab', { name, exact: true });
     const button = name => page.getByRole('button', { name, exact: true });
@@ -48,8 +60,122 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await tab('Recording').waitFor();
     assert.equal(await action.count(), 0);
     await app.plugins.setEnabled('jira', true);
-    await provision(app, files.project);
+    const access = await provision(app, files.project);
+    for (const [i, mode] of [[1, 'mixed'], [2, 'empty'], [3, 'unlinked']]) {
+      await saveReview(files, app.api, access, i, mode);
+    }
+    const beforeReview = files.jira.calls.length;
+    const savedDb = readFileSync(files.file);
+    let detailReads = 0;
+    page.on('request', request => { if (request.url().includes('/issue-insights/observations')) detailReads++; });
+    async function meeting(index) {
+      await page.goto(origin + '/#meeting/' + files.mids[index] + '/plugin-issue-insights-extract');
+      await page.getByRole('heading', { name: JSON.parse(readFileSync(join(files.dirs[index], 'session.json'))).meetingName,
+        exact: true }).waitFor();
+      await action.waitFor();
+      if (await action.getAttribute('aria-selected') !== 'true') await action.click();
+    }
+    const groups = panel.locator('.insights-group');
+    const quotes = panel.locator('.insights-evidence');
+    await meeting(1);
+    await panel.getByText('Dashboard filters', { exact: true }).waitFor();
+    assert.equal(await panel.getByText('Search result previews <img src=x onerror=alert(1)>', { exact: true }).count(), 1);
+    assert.equal(await groups.count(), 9);
+    assert.equal(await groups.locator('> summary').first().textContent(), 'PIM-4200Dashboard filters4 observations');
+    assert.equal(await groups.locator('> ul li').count(), 27);
+    assert.equal(await button('Extract again').isDisabled(), true);
+    assert.equal(await panel.locator('img').count(), 0);
+    assert.equal(await panel.locator('.insights-observation-text').filter({ hasText: /Check this literal text <img/ }).count(), 1);
+    assert.equal(await panel.getByRole('link', { name: 'Open PIM-4200 in Jira' }).getAttribute('href'),
+      'https://fixture.atlassian.net/browse/PIM-4200');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await panel.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - 88));
+    await shot('multiple-issues');
+    const blockers = panel.getByText('Тестирование ждёт примеров некорректных файлов.', { exact: true });
+    await blockers.waitFor();
+    const first = quotes.first();
+    assert.equal(await first.locator('blockquote').first().isVisible(), false);
+    await first.locator('summary').click();
+    assert.equal(await first.locator('blockquote:visible').count(), 2);
+    await first.getByText('Source · 04:32', { exact: true }).waitFor();
+    await shot('evidence');
+    const prevReads = detailReads;
+    await page.waitForResponse(r => r.url().includes('/issue-insights/status') && r.ok());
+    assert.equal(detailReads, prevReads, 'status polling does not fetch the packet again');
+    assert.equal(await first.locator('blockquote:visible').count(), 2);
+    await button('Collapse all').click();
+    assert.equal(await groups.locator('> ul:visible').count(), 0);
+    await button('Expand all').click();
+    assert.equal(await groups.locator('> ul:visible').count(), 9);
+    const unlinked = groups.last();
+    await unlinked.scrollIntoViewIfNeeded();
+    await shot('unlinked');
+    assert.equal(await unlinked.locator('.insights-timecode').count(), 3);
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await panel.locator('.insights-view-heading').scrollIntoViewIfNeeded();
+    await shot('narrow-observations');
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    await page.reload(); await panel.getByText('Dashboard filters', { exact: true }).waitFor();
+    await tab('Recording').click(); await action.click();
+    await panel.getByText('Dashboard filters', { exact: true }).waitFor();
+    await meeting(2);
+    await panel.getByText('No issue insights were found in this meeting.').waitFor();
+    assert.equal(await groups.count(), 0);
+    await shot('empty');
+
+    // Hold a response past the next navigation to check that it cannot repaint the new meeting.
+    let release, arrived;
+    const held = new Promise(resolve => { release = resolve; });
+    const waiting = new Promise(resolve => { arrived = resolve; });
+    await page.route('**/issue-insights/observations?meetingId=' + files.mids[1], async route => {
+      const response = await route.fetch();
+      arrived();
+      await held;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    await meeting(1); await waiting;
+    await meeting(3);
+    await panel.locator('.insights-observation-text').filter({ hasText: 'Confirm the rollout date with the support team.' }).waitFor();
+    release();
+    assert.equal(await groups.count(), 1);
+    assert.equal(await groups.first().locator('.insights-timecode:visible').count(), 0);
+    assert.equal(await panel.getByText('Dashboard filters', { exact: true }).count(), 0);
+
+    const transcript = join(files.dirs[1], 'transcription.json');
+    const speech = readFileSync(transcript, 'utf8');
+    const changed = JSON.parse(speech);
+    changed.transcript.text = 'Different transcript';
+    changed.transcript.segments = [];
+    writeFileSync(transcript, JSON.stringify(changed));
+    await meeting(1);
+    await status('Outdated');
+    await panel.getByText('Dashboard filters', { exact: true }).waitFor();
+    await first.locator('summary').click();
+    await first.getByText('Source · 04:32', { exact: true }).waitFor();
+    await shot('outdated');
+    writeFileSync(transcript, speech);
+
+    const analyticsDir = join(root, 'plugins/jira-analytics');
+    const policy = join(analyticsDir, readdirSync(analyticsDir).find(name => name.startsWith('state-')));
+    const originalPolicy = readFileSync(policy, 'utf8');
+    writeFileSync(policy, JSON.stringify({ ...JSON.parse(originalPolicy), denied: ['4201'], revision: 'view-restricted' }));
+    await button('Refresh').click();
+    await panel.getByText(/Some saved observations are hidden/).waitFor();
+    assert.equal(await panel.getByText('Import validation', { exact: true }).count(), 0);
+    assert.equal(await panel.getByText('Dashboard filters', { exact: true }).count(), 1);
+    writeFileSync(policy, originalPolicy);
+    await app.plugins.setEnabled('issue-insights', false);
+    await panel.waitFor({ state: 'detached' });
+    assert.equal(await action.count(), 0);
+    await app.plugins.setEnabled('issue-insights', true);
+    assert.equal(files.jira.calls.length, beforeReview);
+    assert.deepEqual(readFileSync(files.file), savedDb);
+    assert.equal(requests.length, 0);
+    await meeting(0);
     app.services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' });
+    app.services.ai.save({ provider: 'zai', model: 'glm-5.4', apiKey: 'fixture-zai-key', activate: false });
     const profile = app.services.compatibleModels.save(undefined, {
       name: 'Local review model', model: 'review', baseUrl: 'https://local.invalid/v1',
     });
@@ -59,10 +185,24 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await status('Ready');
     await panel.getByLabel('Provider').selectOption(profile.id);
     await panel.getByText('Send to https://local.invalid/v1/chat/completions').waitFor();
-    assert.equal(await panel.getByLabel('Model', { exact: true }).isEditable(), false);
+    assert.equal(await panel.getByRole('textbox', { name: 'Model', exact: true }).isEditable(), false);
     assert.equal(await panel.getByLabel('Reasoning effort').isVisible(), false);
+    await panel.getByLabel('Provider').selectOption('zai');
+    const modelChoice = panel.getByRole('combobox', { name: 'Model', exact: true });
+    const customModel = panel.getByRole('textbox', { name: 'Custom model ID', exact: true });
+    assert.equal(await modelChoice.inputValue(), 'glm-5.4');
+    assert.equal(await modelChoice.locator('option[value="glm-4.7"]').count(), 1);
+    await modelChoice.selectOption('glm-4.7');
+    await panel.getByText('Send to https://api.z.ai/api/paas/v4/chat/completions').waitFor();
+    await modelChoice.selectOption('');
+    const customPreview = page.waitForRequest(request => request.url().includes('/issue-insights/preview') &&
+      request.postDataJSON()?.model === 'fixture-model-v2');
+    await customModel.fill('fixture-model-v2');
+    assert.equal((await customPreview).postDataJSON().effort, 'default');
+    await panel.getByText('Send to https://api.z.ai/api/paas/v4/chat/completions').waitFor();
     await panel.getByLabel('Provider').selectOption('openai');
-    await panel.getByLabel('Model', { exact: true }).fill('gpt-5');
+    assert.equal(await customModel.count(), 0);
+    await modelChoice.selectOption('gpt-5');
     await panel.getByLabel('Reasoning effort').selectOption('low');
     await panel.getByText(/1 candidate issue/).waitFor();
     await shot('form');
@@ -76,10 +216,12 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await button('Extract').click(); await status('Processing');
     await page.waitForResponse(r => r.url().includes('/issue-insights/status') && r.ok());
     assert.equal(requests.length, 1);
+    assert.equal(requests[0].model, 'gpt-5');
     assert.equal(requests[0].reasoning_effort, 'low');
     await tab('Recording').click(); await action.click(); await status('Processing'); await shot('processing');
     finish(JSON.stringify({ observations: [{ issue: 'i1', kind: 'blocker', text: 'Needs access', certainty: 'reported', match: 'explicit', segments: [0] }] }));
-    await status('Completed'); await panel.getByText(/1 observation saved · 1 linked issue/).waitFor(); await shot('completed');
+    await status('Completed'); await panel.getByText(/1 observation saved · 1 linked issue/).waitFor();
+    await panel.getByText('Needs access', { exact: true }).waitFor(); await shot('completed');
     await page.reload(); await status('Completed');
     await button('Extract again').click(); await panel.getByText(/sends a new request/).waitFor();
     await shot('repeat');
@@ -87,9 +229,12 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await button('Extract again').click(); await button('Extract again').click();
     await page.waitForResponse(r => r.url().includes('/issue-insights/status') && r.ok());
     assert.equal(requests.length, 2);
+    await panel.getByText('Needs access', { exact: true }).waitFor();
     finish('{'); await status('Failed'); await panel.getByText(/1 observation saved/).waitFor();
+    await panel.getByText('Needs access', { exact: true }).waitFor();
     assert.equal(files.jira.calls.length, jiraCalls);
     assert.equal(app.services.ai.metadata().providers.openai.model, 'gpt-4.1');
+    assert.equal(app.services.ai.metadata().providers.zai.model, 'glm-5.4');
     assert.deepEqual(errors, []);
     console.log('Issue Insights browser workflow passed.');
   } finally {

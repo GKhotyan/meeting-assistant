@@ -587,5 +587,46 @@ for (const source of ['ai-screen-analysis', 'transcript']) {
         assert.equal(status.saved.model, 'gpt-4.1');
         assert.equal(status.saved.counts, undefined);
         assert.doesNotMatch(JSON.stringify(status), /89231|PIM-21|fixture-ai-secret/);
+        const view = await plugins.route('issue-insights', 'observations', mid) as Record<string, unknown>;
+        assert.deepEqual(view.groups, []);
+        assert.equal(view.limited, true);
+        assert.doesNotMatch(JSON.stringify(view), /89231|PIM-21|fixture-ai-secret|Тестирование|Импорт карточек/);
+        assert.equal(jira.calls.length, calls);
+
     });
 }
+
+sqliteTest('a Delivery-only issue does not hide independently readable observations in the same meeting', async t => {
+    const app = await setup(t, JSON.stringify({ observations: [
+        { issue: 'i1', kind: 'decision', text: 'Keep the earlier option.', match: 'explicit', segments: [0], certainty: 'reported' },
+        { issue: 'i2', kind: 'blocker', text: 'Restricted fixture finding.', match: 'explicit', segments: [1], certainty: 'reported' },
+    ] }));
+    const { api, mid, project, dirs, services, plugins, jira, requests, fetchManual } = app;
+    const access = await provision(app, project, '');
+    const key = { mid, access, signal };
+    services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
+    const file = join(dirs[0], 'transcription.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    saved.transcript.segments = [
+        { text: 'PIM-1234 can keep the earlier option.', start: 5, end: 9 },
+        { text: 'PIM-21 restricted fixture discussion.', start: 20, end: 29 },
+    ];
+    saved.transcript.text = saved.transcript.segments.map((row: { text: string }) => row.text).join('\n');
+    writeFileSync(file, JSON.stringify(saved));
+    jira.rows.splice(0, 1, card(21));
+    await fetchManual();
+    await ok(api.startAnalysis({ ...key, formVersion: (await ok(api.previewAnalysis(key))).formVersion }));
+    const calls = jira.calls.length;
+    const view = await plugins.route('issue-insights', 'observations', mid) as Record<string, unknown>;
+    assert.equal(view.limited, true);
+    assert.deepEqual(view.groups, [{
+        issue: { key: 'PIM-1234', title: 'Synthetic 1234', url: 'https://fixture.atlassian.net/browse/PIM-1234' },
+        observations: [{ kind: 'decision', body: 'Keep the earlier option.', certainty: 'reported', atMs: 5000,
+            evidence: [{ quote: 'PIM-1234 can keep the earlier option.', atMs: 5000 }] }],
+    }]);
+    assert.doesNotMatch(JSON.stringify(view), /PIM-21|Restricted fixture|restricted fixture|Импорт карточек/);
+    assert.deepEqual(await api.getMeetingResult(key), { ok: false, code: 'denied' });
+    assert.deepEqual(await api.getIssueHistory({ access, signal, issueId: '21' }), { ok: false, code: 'denied' });
+    assert.equal(requests.length, 1);
+    assert.equal(jira.calls.length, calls);
+});

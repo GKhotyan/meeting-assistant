@@ -8,6 +8,7 @@ export interface InsightsLifecycle {
     activate(signal: AbortSignal): Promise<void>;
     deactivate(): Promise<void>;
     status(mid: string, signal: AbortSignal): Promise<unknown>;
+    observations(mid: string, signal: AbortSignal): Promise<unknown>;
     preview(mid: string, signal: AbortSignal, form: ExtractionForm): Promise<unknown>;
     start(mid: string, signal: AbortSignal, form: ExtractionForm, version: string): Promise<unknown>;
 }
@@ -35,7 +36,13 @@ export function createIssueInsights(host?: InsightsLifecycle): Plugin {
         deactivate: () => host?.deactivate(),
         meetingTabAvailable: (ctx, mid) => available(ctx.meetings.get(mid)?.status),
         routes: [
-            { path: 'status', timeoutMs: 30000, handle: (_, mid, signal) => host!.status(mid, signal) },
+            ...(['status', 'observations'] as const).map(path => ({
+                path, timeoutMs: 30000,
+                handle(ctx: PluginContext, mid: string, signal: AbortSignal) {
+                    if (!available(ctx.meetings.get(mid)?.status)) throw new PluginRouteConflict('Choose a completed meeting.');
+                    return host![path](mid, signal);
+                },
+            })),
             ...(['preview', 'start'] as const).map(path => ({
                 path, method: 'POST' as const, acceptsInput: true as const, timeoutMs: 30000,
                 handle(ctx: PluginContext, mid: string, signal: AbortSignal, raw?: unknown) {

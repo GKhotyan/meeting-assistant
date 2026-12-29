@@ -68,7 +68,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
             return null;
         try {
             grant.permission.assertCurrent();
-            return { generation: sources.generation(), pageRevision: sources.pageRevision, issueIds: grant.issueIds };
+            return { generation: sources.generation(), pageRevision: sources.pageRevision, issueIds: grant.issueIds, issueKeys: grant.permission.issues };
         } catch {
             grants.delete(access.ticket);
             return null;
@@ -247,8 +247,9 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         return run(p.mid, async () => ({ ok: true, value: meetingContext(p) }));
     }
 
-    const api: typeof analysis.api & InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getProcessingState' | 'saveManualCorrection'> & {
+    const api: typeof analysis.api & InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getMeetingObservations' | 'getProcessingState' | 'saveManualCorrection'> & {
         access: typeof access; saveMeetingResult: typeof saveMeetingResult; extractContext: typeof extractContext;
+        meetingObservationAccess(access: Access): Grant['permission'];
         prepare(p: MeetingKey): Reply<ReturnType<InsightSources['prepare']>>;
     } = {
         ...analysis.api, access, saveMeetingResult, extractContext,
@@ -265,6 +266,11 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         getIssueMeetings: p => run(undefined, s => s.getIssueMeetings(p)),
         getIssuesByMeeting: p => run(p.mid, s => s.getIssuesByMeeting(p)),
         getMeetingResult: p => run(p.mid, s => s.getMeetingResult(p)),
+        getMeetingObservations: p => run(p.mid, s => s.getMeetingObservations(p)),
+        meetingObservationAccess(access) {
+            ensure(authorize(access), 'denied');
+            return grants.get(access.ticket)!.permission;
+        },
         getProcessingState: p => run(p.mid, s => s.getProcessingState(p)),
     };
 

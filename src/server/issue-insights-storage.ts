@@ -14,7 +14,7 @@ import { bytes, freshness, validateCommand } from '../infrastructure/storage/iss
 type Phase = 'start' | 'commit' | 'return';
 export interface InsightsHost {
     /** Check the full ticket and active binding. Bump generation on any membership, source or rights change. */
-    authorize(access: Access, phase: Phase): { generation: string; issueIds: readonly string[]; pageRevision?: number } | null;
+    authorize(access: Access, phase: Phase): { generation: string; issueIds: readonly string[]; pageRevision?: number; issueKeys?: ReadonlyMap<string, string> } | null;
     /** Point lookup only. Null closes access, unverified is safe for explicitly requested archive reads. */
     lookup(access: Access, mid: string): Current;
     source(access: Access, mid: string, expected: Current): Source;
@@ -152,9 +152,12 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
+                    if ((command.op === 'getMeetingObservations' ||
+                        (command.op === 'getProcessingState' && command.p.view)) && auth)
+                        context.issueKeys = [...(auth.grant.issueKeys ?? [])];
                     if (auth?.writeIds) context.writeIds = auth.writeIds;
                     if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid, context.current ?? null);
-                    active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [] };
+                    active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [], issueKeys: undefined };
                     worker.postMessage({ id, command, context } satisfies Request);
                     return;
                 } catch (e) {
@@ -199,6 +202,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             finishUnsuccessful: p => submit('finishUnsuccessful', p),
             saveMeetingResult: p => submit('saveMeetingResult', p),
             getMeetingResult: p => submit('getMeetingResult', p),
+            getMeetingObservations: p => submit('getMeetingObservations', p),
             getProcessingState: p => submit('getProcessingState', p),
             checkFreshness: p => submit('checkFreshness', p),
             saveManualCorrection: p => submit('saveManualCorrection', p),

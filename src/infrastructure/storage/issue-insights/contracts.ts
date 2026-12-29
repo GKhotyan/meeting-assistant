@@ -72,9 +72,12 @@ export type Fresh =
     | { state: 'missing' | 'current' }
     | { state: 'stale'; reasons: readonly ('transcript' | 'sources' | 'profile' | 'coverage' | 'review')[] }
     | { state: 'unavailable'; reason: 'source' | 'unverified' }
+export type ObservationCounts = {
+    observations: number; issues: number; unlinked: number; blockers: number; decisions: number; risks: number
+}
 export type Processing = {
     rev: number; editRev: number; latest: Attempt | null; saved: ResultMeta | null
-    fresh: Fresh; pendingCorrections: number
+    fresh: Fresh; pendingCorrections: number; counts?: ObservationCounts
 }
 export type Detail = Processing & {
     original: Saved | null
@@ -83,6 +86,14 @@ export type Detail = Processing & {
         observations: readonly (Observation & { anchor: Hash; review: boolean })[]
     } | null
     corrections: readonly Correction[]
+}
+export type MeetingObservation = Pick<Fact, 'kind' | 'body' | 'certainty'> & {
+    atMs: number | null
+    evidence: { quote: string; atMs: number | null }[]
+}
+export type MeetingObservations = {
+    saved: ResultMeta | null; editRev: number; fresh: Fresh; limited: boolean
+    groups: { issueId: Id | null; observations: MeetingObservation[] }[]
 }
 export type Guard = { expectedRev: number; expectedEdit: number }
 export type Begin = MeetingKey & Guard & {
@@ -133,7 +144,8 @@ export interface InsightsStore {
     finishUnsuccessful(p: Stop): Reply<Attempt>
     saveMeetingResult(p: Publish): Reply<Published>
     getMeetingResult(p: MeetingKey): Reply<Detail>
-    getProcessingState(p: MeetingKey): Reply<Processing>
+    getMeetingObservations(p: MeetingKey): Reply<MeetingObservations>
+    getProcessingState(p: MeetingKey & { view?: true }): Reply<Processing>
     checkFreshness(p: Check): Reply<Fresh>
     getIssueHistory(p: IssueKey & Search): Reply<Page<Row>>
     getIssueMeetings(p: IssueKey & Paging & { period?: Window; discussionOnly?: boolean }): Reply<Page<Pair>>
@@ -178,12 +190,12 @@ export type Operation = Exclude<keyof InsightsStore, 'close'>;
 export type Args<K extends Operation> = Omit<Parameters<InsightsStore[K]>[0], 'signal'>;
 export type Command = { [K in Operation]: { op: K; p: Args<K> } }[Operation];
 export type Context = {
-    generation: string; issueIds: string[]; writeIds?: string[]; current?: Current; source?: Source; now: number;
+    generation: string; issueIds: string[]; issueKeys?: [string, string][]; writeIds?: string[]; current?: Current; source?: Source; now: number;
 };
 export type Request = { id: number; command: Command; context: Context };
 export type Candidate = { item: Row | Pair; meta: ResultMeta; pending: boolean };
 export type Batch = { candidates: Candidate[]; next: string | null };
-export type Output = Begun | Published | Attempt | Processing | Detail | Fresh | Correction | Batch |
+export type Output = Begun | Published | Attempt | Processing | Detail | MeetingObservations | Fresh | Correction | Batch |
 { deletedPartitions: number } | { integrity: 'ok'; schema: 1 };
 export type Response =
     | { type: 'ready' }

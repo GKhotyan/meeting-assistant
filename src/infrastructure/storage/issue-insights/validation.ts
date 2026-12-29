@@ -105,7 +105,11 @@ export function validateCommand(c: Command) {
             ensure(id(c.p.cid) && hash(c.p.anchor) && id(c.p.baseRun));
             validatePatch(c.p.patch);
             break;
-        case 'getMeetingResult': case 'getProcessingState': exact(p, 'access mid'); break;
+        case 'getMeetingResult': case 'getMeetingObservations': exact(p, 'access mid'); break;
+        case 'getProcessingState':
+            exact(p, 'access mid', 'view');
+            if ('view' in p) ensure(c.p.view === true);
+            break;
         case 'checkFreshness':
             exact(p, 'access mid current');
             if (c.p.current !== null) validateInput(c.p.current);

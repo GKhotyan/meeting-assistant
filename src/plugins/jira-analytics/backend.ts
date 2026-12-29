@@ -10,7 +10,7 @@ import { criteria, current, cursor, fields, requireValid, revision, savedCriteri
 export type LocalIssueReader = (id: string, signal: AbortSignal) => Promise<{
     localProject: string; site: string; jiraProject: string; projectKey: string; connectionId: string; scopeRev: string;
     bindingRev: string; accessRev: string; snapshotRev: string; criteriaRev: string; checkedMs: number;
-    linkedRevision?: string; denied: ReadonlySet<string>; issues: ReadonlyMap<string, string>; assertCurrent(): void;
+    linkedRevision?: string; denied: ReadonlySet<string>; issues: ReadonlyMap<string, string>; titles: ReadonlyMap<string, string>; assertCurrent(): void;
 }>;
 
 export interface AnalyticsPorts extends Dependencies {
@@ -75,7 +75,7 @@ class AnalyticsApi {
                 now.state.denied.length === state.denied.length && now.state.denied.every((v, i) => v === state.denied[i]) &&
                 now.preferences?.revision === preferences?.revision && scope.snapshotStamp?.() === stamp);
         };
-        const issues = new Map<string, string>();
+        const issues = new Map<string, string>(), titles = new Map<string, string>();
         let cursor: number | undefined;
         let snapshotRev: string | undefined;
         do {
@@ -85,13 +85,16 @@ class AnalyticsApi {
                 result.version.bindingRevision === binding.revision);
             snapshotRev ??= result.version.snapshotRevision;
             current(snapshotRev === result.version.snapshotRevision);
-            for (const { issueId, key } of result.items) issues.set(issueId, key);
+            for (const { issueId, key, summary } of result.items) {
+                issues.set(issueId, key);
+                if (summary) titles.set(issueId, summary);
+            }
             cursor = result.nextCursor;
             if (cursor === undefined) return {
                 localProject: id, site: binding.site, jiraProject: binding.jiraProjectId, projectKey: binding.key,
                 connectionId: binding.connectionId, scopeRev: binding.scopeRevision, bindingRev: binding.revision,
                 accessRev: state.revision, snapshotRev, criteriaRev: criteria(id, result.version, preferences),
-                checkedMs: result.checkedMs, issues, linkedRevision: binding.linkedRevision, denied: new Set(state.denied), assertCurrent,
+                checkedMs: result.checkedMs, issues, titles, linkedRevision: binding.linkedRevision, denied: new Set(state.denied), assertCurrent,
             };
         } while (true);
     };

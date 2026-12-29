@@ -1,10 +1,11 @@
 import type {
-    Args, Attempt, Begun, Command, Context, Correction, Detail, Failure, Guard, Output,
+    Args, Attempt, Begun, Command, Context, Correction, Detail, Failure, Guard, MeetingObservations, ObservationCounts, Output,
     Processing, Published, ResultMeta, Scope, Stop
 } from './contracts';
 import type { Database } from './database';
 import { codeOf, ensure } from './errors';
 import { decisions, loadPacket, materialize, requireAccess } from './projection';
+import { meetingObservations } from './meeting-observations';
 import { metadata, metaFields, Pages } from './queries';
 import { integrity, rebuild, transaction } from './schema';
 import { bytes, digest, freshness, inputHash, normalize, profileHash, validateCommand } from './validation';
@@ -21,6 +22,7 @@ function compare(state: Processing, p: Guard) {
 export class Repository {
     private db;
     private pages;
+    private counts = new Map<string, ObservationCounts | undefined>();
     constructor(private file: Database) {
         this.db = file.db;
         this.pages = new Pages(this.db);
@@ -67,6 +69,41 @@ export class Repository {
         const result = { ...processing, ...data, corrections };
         ensure(bytes(result) <= 8 * 1024 * 1024, 'too-large');
         return result;
+    }
+
+    private observations(key: Key, state: State, ctx: Context): MeetingObservations {
+        const { saved, editRev, fresh, createdMs } = state;
+        const view = { saved, editRev, fresh };
+        if (!saved) return { ...view, limited: false, groups: [] };
+        try {
+            const edits = decisions(this.db, key);
+            const data = loadPacket(this.db, key, { ...saved, createdMs, mid: key[1] }, edits);
+            return { ...view, ...meetingObservations(data, edits, ctx.issueKeys ?? []) };
+        } catch (error) {
+            if (codeOf(error) !== 'too-large') throw error;
+            return { ...view, limited: true, groups: [] };
+        }
+    }
+
+    private viewCounts(key: Key, state: State, ctx: Context, ticket: string) {
+        if (!state.saved || state.latest?.status === 'running') return;
+        const version = JSON.stringify([key, ticket, state.saved.run, state.editRev]);
+        if (this.counts.has(version)) return this.counts.get(version);
+        const view = this.observations(key, state, ctx);
+        const groups = view.groups;
+        const observations = groups.flatMap(group => group.observations);
+        const counts = view.limited ? undefined : {
+            observations: observations.length,
+            issues: groups.filter(group => group.issueId !== null).length,
+            unlinked: groups.find(group => group.issueId === null)?.observations.length ?? 0,
+            blockers: observations.filter(o => o.kind === 'blocker').length,
+            decisions: observations.filter(o => o.kind === 'decision').length,
+            risks: observations.filter(o => o.kind === 'risk').length,
+        };
+        // Status keeps its aggregate contract without rereading the packet on each poll.
+        if (this.counts.size >= 128) this.counts.delete(this.counts.keys().next().value!);
+        this.counts.set(version, counts);
+        return counts;
     }
 
     private advance(key: Key, edit = false) {
@@ -236,9 +273,12 @@ export class Repository {
             const key: Key = [sid, c.p.mid];
             const state = this.state(key, ctx);
             if (c.op === 'getMeetingResult') return this.detail(key, state, ctx);
+            if (c.op === 'getMeetingObservations') return this.observations(key, state, ctx);
             if (c.op === 'checkFreshness') return freshness(state.saved, c.p.current, !!state.pendingCorrections);
             const { createdMs, ...processing } = state;
-            return processing;
+            return c.op === 'getProcessingState' && c.p.view ? {
+                ...processing, counts: this.viewCounts(key, state, ctx, c.p.access.ticket),
+            } : processing;
         } finally { this.db.exec('ROLLBACK'); }
     }
 }

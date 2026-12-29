@@ -229,7 +229,7 @@ function assertBoundary(file: string, dependency: string) {
 
 test('Jira host integration exposes only stateless read helpers and excludes lifecycle dependencies', () => {
     assert.deepEqual(Object.keys(jiraHost).sort(), [
-        'jiraRedactor', 'parseConnection', 'readJiraMeetingIssuesV1', 'readJiraProjectLinkV1', 'requestJiraRead', 'transcriptKeys', 'transcriptMentions',
+        'jiraRedactor', 'parseConnection', 'readJiraMeetingIssuesV1', 'readJiraProjectLinkV1', 'requestJiraRead', 'siteUrl', 'transcriptKeys', 'transcriptMentions',
     ]);
     assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/jira/client.ts'));
     assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/index.ts'));
