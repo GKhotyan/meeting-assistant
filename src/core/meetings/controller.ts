@@ -206,6 +206,8 @@ interface RecordingStorage {
 }
 
 export class Controller {
+    // Older schedules only identified compatible profiles by ID.
+    profileVersion?: (id: string) => string | undefined;
     // Capture the rule at launch. Persist its intent before the completed manifest, then authorize once.
     prepareAutomation?: (id: string, scheduleId: string) => { persist(): (() => void) | undefined } | undefined;
     private publish(type: PluginEventType, id: string) { try {
@@ -513,7 +515,11 @@ export class Controller {
         session[field] = scheduleId;
         if (field === "scheduleId") this.assignmentRevision++;
     }
-    async startSession(raw: StartInput, scheduleId?: string, preset?: Pick<Session, "summaryModel">) {
+    async startSession(raw: StartInput, scheduleId?: string, preset?: {
+        scheduled?: boolean;
+        summaryModel?: Session['summaryModel'] | null;
+        issueInsightsModel?: Session['issueInsightsModel'] | null;
+    }) {
         if (!this.accepting) throw new AppError(503, "The server is shutting down.");
         const input = validateInput({ ...raw, recordingMode: raw?.recordingMode ?? this.config.recordingMode });
         if (this.active)
@@ -538,11 +544,18 @@ export class Controller {
         // A preset shares summary settings and automation. Keep its launch
         // instructions and model available if the schedule is deleted later.
         if (scheduleId) {
-            if (preset) {
-                s.summaryScheduleId = scheduleId;
-                if (preset.summaryModel) s.summaryModel = { ...preset.summaryModel };
-            }
+            if (preset && !preset.scheduled) s.summaryScheduleId = scheduleId;
             else s.scheduleId = scheduleId;
+            for (const field of ['summaryModel', 'issueInsightsModel'] as const) {
+                const model = preset?.[field];
+                if (!model) continue;
+                const snapshot = { ...model };
+                if (!model.model && !model.profileVersion && this.profileVersion) {
+                    try { snapshot.profileVersion = this.profileVersion(model.provider); }
+                    catch { /* A missing provider must not prevent recording. */ }
+                }
+                s[field] = snapshot;
+            }
         }
         const dir = join(this.recordingsRoot, folderPrefix(s.meetingName) + "_" + s.id);
         let created = false;

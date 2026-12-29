@@ -154,12 +154,16 @@ export class InsightSources {
             input, extra: { ...extra, audioId, audioStartMs } };
     }
 
-    lookup(access: Access, mid: string): Current {
+    inspect(access: Access, mid: string) {
         try {
             const { session, createdMs, file, cached } = this.locate(access, mid);
             const version = cached ? cached.version : this.load(file);
-            return this.snapshot(access, session, createdMs, version)?.current ?? null;
-        } catch { return null; }
+            return this.snapshot(access, session, createdMs, version);
+        } catch { return; }
+    }
+
+    lookup(access: Access, mid: string): Current {
+        return this.inspect(access, mid)?.current ?? null;
     }
 
     private collect(access: Access, mid: string) {

@@ -8,6 +8,7 @@ import { ScopedStore } from '../../src/infrastructure/storage/scoped-store';
 import { scenarioStorageKey } from '../../src/plugins/ai-screen-analysis/scenario';
 import { issuesKey } from '../../src/plugins/jira/meeting-issues';
 import { Controller } from '../../src/core/meetings/controller';
+import { jiraCardAccess } from '../../src/server/jira-card-access';
 import { composeServices } from '../../src/server/composition';
 import { Scheduler, readSchedules } from '../../src/core/scheduling/schedules';
 import { archive, provision } from './application';
@@ -523,14 +524,23 @@ sqliteTest('a later Jira denial prevents reuse of an old Delivery snapshot for e
 });
 
 for (const source of ['ai-screen-analysis', 'transcript']) {
-    sqliteTest('verified Jira card outside Analytics grants only meeting extraction via ' + source, async t => {
+    sqliteTest('verified Jira card outside Analytics allows extraction and meeting view via ' + source, async t => {
         const screen = source === 'ai-screen-analysis';
         const app = await setup(t, JSON.stringify({ observations: [{
             issue: 'i1', kind: 'blocker', text: 'Тестирование ждёт файлов.', match: screen ? 'screen' : 'explicit',
             segments: [0], certainty: 'reported',
         }] }));
         const { api, mid, project, dirs, services, plugins, jira, requests, root } = app;
-        const access = await provision(app, project, '');
+        await provision(app, project, '');
+        // Pre-4.3 installations used a random scope revision independent of the link.
+        const dir = join(root, 'plugins/jira-analytics');
+        const record = (prefix: string) => join(dir, readdirSync(dir).find(x => x.startsWith(prefix))!);
+        for (const prefix of ['binding-', 'state-']) {
+            const path = record(prefix);
+            writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), scopeRevision: 'legacy' }));
+        }
+        const access = await ok(api.access(project, signal));
+        assert.equal(access.scope.scopeRev, 'legacy');
         const key = { mid, access, signal };
         services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
         const file = join(dirs[0], 'transcription.json');
@@ -560,9 +570,12 @@ for (const source of ['ai-screen-analysis', 'transcript']) {
         }
         const ids = async () => (await ok(api.extractContext(key))).issues.flatMap(i => i.candidateIds);
         await collect();
+        assert.equal((await api.extractContext(key)).ok, false);
+        key.access = await ok(api.access(project, signal));
         assert.deepEqual(await ids(), []);
         projectId = '27';
         await collect();
+        key.access = await ok(api.access(project, signal));
         assert.deepEqual(await ids(), ['89231']);
         const path = ['plugins', 'jira', issuesKey(mid, source) + '.json'];
         const snapshot = store.read(path) as any;
@@ -578,19 +591,43 @@ for (const source of ['ai-screen-analysis', 'transcript']) {
         assert.match(requests[0][1].content, /Импорт карточек/);
         assert.doesNotMatch(requests[0][1].content, /89231|seal/);
         assert.equal(jira.calls.length, calls);
-        assert.equal((await api.getIssueHistory({ access, signal, issueId: '89231' })).ok, false);
+        assert.equal((await api.getIssueHistory({ access: key.access, signal, issueId: '89231' })).ok, false);
         assert.equal((await api.getMeetingResult(key)).ok, false);
         const status = await plugins.route('issue-insights', 'status', mid) as {
             latest: string; saved: { model: string; counts?: unknown };
         };
         assert.equal(status.latest, 'succeeded');
         assert.equal(status.saved.model, 'gpt-4.1');
-        assert.equal(status.saved.counts, undefined);
+        assert.deepEqual(status.saved.counts, { observations: 1, issues: 1, unlinked: 0, blockers: 1, decisions: 0, risks: 0 });
         assert.doesNotMatch(JSON.stringify(status), /89231|PIM-21|fixture-ai-secret/);
         const view = await plugins.route('issue-insights', 'observations', mid) as Record<string, unknown>;
-        assert.deepEqual(view.groups, []);
-        assert.equal(view.limited, true);
-        assert.doesNotMatch(JSON.stringify(view), /89231|PIM-21|fixture-ai-secret|Тестирование|Импорт карточек/);
+        assert.equal(view.limited, false);
+        assert.match(JSON.stringify(view.groups), /Импорт карточек/);
+        assert.match(JSON.stringify(view.groups), /Тестирование ждёт файлов/);
+        assert.doesNotMatch(JSON.stringify(view), /89231|fixture-ai-secret/);
+        const beforeRead = readFileSync(app.file);
+        const snapshotFile = record('snapshot-');
+        const stale = JSON.parse(readFileSync(snapshotFile, 'utf8'));
+        stale.credentialTag = 'f'.repeat(64);
+        writeFileSync(snapshotFile, JSON.stringify(stale));
+        const get = () => plugins.route('issue-insights', 'observations', mid) as Promise<typeof view>;
+        assert.deepEqual((await get()).groups, view.groups);
+        await plugins.setEnabled('jira-analytics', false);
+        assert.deepEqual((await get()).groups, view.groups);
+        const state = record('state-');
+        const policy = JSON.parse(readFileSync(state, 'utf8'));
+        writeFileSync(state, JSON.stringify({ ...policy, denied: ['89231'] }));
+        assert.deepEqual((await get()).groups, []);
+        writeFileSync(state, JSON.stringify({ ...policy, restricted: true }));
+        await assert.rejects(get(), { status: 409 });
+        writeFileSync(state, JSON.stringify(policy));
+        assert.deepEqual((await get()).groups, view.groups);
+        assert.deepEqual(readFileSync(app.file), beforeRead);
+        store.write(path, { ...snapshot, proof: undefined });
+        const hidden = await plugins.route('issue-insights', 'observations', mid) as typeof view;
+        assert.deepEqual(hidden.groups, []);
+        assert.equal(hidden.limited, true);
+        assert.doesNotMatch(JSON.stringify(hidden), /89231|PIM-21|fixture-ai-secret|Тестирование|Импорт карточек/);
         assert.equal(jira.calls.length, calls);
 
     });
@@ -616,9 +653,22 @@ sqliteTest('a Delivery-only issue does not hide independently readable observati
     jira.rows.splice(0, 1, card(21));
     await fetchManual();
     await ok(api.startAnalysis({ ...key, formVersion: (await ok(api.previewAnalysis(key))).formVersion }));
+    const full = await plugins.route('issue-insights', 'observations', mid) as any;
+    assert.equal(full.groups.length, 2);
+    const dir = join(app.root, 'plugins/jira-analytics');
+    const policy = join(dir, readdirSync(dir).find(x => x.startsWith('state-'))!);
+    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policy, 'utf8')), denied: ['21'], revision: 'partial' }));
     const calls = jira.calls.length;
     const view = await plugins.route('issue-insights', 'observations', mid) as Record<string, unknown>;
     assert.equal(view.limited, true);
+    const form = { provider: 'openai', model: 'gpt-4.1', effort: 'default', force: true };
+    const preview = await plugins.route('issue-insights', 'preview', mid, 'POST', async () => form) as any;
+    await assert.rejects(plugins.route('issue-insights', 'start', mid, 'POST', async () => ({
+        ...form, formVersion: preview.formVersion,
+    })), /issues from the saved result/);
+    const partial = await plugins.route('issue-insights', 'status', mid) as any;
+    assert.equal(partial.saved.counts, undefined);
+    assert.equal(partial.latest, 'succeeded');
     assert.deepEqual(view.groups, [{
         issue: { key: 'PIM-1234', title: 'Synthetic 1234', url: 'https://fixture.atlassian.net/browse/PIM-1234' },
         observations: [{ kind: 'decision', body: 'Keep the earlier option.', certainty: 'reported', atMs: 5000,
@@ -629,4 +679,159 @@ sqliteTest('a Delivery-only issue does not hide independently readable observati
     assert.deepEqual(await api.getIssueHistory({ access, signal, issueId: '21' }), { ok: false, code: 'denied' });
     assert.equal(requests.length, 1);
     assert.equal(jira.calls.length, calls);
+});
+
+sqliteTest('MC-4324 on a clean audio-only Daily survives restart, token rotation and optional Analytics', async t => {
+    const files = await setup(t, JSON.stringify({ observations: [{
+        issue: 'i1', kind: 'decision', text: 'Keep the earlier option.', match: 'explicit', segments: [0], certainty: 'reported',
+    }] }));
+    const { mid, plugins, jira, services, project, connection, requests } = files;
+    const file = join(files.dirs[0], 'transcription.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    const quote = 'MC-4324 can keep the earlier option.';
+    saved.transcript.text = saved.transcript.segments[0].text = quote;
+    writeFileSync(file, JSON.stringify(saved));
+    let status = 200;
+    jira.override = ({ path }) => path === 'issue/MC-4324' ? status === 200 ? Response.json({
+        id: '99001', key: 'MC-4324', fields: { project: { id: '27' }, summary: 'Import options' },
+    }) : new Response(null, { status }) : path === 'project/MC' ? Response.json({ id: '27', key: 'MC', name: 'MC' }) : undefined;
+    const oldForm = (await plugins.route('jira', 'issue-sources', mid) as any).sources[0].formVersion;
+    const link = await plugins.route('jira', 'project-link', '', 'GET', async () => ({ projectId: project })) as any;
+    await plugins.route('jira', 'project-link', '', 'PUT', async () => ({ projectId: project, key: 'MC', revision: link.project.revision }));
+    const priorCalls = jira.calls.length;
+    await assert.rejects(plugins.route('jira', 'issue-sources', mid, 'POST', async () => ({
+        source: 'transcript', formVersion: oldForm,
+    })), { status: 409 });
+    assert.equal(jira.calls.length, priorCalls);
+    await plugins.setEnabled('issue-insights', true);
+    services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
+    let current = plugins;
+    async function fetchCard() {
+        const { sources } = await current.route('jira', 'issue-sources', mid) as any;
+        await current.route('jira', 'issue-sources', mid, 'POST', async () => ({
+            source: 'transcript', formVersion: sources.find((s: any) => s.id === 'transcript').formVersion,
+        }));
+    }
+    const route = (path: string, input?: object) => current.route('issue-insights', path, mid,
+        input ? 'POST' : 'GET', async () => input) as Promise<any>;
+    const form = { provider: 'openai', model: 'gpt-4.1', effort: 'default', force: false };
+    assert.equal((await route('preview', form)).state, 'no-candidates');
+    await fetchCard();
+    const { formVersion } = await route('preview', form);
+    await route('start', { ...form, formVersion });
+    for (let i = 0; i < 100 && (await route('status')).latest === 'running'; i++) await delay(10);
+    async function visible() {
+        const calls = jira.calls.length;
+        const state = await route('status');
+        assert.equal(state.saved.counts.observations, 1);
+        const view = await route('observations');
+        assert.equal(view.viewVersion, state.viewVersion);
+        assert.equal(view.groups[0].issue.key, 'MC-4324');
+        assert.equal(view.groups[0].observations[0].evidence[0].quote, quote);
+        assert.equal(jira.calls.length, calls);
+        assert.equal(requests.length, 1);
+    }
+    await visible();
+    const local = await ok(files.api.meetingAccess(project, mid, signal));
+    assert.deepEqual(await files.api.getIssueHistory({ access: local, signal, issueId: '99001' }), { ok: false, code: 'denied' });
+    assert.equal((await files.api.getMeetingResult({ access: local, mid, signal })).ok, false);
+    assert.equal((await files.api.getMeetingObservations({ access: local, mid: files.mids[1], signal })).ok, false);
+    assert.equal((await files.api.extractContext({ access: local, mid: files.mids[1], signal })).ok, false);
+    files.controller.setProject(mid, files.other);
+    await assert.rejects(route('observations'));
+    files.controller.setProject(mid, project);
+    await visible();
+    assert.ok(!readdirSync(join(files.root, 'plugins')).includes('jira-analytics'));
+    services.ai.remove('openai');
+    await services.close();
+    const reopened = files.start();
+    t.after(() => reopened.services.close());
+    await reopened.services.ready;
+    current = reopened.plugins;
+    assert.deepEqual((await route('status')).options, []);
+    await visible();
+    status = 503;
+    await fetchCard();
+    await visible();
+    status = 403;
+    await fetchCard();
+    assert.deepEqual((await route('observations')).groups, []);
+    status = 200;
+    await fetchCard();
+    await visible();
+    connection.save({ ...jira.connection, apiToken: 'rotated-fixture' });
+    assert.deepEqual((await route('observations')).groups, []);
+    await fetchCard();
+    await visible();
+    connection.save({ ...jira.connection, email: 'other@example.com' });
+    assert.equal((await route('status')).saved, null);
+    connection.save({ ...jira.connection, baseUrl: 'https://other.atlassian.net' });
+    await assert.rejects(route('observations'));
+    connection.save(jira.connection);
+    await fetchCard();
+    jira.override = ({ path }) => path.startsWith('project/') && !path.endsWith('/statuses')
+        ? Response.json({ id: '27', key: 'MC', name: 'MC' }) : undefined;
+    const access = await provision(reopened, project, '');
+    await visible();
+    assert.equal((await reopened.api.getIssueHistory({ access, signal, issueId: '99001' })).ok, false);
+    await current.setEnabled('jira-analytics', false);
+    await visible();
+    const db = new (require('node:sqlite').DatabaseSync)(files.file, { readOnly: true });
+    try {
+        for (const table of ['scope', 'result', 'attempt', 'evidence'])
+            assert.equal(db.prepare('SELECT count(*) n FROM ' + table).get().n, 1);
+    } finally { db.close(); }
+});
+
+sqliteTest('a linked audio Daily can use only delivery candidates and rerun without Analytics', async t => {
+    const app = await setup(t, JSON.stringify({ observations: [{
+        issue: 'i1', kind: 'blocker', text: 'Тестирование ждёт файлов.', match: 'semantic',
+        segments: [0], certainty: 'reported',
+    }] }));
+    const { api, mid, project, dirs, services, plugins, jira, fetchManual, requests } = app;
+    await plugins.setEnabled('issue-insights', true);
+    services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
+    const file = join(dirs[0], 'transcription.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    saved.transcript.text = saved.transcript.segments[0].text = speech;
+    writeFileSync(file, JSON.stringify(saved));
+    jira.rows.splice(0, 1, card(21));
+    await fetchManual();
+    const key = { access: await ok(api.meetingAccess(project, mid, signal)), mid, signal };
+    const calls = jira.calls.length;
+    for (const force of [false, true]) {
+        const { formVersion } = await ok(api.previewAnalysis({ ...key, force }));
+        if (!force) await plugins.setEnabled('jira-analytics', true);
+        else await plugins.setEnabled('jira-analytics', false);
+        const result = await ok(api.startAnalysis({ ...key, formVersion, force }));
+        assert.equal(result.action, force ? 'replaced' : 'inserted');
+        const view = await ok(api.getMeetingObservations(key));
+        assert.equal(view.groups[0].issueId, '21');
+        assert.equal(view.groups[0].observations[0].evidence[0].quote, speech);
+    }
+    assert.equal(requests.length, 2);
+    assert.equal(jira.calls.length, calls);
+    jira.override = () => new Response(null, { status: 403 });
+    await assert.rejects(fetchManual());
+    const hidden = await plugins.route('issue-insights', 'observations', mid) as any;
+    assert.equal(hidden.limited, true);
+    assert.deepEqual(hidden.groups, []);
+});
+
+test('card checks retain previous denials on timeout, restart and interrupted writes', t => {
+    const storage = new ScopedStore(temp(t));
+    const target = { connectionId: 'fixture', projectId: '27' };
+    const prior = { 'PIM-21': '33' };
+    const cards = jiraCardAccess(storage);
+    const fail = cards.begin(target, ['PIM-21'], prior);
+    assert.throws(() => cards.begin(target, ['PIM-22'], { 'PIM-22': '33' }));
+    fail({}, new Set(['PIM-21']));
+    const restarted = jiraCardAccess(storage);
+    restarted.begin(target, ['PIM-21'], prior)({}, new Set());
+    assert.deepEqual(restarted.read(target), new Set(['PIM-21', '33']));
+    assert.equal(restarted.read({ ...target, projectId: '28' }).size, 0);
+    restarted.begin(target, ['PIM-21'], prior)(prior, new Set());
+    assert.equal(restarted.read(target).size, 0);
+    restarted.begin(target, ['PIM-21'], prior);
+    assert.deepEqual(jiraCardAccess(storage).read(target), new Set(['PIM-21', '33']));
 });

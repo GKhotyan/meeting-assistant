@@ -2,7 +2,7 @@ import { observationStats, renderObservations } from './observations.js';
 
 const unavailable = {
   'no-transcript': 'Transcribe this meeting before extracting observations.',
-  'no-candidates': 'No matching issues. Check the transcript mentions and saved Jira sources.',
+  'no-candidates': 'No issue references were found in this meeting.',
   'over-budget': 'The transcript exceeds this model’s context limit. Choose a model with a larger context window.',
 };
 
@@ -13,12 +13,9 @@ export function mount({ element, meetingId, api, signal }) {
     <h3>Issue Insights <span data-status role="status"></span></h3>
     <p data-result hidden></p>
     <p data-message class="muted" role="status"></p>
-    <div class="insights-controls">
-      <button data-open type="button" disabled>Extract Issue Insights</button>
-      <button data-refresh type="button" class="secondary">Refresh</button>
-    </div>
     <form hidden>
-      <div class="insights-fields">
+      <p data-next></p>
+      <div class="insights-fields" hidden>
         <label>Provider<select name="provider"></select></label>
         <label>Model<select name="modelChoice"></select></label>
         <label hidden><span data-model-label>Custom model ID</span><input name="model" maxlength="128"
@@ -27,8 +24,12 @@ export function mount({ element, meetingId, api, signal }) {
       </div>
       <p data-preview role="status"></p>
       <p data-destination class="muted"></p>
-      <div class="actions"><button type="submit" disabled>Extract</button>
-        <button type="button" data-cancel class="secondary">Cancel</button></div>
+      <div class="insights-controls">
+        <button type="submit" disabled>Extract Issue Insights</button>
+        <button data-open type="button" class="secondary" aria-expanded="false">Settings</button>
+        <button type="button" data-cancel class="secondary" hidden>Reset selection</button>
+        <button data-refresh type="button" class="secondary">Refresh</button>
+      </div>
     </form>
     <div class="insights-view" role="region" aria-label="Saved observations"></div>`;
   element.replaceChildren(panel);
@@ -36,6 +37,7 @@ export function mount({ element, meetingId, api, signal }) {
   const status = el('[data-status]'), result = el('[data-result]'), message = el('[data-message]');
   const open = el('[data-open]'), form = el('form'), submit = el('[type=submit]'), cancel = el('[data-cancel]');
   const { provider, modelChoice, model, effort } = form.elements;
+  const fields = el('.insights-fields'), nextModel = el('[data-next]');
   const modelLabel = el('[data-model-label]');
   const previewText = el('[data-preview]'), destination = el('[data-destination]');
   const call = (path, body) => api('/api/plugins/issue-insights/' + path + '?meetingId=' + encodeURIComponent(meetingId),
@@ -47,12 +49,14 @@ export function mount({ element, meetingId, api, signal }) {
     clearTimeout(previewTimer);
     reviewed = null;
     submit.disabled = true;
-    destination.textContent = '';
+    destination.textContent = nextModel.textContent = '';
   }
   function close() {
     reset();
+    fields.hidden = cancel.hidden = true;
+    open.setAttribute('aria-expanded', 'false');
+    previewText.textContent = nextModel.textContent = '';
     form.hidden = true;
-    open.hidden = false;
   }
   function noun(n, singular, plural) { return n + ' ' + (n === 1 ? singular : plural); }
   function renderStats() {
@@ -71,19 +75,37 @@ export function mount({ element, meetingId, api, signal }) {
   async function read(force) {
     const next = await call('status');
     if (signal.aborted) return;
-    if (snapshot && snapshot.viewVersion !== next.viewVersion && !form.hidden) close();
+    const changed = !snapshot || snapshot.viewVersion !== next.viewVersion || snapshot.latest !== next.latest ||
+      JSON.stringify(snapshot.options) !== JSON.stringify(next.options) || snapshot.provider !== next.provider || snapshot.modelError !== next.modelError;
     snapshot = next;
     const { latest, saved, fresh, options, viewVersion } = next;
     const processing = latest === 'running', failed = ['failed', 'cancelled', 'interrupted'].includes(latest);
-    if (processing && !form.hidden) close();
+    // A background status refresh must not replace a one-run choice with the default destination.
+    const reviewAgain = changed && !cancel.hidden && !processing && !sending && !force;
+    if (changed || force || sending || processing) close();
     if (form.hidden) status.textContent = processing ? 'Processing' : failed ? 'Failed' : fresh === 'stale' ? 'Outdated' :
       saved ? 'Completed' : options.length ? 'Not processed' : 'Unavailable';
     message.textContent = processing ? 'Extracting observations…' : failed ?
       (next.error === 'invalid' ? 'The model returned an invalid response.' : 'The last extraction did not finish successfully.') :
       !options.length ? 'Configure a provider in AI settings to extract observations.' : '';
-    open.textContent = saved ? 'Extract again' : 'Extract Issue Insights';
-    open.hidden = !form.hidden || processing || sending;
-    open.disabled = !options.length || processing;
+    if (!processing && !sending && form.hidden) {
+      form.hidden = false;
+      open.hidden = false;
+      open.disabled = !options.length;
+      modelChoice.replaceChildren();
+      model.parentElement.hidden = effort.parentElement.hidden = true;
+      submit.textContent = saved ? 'Extract again' : 'Extract Issue Insights';
+      provider.replaceChildren(new Option('Choose a provider', ''), ...options.map(o => new Option(o.name, o.id)));
+      model.disabled = true;
+      if (reviewAgain) {
+        previewText.textContent = 'Inputs changed. Select a model in Settings or refresh to review the default.';
+        cancel.hidden = false;
+        if (!saved) status.textContent = 'Unavailable';
+      } else if (next.modelError) {
+        previewText.textContent = next.modelError;
+        if (!saved) status.textContent = 'Unavailable';
+      } else if (options.length) void preview(true);
+    }
     if (attemptedVersion !== viewVersion || !saved) {
       details = null;
       view.textContent = saved ? 'Loading saved observations…' : '';
@@ -139,18 +161,27 @@ export function mount({ element, meetingId, api, signal }) {
   }
   window.addEventListener('focus', refreshVisible, { signal });
   document.addEventListener('visibilitychange', refreshVisible, { signal });
-  async function preview() {
+  async function preview(defaults = false) {
     reset();
     const version = revision;
-    const body = { provider: provider.value, model: model.value.trim(), effort: effort.value || 'default', force: !!snapshot.saved };
-    if (!body.model) { previewText.textContent = 'Enter a model ID.'; return; }
+    const force = !!snapshot.saved;
+    const body = defaults ? { useDefaults: true, force } :
+      { provider: provider.value, model: model.value.trim(), effort: effort.value || 'default', force };
+    if (!defaults && !body.model) { previewText.textContent = 'Enter a model ID.'; return; }
     previewText.textContent = 'Checking sources…';
     try {
       const p = await call('preview', body);
       if (version !== revision || signal.aborted) return;
       if (p.running || p.saved !== !!snapshot.saved) { close(); await refresh(); return; }
+      const target = p.destination;
+      if (defaults) {
+        provider.value = target.provider;
+        selectProvider(target);
+      }
+      nextModel.textContent = ['Next extraction', target.name, target.model,
+        target.effort !== 'default' && target.effort].filter(Boolean).join(' · ');
       effort.replaceChildren(...p.efforts.map(v => new Option(v === 'default' ? 'Model default' : v, v)));
-      effort.value = body.effort;
+      effort.value = target.effort;
       effort.parentElement.hidden = p.efforts.length < 2;
       destination.textContent = 'Send to ' + p.destination.endpoint;
       const parts = [p.state === 'no-transcript' ? 'Transcript unavailable' : 'Transcript available',
@@ -160,19 +191,28 @@ export function mount({ element, meetingId, api, signal }) {
       if (p.shortened) parts.push('Jira descriptions shortened');
       if (p.additional === 'Partial') parts.push('Partial additional Jira list');
       if (p.screenCoverage) parts.push(p.screenCoverage.processed + '/' + p.screenCoverage.total + ' screenshots analyzed');
-      if (unavailable[p.state]) parts.push(unavailable[p.state]);
+      if (p.state === 'no-candidates' && p.excluded)
+        parts.push('Issue references found. Use Fetch issues on the Jira tab to confirm access, then try again.');
+      else if (unavailable[p.state]) parts.push(unavailable[p.state]);
       if (body.force) parts.push((p.reusable ? 'A matching result is already saved. ' : '') + 'Extracting again sends a new request to the model.');
       previewText.textContent = parts.join(' · ');
-      status.textContent = p.state === 'ready' ? 'Ready' : 'Unavailable';
+      if (!snapshot.saved && !snapshot.latest) status.textContent = p.state === 'ready' ? 'Ready' : 'Unavailable';
       if (p.state === 'ready') { reviewed = { ...body, formVersion: p.formVersion }; submit.disabled = false; }
     } catch (error) {
-      if (version === revision && !signal.aborted) { previewText.textContent = error.message; status.textContent = 'Unavailable'; }
+      if (version === revision && !signal.aborted) { previewText.textContent = error.message; if (!snapshot.saved) status.textContent = 'Unavailable'; }
     }
   }
-  function selectProvider() {
+  function selectProvider(target) {
     const option = snapshot.options.find(o => o.id === provider.value);
-    if (!option) { close(); void refresh(); return; }
-    model.value = option.model;
+    if (!option) {
+      reset();
+      modelChoice.replaceChildren();
+      effort.parentElement.hidden = model.parentElement.hidden = true;
+      model.disabled = true;
+      previewText.textContent = 'Choose a provider.';
+      return;
+    }
+    model.value = target?.model ?? option.model;
     model.readOnly = option.fixed;
     model.disabled = !option.fixed;
     model.parentElement.hidden = !option.fixed;
@@ -180,23 +220,21 @@ export function mount({ element, meetingId, api, signal }) {
     modelChoice.parentElement.hidden = option.fixed;
     if (!option.fixed) {
       const suggestions = document.getElementById('ai-' + option.id + '-models')?.options ?? [];
-      const models = new Set([option.model, ...Array.from(suggestions, item => item.value)]);
+      const models = new Set([model.value, option.model, ...Array.from(suggestions, item => item.value)]);
       modelChoice.replaceChildren(...Array.from(models, id => new Option(id, id)), new Option('Custom model ID…', ''));
-      modelChoice.value = option.model;
+      modelChoice.value = model.value;
     }
     effort.replaceChildren(new Option(option.effort, option.effort));
     effort.parentElement.hidden = true;
-    void preview();
+    if (!target) void preview();
   }
   open.onclick = () => {
-    if (!snapshot || open.disabled) return;
-    provider.replaceChildren(...snapshot.options.map(o => new Option(o.name, o.id)));
-    if (snapshot.options.some(o => o.id === snapshot.provider)) provider.value = snapshot.provider;
-    open.hidden = true; form.hidden = false; message.textContent = '';
-    submit.textContent = snapshot.saved ? 'Extract again' : 'Extract';
-    selectProvider(); provider.focus();
+    fields.hidden = !fields.hidden;
+    open.setAttribute('aria-expanded', String(!fields.hidden));
+    if (!fields.hidden) provider.focus();
   };
-  provider.onchange = selectProvider;
+  fields.onchange = fields.oninput = () => { cancel.hidden = false; };
+  provider.onchange = () => selectProvider();
   modelChoice.onchange = () => {
     const custom = !modelChoice.value;
     model.disabled = !custom;
@@ -212,13 +250,15 @@ export function mount({ element, meetingId, api, signal }) {
     previewText.textContent = 'Checking model…';
     previewTimer = setTimeout(preview, 300);
   };
-  effort.onchange = preview;
-  cancel.onclick = () => { close(); void refresh(); open.focus(); };
+  effort.onchange = () => preview();
+  cancel.onclick = () => { close(); void refresh(true); };
   form.onsubmit = async event => {
     event.preventDefault();
     if (!reviewed || sending) return;
     const body = reviewed;
-    sending = true; close(); open.hidden = true; status.textContent = 'Processing'; message.textContent = 'Starting extraction…';
+    if (body.force && !window.confirm('Extract again? ' + nextModel.textContent + ' · ' + destination.textContent +
+        '. Provider charges may apply. The saved result is kept if extraction fails.')) return;
+    sending = true; close(); status.textContent = 'Processing'; message.textContent = 'Starting extraction…';
     clearTimeout(pollTimer);
     await pending;
     if (signal.aborted) return;

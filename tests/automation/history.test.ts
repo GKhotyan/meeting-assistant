@@ -45,7 +45,8 @@ async function setup(t: TestContext, hold?: Promise<void>) {
     services.deepgram.save('fixture-stt-secret');
     services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-ai-secret' });
     async function record(beforeRecording?: (dir: string) => void) {
-        const { id } = await controller.startSession({ botName: 'Bot', meetingUrl: 'https://zoom.us/j/12345678901' }, rule.id);
+        const { id } = await controller.startSession({ botName: 'Bot', meetingUrl: 'https://zoom.us/j/12345678901' }, rule.id,
+            { scheduled: true, summaryModel: rule.summaryModel });
         const dir = controller.getSessionDirectory(id);
         beforeRecording?.(dir);
         worker.emit('message', { type: 'status', status: 'recording' });
@@ -137,6 +138,35 @@ test('schedule edits and a new default provider do not change a planned summary'
     assert.deepEqual(await restart(t, f.root, id), saved);
 });
 
+test('the summary step runs the recorded custom model once despite subsequent schedule edits', async t => {
+    const f = await setup(t);
+    f.ai.save({ provider: 'zai', model: 'glm-4.7', apiKey: 'other-secret', activate: false });
+    const summaryModel = { provider: 'zai', model: 'glm-5.4', effort: 'high' };
+    f.rule.summaryModel = summaryModel;
+    const { id, finish } = await f.record();
+    f.rule.summaryModel = null;
+    finish();
+    for (let n = 0; n < 200 && f.automation.isRunning(id); n++) await delay(10);
+    assert.equal(f.automation.status(id)?.status, 'completed');
+    assert.deepEqual(f.controller.getSession(id)?.summaryModel, summaryModel);
+    assert.equal(f.calls.length, 2);
+    assert.match(f.calls[1], /api.z.ai glm-5.4/);
+    assert.equal(f.summaries.get(id).result?.effort, 'high');
+});
+
+test('a missing scheduled profile leaves the recording usable without falling back to global AI', async t => {
+    const f = await setup(t);
+    f.rule.summaryModel = { provider: 'deleted' };
+    const { id, finish } = await f.record();
+    finish();
+    for (let n = 0; n < 200 && f.automation.isRunning(id); n++) await delay(10);
+    assert.equal(f.controller.getSession(id)?.status, 'completed');
+    assert.equal(f.automation.status(id)?.status, 'failed');
+    assert.deepEqual(f.calls, ['stt']);
+    assert.match((await f.summaries.form(id)).formError!, /unavailable/);
+    assert.equal((await f.summaries.form(id, { provider: 'openai', model: 'gpt-4.1' })).destination?.model, 'gpt-4.1');
+});
+
 for (const change of ['remove', 'redirect', 'change key']) {
     test('planned compatible profile cannot silently ' + change, async t => {
         const f = await setup(t);
@@ -153,6 +183,8 @@ for (const change of ['remove', 'redirect', 'change key']) {
         assert.equal(saved.status, 'failed');
         assert.match(saved.error!, /changed/);
         assert.equal(saved.steps?.[1].provider, profile.id);
+        assert.ok(f.controller.getSession(id)?.summaryModel?.profileVersion);
+        if (change === 'redirect') assert.match((await f.summaries.form(id)).formError!, /server changed/);
         assert.deepEqual(f.calls, ['stt']);
     });
 }

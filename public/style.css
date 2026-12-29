@@ -2065,3 +2065,17 @@ footer {
 .insights-evidence summary { min-height: 24px; padding-block: 3px; cursor: pointer; color: var(--link); }
 .insights-evidence blockquote { margin: 3px 0 5px; padding: 4px 9px; border-left: 2px solid var(--line); }
 .insights-evidence blockquote > div { font-size: 12px; }
+
+#schedule-ai { margin: 14px 0 0; }
+#schedule-ai + details { margin-top: 10px; }
+#schedule-ai > summary, #schedule-summary > summary { padding: 12px 14px; }
+#schedule-ai .summary-instructions-body, #summary-options { font-size: 14px; }
+#schedule-ai p, #summary-options p { margin: 5px 0; font-size: 13px; overflow-wrap: anywhere; }
+#schedule-insights-picker { margin-top: 12px; }
+#summary-options { margin: 12px 0; }
+#summary-reset { margin-top: 8px; }
+#summary-meta { overflow-wrap: anywhere; }
+.model-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(155px,100%),1fr)); gap: 8px; }
+.model-row label, #schedule-ai label { display: block; min-width: 0; margin: 5px 0 0; font-size: 13px; font-weight: 600; }
+.model-row select, .model-row input { width: 100%; min-width: 0; margin: 4px 0 0; }
+#summary-provider { overflow-wrap: anywhere; }

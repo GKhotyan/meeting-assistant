@@ -258,3 +258,21 @@ test('R07 corrupt nextRunAt cannot turn into an immediately due meeting', async 
   assert.equal(a.calls.length, 0);
   assert.equal(readFileSync(path, 'utf8'), bytes);
 });
+
+test('operation defaults persist independently, omit secrets and do not enable automation', () => {
+  const a = setup();
+  const summaryModel = { provider: 'openai', model: 'gpt-5-mini', effort: 'high' };
+  const issueInsightsModel = { provider: 'zai', model: 'custom/model:latest' };
+  for (const models of [{}, { summaryModel }, { issueInsightsModel }, { summaryModel, issueInsightsModel }]) {
+    const item = a.scheduler.create({ ...rule, ...models });
+    const restored = new Scheduler(a.root, a.controller, a.now).list().find(r => r.id === item.id)!;
+    assert.deepEqual(restored.summaryModel, models.summaryModel);
+    assert.deepEqual(restored.issueInsightsModel, models.issueInsightsModel);
+    assert.equal(restored.automation, undefined);
+    assert.deepEqual(a.scheduler.update(item.id, { summaryModel: null }).issueInsightsModel, models.issueInsightsModel);
+  }
+  for (const key of ['summaryModel', 'issueInsightsModel']) {
+    assert.throws(() => a.scheduler.create({ ...rule, [key]: { ...summaryModel, apiKey: 'fixture-secret' } }));
+  }
+  assert.doesNotMatch(readFileSync(join(a.root, 'schedules.json'), 'utf8'), /fixture-secret|apiKey/);
+});

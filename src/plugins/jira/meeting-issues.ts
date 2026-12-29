@@ -3,7 +3,7 @@ import { PluginRouteConflict, type JiraCloudConnection, type JiraIssueSource, ty
 import { meetingProjectKey } from './project';
 import { transcriptKeys, transcriptSourceId } from './transcript';
 import { jiraClient, savedConnection } from './client';
-import type { AdditionalReader, MeetingProof } from './additional';
+import type { AdditionalPorts, AdditionalReader, MeetingProof } from './additional';
 import { sealCards, readSnapshot, scopeFor, snapshotKey, type Issue, type Snapshot } from './saved-issues';
 
 export type { Issue } from './saved-issues';
@@ -39,10 +39,11 @@ export function issueSources(context: PluginContext, meetingId: string) {
     return sources;
 }
 const processKey = randomBytes(32);
-function fetchForm(meetingId: string, source: string, connection: JiraCloudConnection | undefined, keys: readonly string[]) {
+const cardSource = (id?: string) => id === transcriptSourceId || id === 'ai-screen-analysis';
+function fetchForm(meetingId: string, source: string, connection: JiraCloudConnection | undefined, keys: readonly string[], proof?: MeetingProof) {
     if (!connection || !keys.length) return;
     return createHmac('sha256', processKey).update(JSON.stringify([
-        meetingId, source, connection.baseUrl, connection.email, connection.apiToken, keys,
+        meetingId, source, connection.baseUrl, connection.email, connection.apiToken, keys, proof?.seal(source),
     ])).digest('hex');
 }
 const storageLimit = 1024 * 1024;
@@ -70,10 +71,10 @@ export function publicResult<T extends { issues: Issue[] }>(result: T) {
     return { ...result, issues: result.issues.map(({ descriptionTruncated, ...issue }) => issue) };
 }
 
-function readSources(context: PluginContext, meetingId: string) {
+function readSources(context: PluginContext, meetingId: string, proof?: MeetingProof) {
     const connection = savedConnection(context);
     const sources = issueSources(context, meetingId).map(({ id, title, keys, hint }) => {
-        const formVersion = fetchForm(meetingId, id, connection, keys);
+        const formVersion = fetchForm(meetingId, id, connection, keys, cardSource(id) ? proof : undefined);
         try {
             if (!keys.length) return { id, title, hint };
             const snapshot = connection && readSnapshot(context.storage, issuesKey(meetingId, id), connection, keys);
@@ -86,7 +87,7 @@ function readSources(context: PluginContext, meetingId: string) {
 }
 
 export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: string, busy: boolean) => void,
-    meetingProof?: AdditionalReader['meetingProof']) {
+    meetingProof?: AdditionalReader['meetingProof'], checkCards?: AdditionalPorts['checkCards']) {
     const running = new Set<string>();
 
     return {
@@ -94,7 +95,7 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             return readSources(context, meetingId).sources;
         },
         sources(context: PluginContext, meetingId: string) {
-            const { configured, sources, destination } = readSources(context, meetingId);
+            const { configured, sources, destination } = readSources(context, meetingId, meetingProof?.(meetingId));
             return { configured, destination, running: running.has(meetingId), sources: sources.map(source => ({
                 ...source, result: source.result && publicResult(source.result),
             })) };
@@ -123,7 +124,8 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             if (source !== undefined && !keys.length)
                 throw new PluginRouteConflict('This source has no saved Jira issue keys for this meeting.');
             const connection = savedConnection(context);
-            if (!automated && formVersion !== fetchForm(meetingId, source ?? ocrSourceId, connection, keys))
+            const proof = cardSource(source) ? meetingProof?.(meetingId) : undefined;
+            if (!automated && formVersion !== fetchForm(meetingId, source ?? ocrSourceId, connection, keys, proof))
                 throw new PluginRouteConflict('Refresh the Jira tab and review the issue source and destination again.');
             if (!connection || !keys.length)
                 return { configured: Boolean(connection), issues: [], unavailable: [] };
@@ -134,8 +136,13 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
             onActivity?.(meetingId, true);
             try {
                 const client = jiraClient(transport, connection, signal);
-                const proof = source === transcriptSourceId || source === 'ai-screen-analysis' ? meetingProof?.(meetingId) : undefined;
                 const ids: Record<string, string> = {};
+                const denied = new Set<string>();
+                const old = previous?.proof;
+                const prior = proof && source && old && old.seal === sealCards(proof, source, previous!, old.ids, old.checkedMs)
+                    ? old.ids : {};
+                const linked = proof && keys.filter(key => key.startsWith(proof.scope.projectKey + '-'));
+                const finish = proof && linked?.length ? checkCards?.(proof.scope, linked, prior) : undefined;
                 const results: (Issue | undefined)[] = [];
                 let next = 0;
                 async function loadIssues() {
@@ -145,11 +152,19 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
                         const issueKey = keys[index];
                         const scope = proof?.scope;
                         results[index] = await client.issue(issueKey, scope && issueKey.startsWith(scope.projectKey + '-') ? {
-                            projectId: scope.projectId, accept(id) { ids[issueKey] = id; },
+                            projectId: scope.projectId, deny() { denied.add(issueKey); }, accept(id) { ids[issueKey] = id; },
                         } : undefined);
                     }
                 }
-                await Promise.all(Array.from({ length: Math.min(6, keys.length) }, loadIssues));
+                let checked = false;
+                try {
+                    await Promise.all(Array.from({ length: Math.min(6, keys.length) }, loadIssues));
+                    if (cardSource(source) && proof?.seal(source) !== meetingProof?.(meetingId)?.seal(source))
+                        throw new PluginRouteConflict('The Jira project changed. Fetch the issues again.');
+                    checked = true;
+                } finally {
+                    finish?.(checked ? ids : {}, denied);
+                }
                 signal.throwIfAborted();
                 const current = savedConnection(context);
                 const currentKeys = readKeys();
@@ -158,7 +173,9 @@ export function createMeetingIssues(transport: typeof fetch, onActivity?: (id: s
                     throw new PluginRouteConflict('The Jira connection or recognized issues changed. Fetch the issues again.');
                 const issues = results.filter(issue => issue !== undefined);
                 const unavailable = keys.filter((_, index) => !results[index]);
-                if (!unavailable.length || !previous || (!automated && issues.length)) {
+                // Keep the last signed selection on a partial technical failure.
+                const incomplete = unavailable.some(key => prior[key] && !denied.has(key));
+                if (!incomplete && (!unavailable.length || !previous || (!automated && issues.length))) {
                     try { saveSnapshot(context, key, { scope, issues, unavailable }, proof, source, ids); }
                     catch (error) {
                         if (!automated) throw error;

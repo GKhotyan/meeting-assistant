@@ -41,7 +41,7 @@ type Candidate = {
 export type MeetingContext = {
     meetingId: string; createdMs: number; projectKey: string;
     versions: {
-        algorithm: typeof contextAlgorithm; transcript: string; sources: string; analytics: string; fingerprint: string;
+        algorithm: typeof contextAlgorithm; transcript: string; sources: string; analytics?: string; fingerprint: string;
     };
     audioId: string | null; audioStartMs: number | null;
     text: string;
@@ -154,7 +154,7 @@ export function buildMeetingContext(metadata: Metadata, source: ContextSource, r
     for (const [id, key] of permitted) issues.get(key)?.candidateIds.push(id);
     for (const detail of source.jira ?? []) issues.get(detail.key)?.jira.push(detail);
     for (const item of issues.values()) {
-        // Meeting-local proof authorizes this extraction only. Never extend the analytics grant.
+        // Meeting sources never grant issue history or correction access.
         const ids = new Set(item.jira.flatMap(detail => detail.identity ? [detail.identity.id] : []));
         if (ids.size === 1 && !item.candidateIds.length && !item.additional) item.candidateIds.push([...ids][0]);
         const id = item.additional?.id;

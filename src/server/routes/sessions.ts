@@ -43,7 +43,7 @@ export async function sessionsRoutes(context: RouteContext): Promise<boolean> {
                 throw new AppError(412, 'The schedule or Zoom link changed. Select the schedule again before starting.');
             const session = await controller.startSession({
                 ...input, meetingUrl: rule.meetingUrl, meetingName: rule.name, summaryPrompt: rule.summaryPrompt,
-            }, rule.id, { summaryModel: rule.summaryModel ?? undefined });
+            }, rule.id, { summaryModel: rule.summaryModel, issueInsightsModel: rule.issueInsightsModel });
             json(201, present(session));
         }
         else

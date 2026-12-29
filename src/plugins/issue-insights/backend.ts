@@ -1,7 +1,7 @@
 import { PluginRouteConflict, type Plugin, type PluginContext } from '../../plugin-sdk';
 import { manifest } from './manifest';
 
-export type ExtractionForm = {
+export type ExtractionForm = { force: boolean; useDefaults: true } | {
     provider: string; model: string; effort: string; force: boolean;
 };
 export interface InsightsLifecycle {
@@ -16,6 +16,10 @@ export interface InsightsLifecycle {
 function form(raw: unknown, start: boolean) {
     const data = (raw ?? {}) as Record<string, unknown>;
     const { provider, model, effort, force, formVersion } = data;
+    if (data.useDefaults === true && typeof force === 'boolean' &&
+        Object.keys(data).every(k => k === 'useDefaults' || k === 'force' || (start && k === 'formVersion')) &&
+        (!start || (typeof formVersion === 'string' && /^[a-f0-9]{64}$/.test(formVersion))))
+        return { selection: { force, useDefaults: true as const }, version: String(formVersion) };
     if (Object.keys(data).some(k => !['provider', 'model', 'effort', 'force', ...(start ? ['formVersion'] : [])].includes(k)) ||
         typeof provider !== 'string' || !provider || provider.length > 128 ||
         typeof model !== 'string' || !model || model.length > 128 ||

@@ -11,11 +11,13 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
 
 (async () => {
   const root = mkdtempSync(join(tmpdir(), 'insights-browser-'));
-  const files = archive(root, 4);
+  const files = archive(root, 5);
   files.jira.rows.push(...issueRows());
   const mid = files.mids[0];
   const manifest = join(files.dirs[0], 'session.json');
-  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest)), meetingName: 'Product standup', botName: 'Meeting notes' }));
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest)), meetingName: 'Product standup', botName: 'Meeting notes',
+    issueInsightsModel: { provider: 'zai', model: 'glm-5.3-flash', effort: 'low' },
+    summaryModel: { provider: 'openai', model: 'gpt-5-mini', effort: 'high' } }));
   const transcriptFile = join(files.dirs[0], 'transcription.json');
   const manual = JSON.parse(readFileSync(transcriptFile, 'utf8'));
   manual.transcript.text = manual.transcript.segments[0].text = 'PIM-1234 needs access.';
@@ -24,9 +26,21 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     const file = join(files.dirs[i], 'session.json');
     writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), meetingName: name, projectId: files.project }));
   }
+  const dailyFile = join(files.dirs[4], 'session.json');
+  writeFileSync(dailyFile, JSON.stringify({ ...JSON.parse(readFileSync(dailyFile)), meetingName: 'PIM Daily', projectId: files.other }));
+  const dailyQuote = 'MC-4324 needs access.';
+  manual.transcript.text = manual.transcript.segments[0].text = dailyQuote;
+  writeFileSync(join(files.dirs[4], 'transcription.json'), JSON.stringify(manual));
   const requests = [];
+  let dailyCalls = 0;
   let finish;
   const app = files.start({}, async (_, init) => {
+    if (init.body.includes('MC-4324')) {
+      dailyCalls++;
+      const content = JSON.stringify({ observations: [{ issue: 'i1', kind: 'blocker', text: 'Waiting for access.',
+        certainty: 'reported', match: 'explicit', segments: [0] }] });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    }
     requests.push(JSON.parse(init.body));
     const content = await new Promise(resolve => { finish = resolve; });
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
@@ -60,6 +74,35 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await tab('Recording').waitFor();
     assert.equal(await action.count(), 0);
     await app.plugins.setEnabled('jira', true);
+    files.jira.override = ({ path }) => path === 'project/MC' ? Response.json({ id: '27', key: 'MC', name: 'MC' }) :
+      path === 'issue/MC-4324' ? Response.json({ id: '99001', key: 'MC-4324', fields: {
+        project: { id: '27' }, summary: 'Import options' } }) : undefined;
+    await app.plugins.route('jira', 'project-link', '', 'PUT', async () => ({ projectId: files.other, key: 'MC' }));
+    await app.plugins.setEnabled('issue-insights', true);
+    app.services.ai.save({ provider: 'openai', model: 'gpt-4.1', apiKey: 'fixture-key' });
+    await page.reload();
+    await meeting(4);
+    await status('Unavailable');
+    await panel.getByText(/Use Fetch issues on the Jira tab/).waitFor();
+    await tab('Jira').click();
+    await button('Fetch issues').click();
+    await page.getByText('Import options', { exact: true }).waitFor();
+    const cardCalls = files.jira.calls.length;
+    await action.click();
+    await status('Ready');
+    assert.equal(await panel.locator('.insights-fields').isVisible(), false);
+    await button('Extract Issue Insights').click();
+    await status('Completed');
+    await panel.getByText('Waiting for access.', { exact: true }).waitFor();
+    app.services.ai.remove('openai');
+    await page.reload();
+    await status('Completed');
+    await panel.locator('.insights-evidence summary').click();
+    await panel.getByText(dailyQuote, { exact: true }).waitFor();
+    assert.equal(dailyCalls, 1);
+    assert.equal(files.jira.calls.length, cardCalls);
+    assert.equal(readdirSync(join(root, 'plugins')).includes('jira-analytics'), false);
+    files.jira.override = undefined;
     const access = await provision(app, files.project);
     for (const [i, mode] of [[1, 'mixed'], [2, 'empty'], [3, 'unlinked']]) {
       await saveReview(files, app.api, access, i, mode);
@@ -180,13 +223,22 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
       name: 'Local review model', model: 'review', baseUrl: 'https://local.invalid/v1',
     });
     await page.reload(); await action.waitFor(); await shot('meeting');
-    await action.click(); await status('Not processed');
-    await button('Extract Issue Insights').click();
-    await status('Ready');
+    await action.click(); await status('Ready');
+    await panel.locator('[data-next]').getByText(/glm-5.3-flash · low/).waitFor();
+    await shot('default');
+    await panel.getByRole('button', { name: 'Settings', exact: true }).click();
     await panel.getByLabel('Provider').selectOption(profile.id);
     await panel.getByText('Send to https://local.invalid/v1/chat/completions').waitFor();
     assert.equal(await panel.getByRole('textbox', { name: 'Model', exact: true }).isEditable(), false);
     assert.equal(await panel.getByLabel('Reasoning effort').isVisible(), false);
+    app.services.compatibleModels.save(profile.id, {
+      name: 'Renamed review model', model: 'review', baseUrl: 'https://other.invalid/v1',
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await panel.getByText(/Inputs changed/).waitFor();
+    assert.equal(await button('Extract Issue Insights').isDisabled(), true);
+    assert.equal(requests.length, 0);
+    await panel.getByRole('button', { name: 'Settings', exact: true }).click();
     await panel.getByLabel('Provider').selectOption('zai');
     const modelChoice = panel.getByRole('combobox', { name: 'Model', exact: true });
     const customModel = panel.getByRole('textbox', { name: 'Custom model ID', exact: true });
@@ -213,7 +265,7 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(requests.length, 0);
     const jiraCalls = files.jira.calls.length;
-    await button('Extract').click(); await status('Processing');
+    await button('Extract Issue Insights').click(); await status('Processing');
     await page.waitForResponse(r => r.url().includes('/issue-insights/status') && r.ok());
     assert.equal(requests.length, 1);
     assert.equal(requests[0].model, 'gpt-5');
@@ -223,12 +275,18 @@ const { Scheduler } = require('../src/core/scheduling/schedules.ts');
     await status('Completed'); await panel.getByText(/1 observation saved · 1 linked issue/).waitFor();
     await panel.getByText('Needs access', { exact: true }).waitFor(); await shot('completed');
     await page.reload(); await status('Completed');
-    await button('Extract again').click(); await panel.getByText(/sends a new request/).waitFor();
+    await panel.getByText(/sends a new request/).waitFor();
     await shot('repeat');
-    await button('Cancel').click(); await status('Completed'); assert.equal(requests.length, 1);
-    await button('Extract again').click(); await button('Extract again').click();
+    await panel.locator('[data-next]').getByText(/glm-5.3-flash · low/).waitFor();
+    await panel.locator('[data-result]').getByText(/Saved result · gpt-5/).waitFor();
+    page.once('dialog', d => d.dismiss());
+    await button('Extract again').click(); await status('Completed'); assert.equal(requests.length, 1);
+    page.once('dialog', d => d.accept());
+    await button('Extract again').click();
     await page.waitForResponse(r => r.url().includes('/issue-insights/status') && r.ok());
     assert.equal(requests.length, 2);
+    assert.equal(requests[1].model, 'glm-5.3-flash');
+    assert.equal(requests[1].reasoning_effort, 'low');
     await panel.getByText('Needs access', { exact: true }).waitFor();
     finish('{'); await status('Failed'); await panel.getByText(/1 observation saved/).waitFor();
     await panel.getByText('Needs access', { exact: true }).waitFor();

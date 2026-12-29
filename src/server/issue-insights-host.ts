@@ -14,13 +14,15 @@ import { buildMeetingContext, contextAlgorithm, type MeetingContext } from '../p
 import { transcriptMentions } from '../plugins/jira';
 import type { LocalIssueReader } from '../plugins/jira-analytics/backend';
 import { createAnalysis, type AnalysisServices } from './issue-insights-analysis';
-import type { InsightContext } from './issue-insights-context';
+import { meetingIssues, type createInsightContext, type InsightContext, type Permission } from './issue-insights-context';
 import { InsightSources } from './issue-insights-sources';
 import { openInsightsStore, type InsightsHost } from './issue-insights-storage';
 
 type Grant = {
     access: Access; issueIds: string[]; context: ReturnType<InsightContext>;
-    permission: Awaited<ReturnType<LocalIssueReader>>;
+    permission: Permission;
+    view?: ReturnType<typeof meetingIssues>;
+    analytics: boolean;
 };
 type Save = Publish & { createdMs: number };
 type Options = {
@@ -28,7 +30,7 @@ type Options = {
     schedules: ConstructorParameters<typeof InsightSources>[1];
     work: WorkLifecycle;
     models: AnalysisServices;
-    context: InsightContext;
+    context: ReturnType<typeof createInsightContext>;
     active(id: string): boolean;
     deleting: Set<string>;
 };
@@ -64,11 +66,13 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
 
     function authorize(access: Access) {
         const grant = grants.get(access.ticket);
-        if (!grant || !enabled() || !reader || !active('jira-analytics') || !isDeepStrictEqual(grant.access, access))
+        if (!grant || !enabled() || (grant.analytics && (!reader || !active('jira-analytics'))) || !isDeepStrictEqual(grant.access, access))
             return null;
         try {
+            const generation = sources.generation();
             grant.permission.assertCurrent();
-            return { generation: sources.generation(), pageRevision: sources.pageRevision, issueIds: grant.issueIds, issueKeys: grant.permission.issues };
+            return { generation, pageRevision: sources.pageRevision, issueIds: grant.issueIds,
+                issueKeys: grant.view?.issues ?? grant.permission.issues };
         } catch {
             grants.delete(access.ticket);
             return null;
@@ -150,10 +154,16 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         },
     };
 
+    function remember(grant: Grant) {
+        if (grants.size >= 32) grants.delete(grants.keys().next().value!);
+        grants.set(grant.access.ticket, grant);
+        return { ok: true as const, value: structuredClone(grant.access) };
+    }
+
     async function access(projectId: string, signal: AbortSignal, reuse = false): Reply<Access> {
         if (!enabled()) return { ok: false, code: 'disabled' };
         if (reuse) for (const grant of grants.values()) {
-            if (grant.access.scope.localProject === projectId && authorize(grant.access))
+            if (!grant.access.mid && grant.access.scope.localProject === projectId && authorize(grant.access))
                 return { ok: true, value: structuredClone(grant.access) };
         }
         const read = reader, epoch = activation!;
@@ -171,14 +181,56 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
                 ticket: randomUUID(), activation: epoch, bindingRev, accessRev, snapshotRev, criteriaRev, checkedMs,
                 scope: { localProject, site, jiraProject, connectionId, scopeRev },
             };
-            if (grants.size >= 32) grants.delete(grants.keys().next().value!);
-            grants.set(access.ticket, {
-                access, permission, issueIds: [...permission.issues.keys()],
-                context: context(access.scope, permission),
-            });
-            return { ok: true, value: structuredClone(access) };
+            const checked = context.restrict(access.scope, permission);
+            return remember({ access, permission: checked, issueIds: [...checked.issues.keys()],
+                analytics: true, context: context.forScope(access.scope, checked) });
         } catch { return { ok: false, code: cancel.aborted ? 'cancelled' : 'denied' }; }
         finally { work.activity(false); }
+    }
+
+    // A linked meeting can stand alone. A matching, live Analytics reader can
+    // supplement its candidates and older results, never a different Jira project.
+    async function meetingAccess(projectId: string, mid: string, signal: AbortSignal): Reply<Access> {
+        if (!enabled()) return { ok: false, code: 'disabled' };
+        for (const grant of grants.values()) {
+            if (grant.access.mid === mid && grant.access.scope.localProject === projectId && authorize(grant.access))
+                return { ok: true, value: structuredClone(grant.access) };
+        }
+        try {
+            const linked = context.linked(mid);
+            const project = !linked || linked.available ? await access(projectId, signal, true) : undefined;
+            ensure(enabled() && !signal.aborted, 'cancelled');
+            const base = project?.ok && (!linked || isDeepStrictEqual(project.value.scope, linked.scope)) ?
+                grants.get(project.value.ticket) : undefined;
+            const target = linked ?? base?.access;
+            ensure(target && target.scope.localProject === projectId, 'denied');
+            const { scope } = target;
+            const permission = base?.permission ?? (linked && context.restrict(scope, {
+                projectKey: linked.projectKey, linkedRevision: linked.linkedRevision,
+                denied: new Set(linked.denied), issues: new Map(), titles: new Map(),
+            }));
+            ensure(permission, 'denied');
+            const ticket: Access = { scope, mid, ticket: randomUUID(), activation: activation!,
+                bindingRev: 'linkedRevision' in target ? target.linkedRevision : target.bindingRev,
+                checkedMs: base?.access.checkedMs ?? Date.now() };
+            const grant: Grant = { access: ticket, analytics: !!base, permission,
+                issueIds: base?.issueIds ?? [], context: base?.context ?? context.forScope(scope, permission) };
+            const result = remember(grant);
+            sources.generation();
+            const snapshot = sources.inspect(ticket, mid);
+            if (!snapshot) {
+                grants.delete(ticket.ticket);
+                return { ok: false, code: 'denied' };
+            }
+            grant.view = meetingIssues(permission, snapshot.extra);
+            const saved = snapshot.current;
+            grant.permission = { ...permission, assertCurrent() {
+                permission.assertCurrent();
+                ensure(isDeepStrictEqual(linked, context.linked(mid)) &&
+                    isDeepStrictEqual(saved, sources.lookup(ticket, mid)), 'denied');
+            } };
+            return result;
+        } catch { return { ok: false, code: signal.aborted ? 'cancelled' : 'denied' }; }
     }
 
     function verify(access: Access, link: Link) {
@@ -227,7 +279,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
 
     function meetingContext({ access, mid, signal }: MeetingKey): MeetingContext {
         ensure(!signal.aborted, 'cancelled');
-        ensure(authorize(access), 'denied');
+        ensure((!access.mid || access.mid === mid) && authorize(access), 'denied');
         const { projectKey, issues } = grants.get(access.ticket)!.permission;
         const { createdMs, input, source } = sources.prepare(access, mid);
         const { transcriptVer: transcript, sourcesHash: sourcesVersion } = input;
@@ -248,14 +300,14 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
     }
 
     const api: typeof analysis.api & InsightsReader & Pick<InsightsStore, 'getMeetingResult' | 'getMeetingObservations' | 'getProcessingState' | 'saveManualCorrection'> & {
-        access: typeof access; saveMeetingResult: typeof saveMeetingResult; extractContext: typeof extractContext;
-        meetingObservationAccess(access: Access): Grant['permission'];
+        access: typeof access; meetingAccess: typeof meetingAccess; saveMeetingResult: typeof saveMeetingResult; extractContext: typeof extractContext;
+        meetingObservationAccess(access: Access): Pick<Permission, 'issues' | 'titles'>;
         prepare(p: MeetingKey): Reply<ReturnType<InsightSources['prepare']>>;
     } = {
-        ...analysis.api, access, saveMeetingResult, extractContext,
+        ...analysis.api, access, meetingAccess, saveMeetingResult, extractContext,
         prepare: p => run(p.mid, async () => {
             ensure(!p.signal.aborted, 'cancelled');
-            ensure(authorize(p.access), 'denied');
+            ensure((!p.access.mid || p.access.mid === p.mid) && authorize(p.access), 'denied');
             return { ok: true, value: sources.prepare(p.access, p.mid) };
         }),
         saveManualCorrection: (p: Edit) => run(p.mid, s => {
@@ -269,7 +321,8 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         getMeetingObservations: p => run(p.mid, s => s.getMeetingObservations(p)),
         meetingObservationAccess(access) {
             ensure(authorize(access), 'denied');
-            return grants.get(access.ticket)!.permission;
+            const grant = grants.get(access.ticket)!;
+            return grant.view ?? grant.permission;
         },
         getProcessingState: p => run(p.mid, s => s.getProcessingState(p)),
     };
@@ -295,7 +348,10 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         busy: (mid: string) => jobs.has(mid),
         invalidate: (mid: string) => sources.invalidate(mid),
         cancelAnalysis: analysis.cancel,
-        registerReader(next?: LocalIssueReader) { analysis.cancel(); grants.clear(); reader = next; },
+        registerReader(next?: LocalIssueReader) {
+            for (const [id, grant] of grants) if (grant.analytics) grants.delete(id);
+            reader = next;
+        },
         terminate() { terminate.abort(); },
         async close() { await queue; if (store) await lifecycle.deactivate(); },
     };

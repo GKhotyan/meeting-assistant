@@ -1,5 +1,7 @@
+import { profileVersion } from '../core/llm-selection';
 import { filesystemCapacity } from '../core/recording/space';
 import { parseConnection } from '../plugins/jira';
+import { jiraCardAccess } from './jira-card-access';
 import { createInsightContext } from './issue-insights-context';
 import { manualExtraction } from './issue-insights-manual';
 import { createInsightsHost } from './issue-insights-host';
@@ -83,6 +85,7 @@ export function composeServices(controller: Controller, options: {
         new OpenAIProvider(() => !!ai.key('openai'), options.aiFetch, llmUsage.record),
         new ZaiProvider(() => !!ai.key('zai'), options.aiFetch, llmUsage.record),
     ], () => compatibleModels.profiles().map(profile => new OpenAICompatibleProvider(profile, options.aiFetch, llmUsage.record)));
+    controller.profileVersion = id => profileVersion(llm.get(id));
     const imageAnalysis = createPluginImageAnalysis(ai, llm, work.stopping);
     const aiScreenIssueKeys = createAiScreenIssueKeysV1(storage);
     const transcriptions = new Transcriptions(controller, stt, 'deepgram', controller.events, work);
@@ -157,10 +160,12 @@ export function composeServices(controller: Controller, options: {
         readScopedValue: key => storage.read(['plugins', 'jira', key + '.json']),
         jiraFetch: options.jiraFetch ?? fetch,
     });
+    const cards = jiraCardAccess(storage);
+    const recordedModel = (mid: string) => controller.getSession(mid)?.issueInsightsModel;
     const insights = createInsightsHost({
         meetings: controller, schedules: options.schedules ?? (() => []), work, deleting,
-        models: { ai, llm, usage: llmUsage },
-        active, context: createInsightContext(storage, active, () => {
+        models: { ai, llm, usage: llmUsage, recordedModel },
+        active, context: createInsightContext(storage, cards.read, active, () => {
             const saved = parseConnection(jira.connection.get());
             if (saved) return { baseUrl: saved.baseUrl, email: saved.email };
         }, mid => additional?.read(mid, 'insights'), mid => additional?.meetingProof(mid)),
@@ -179,8 +184,8 @@ export function composeServices(controller: Controller, options: {
         };
     }
     const plugins: PluginManager = new PluginManager(controller.root, createBuiltInPlugins(options.jiraFetch, onPluginActivity, analyticsPorts, { ...insights.lifecycle,
-        ...manualExtraction(insights.api, jira.projectId, ai, llm, mid => !!transcriptions.get(mid).transcript) }, {
-            reader: projectReader, credentialTag: jiraCredentialTag,
+        ...manualExtraction(insights.api, jira.projectId, ai, llm, mid => !!transcriptions.get(mid).transcript, recordedModel) }, {
+            reader: projectReader, credentialTag: jiraCredentialTag, checkCards: cards.begin,
             register(service) { insights.cancelAnalysis(); additional = service; },
             verify(mid) {
                 if (deleting.has(mid)) throw Error('Meeting deletion in progress');

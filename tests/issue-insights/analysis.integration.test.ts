@@ -17,10 +17,14 @@ function update(path: string, change: (data: any) => void) {
     writeFileSync(path, JSON.stringify(data));
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, issueInsightsModel?: object) {
     const root = temp(t);
     const files = archive(root);
     const { project, mids: [mid], dirs, jira } = files;
+    if (issueInsightsModel) update(join(dirs[0], 'session.json'), data => {
+        data.issueInsightsModel = issueInsightsModel;
+        data.summaryModel = { provider: 'openai', model: 'gpt-5', effort: 'high' };
+    });
     jira.rows.push({ ...issue(2), key: 'PIM-2' });
     const calls: any[] = [];
     const mock = {
@@ -301,4 +305,27 @@ sqliteTest('manual routes expose a scoped preview and reject stale reviews, extr
     await plugins.setEnabled('issue-insights', false);
     await assert.rejects(route('start', command), /disabled/);
     assert.equal(calls.length, 0);
+});
+
+sqliteTest('recorded Insights destination survives global edits, never falls back and permits a reviewed override', async t => {
+    const recorded = { provider: 'zai', model: 'glm-5.3-flash', effort: 'low' };
+    const { api, key, services, calls, command } = await setup(t, recorded);
+    const { ai } = services;
+    assert.equal((await api.previewAnalysis(key)).ok, false);
+    ai.save({ provider: 'zai', model: 'glm-5.4', apiKey: 'zai-secret', activate: false });
+    const reviewed = await command();
+    ai.remove('zai');
+    assert.equal((await api.startAnalysis(reviewed)).ok, false);
+    assert.equal((await api.previewAnalysis(key)).ok, false);
+    const explicit = { ...key, selection: { provider: 'openai', model: 'gpt-4.1' } };
+    assert.equal((await ok(api.previewAnalysis(explicit))).destination.model, 'gpt-4.1');
+    assert.equal(calls.length, 0);
+    ai.save({ provider: 'zai', model: 'glm-4.7', apiKey: 'new-secret', activate: false });
+    const next = await command();
+    assert.equal((await api.startAnalysis({ ...next, selection: recorded })).ok, false);
+    await ok(api.startAnalysis(next));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].model, recorded.model);
+    assert.equal(calls[0].reasoning_effort, recorded.effort);
+    assert.equal(ai.metadata().provider, 'openai');
 });

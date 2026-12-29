@@ -193,7 +193,7 @@ async function access(run: Run, ids: string[], restored: Set<string>) {
         const absent = new Set(denied);
         for (const id of batch) {
             if (confirmed.has(id) || absent.has(id)) continue;
-            // A missing ID is not a revocation. Keep that ID closed if the direct check cannot resolve it.
+            // A missing ID requires a direct check. Transport failures leave prior evidence unchanged.
             try {
                 const direct = await run.read(() => session.issuesBatch([id], signal, 'individual'));
                 const issue = direct.issues[0];
@@ -202,7 +202,8 @@ async function access(run: Run, ids: string[], restored: Set<string>) {
                     run.restrict([id]);
                 else incomplete();
             } catch (error) {
-                if (!response.issueErrors.includes(id)) run.restrict([id]);
+                if (error instanceof JiraReadError && error.code === 'invalid-response' && !response.issueErrors.includes(id))
+                    run.restrict([id]);
                 throw error;
             }
         }

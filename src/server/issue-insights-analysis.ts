@@ -1,3 +1,5 @@
+import { resolveModel } from '../core/llm-selection';
+import type { ModelSelection } from '../core/meetings/types';
 import { randomUUID } from 'node:crypto';
 import { llmForm } from '../core/summary/destination';
 import { untilCancelled, type WorkLifecycle } from '../core/work-lifecycle';
@@ -13,40 +15,34 @@ import { ProviderError } from '../providers/errors';
 import type { LLMProviders, ReportedUsage } from '../providers/llm/types';
 import { observationPacket } from './issue-insights-packet';
 
-export type AnalysisServices = { ai: AISettings; llm: LLMProviders; usage: LLMUsage };
+export type AnalysisServices = { ai: AISettings; llm: LLMProviders; usage: LLMUsage; recordedModel?(mid: string): ModelSelection | undefined };
 type Options = AnalysisServices & {
     work: WorkLifecycle;
     context(p: MeetingKey): MeetingContext;
     check(p: MeetingKey, c: MeetingContext): string;
     run<T>(mid: string, fn: (s: InsightsStore) => Reply<T>): Reply<T>;
 };
-type Selection = { provider: string; model?: string; effort?: string };
-type Preview = MeetingKey & { selection?: Selection; force?: boolean };
+type Preview = MeetingKey & { selection?: ModelSelection; force?: boolean };
 type Start = Preview & { formVersion: string };
 type Outcome = Parameters<LLMUsage['recordInsights']>[3]['outcome'];
 type Result = { action: 'reuse' | 'inserted' | 'replaced' | 'existing'; saved: ResultMeta };
 
-export function createAnalysis({ ai, llm, usage, work, context, check, run }: Options) {
+export function createAnalysis({ ai, llm, usage, recordedModel, work, context, check, run }: Options) {
     let generation = 0;
     const running = new Map<string, AbortController>();
     const writes = new Map<string, (a: Access, mid: string) => { ids: string[]; input: Input }>();
 
-    function target(selection?: Selection) {
+    function target(mid: string, selection?: ModelSelection) {
         const settings = ai.metadata();
-        const id = selection?.provider ?? settings.provider;
-        const prefs = settings.providers[id];
-        ensure(prefs?.configured, 'missing');
-        const provider = llm.get(id);
-        const model = selection?.model ?? prefs.model;
-        const effort = selection?.effort ?? (selection?.model ? 'default' : prefs.effort);
-        const bound = provider.destination?.model;
-        ensure(provider.destination && (bound !== undefined ? bound === model :
-            typeof model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(model)));
-        const policy = (() => {
-            try { return provider.describe(model, effort); }
+        const recorded = recordedModel?.(mid);
+        const id = selection?.provider ?? recorded?.provider ?? settings.provider;
+        ensure(settings.providers[id]?.configured, 'missing');
+        const { provider, model, effort, policy } = (() => {
+            try { return resolveModel(settings, llm, recorded, selection); }
             catch { throw new StorageError('invalid'); }
         })();
-        ensure(policy.reasoningEfforts.includes(effort));
+        ensure(provider.destination && (provider.destination.model !== undefined ||
+            /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(model)));
         const apiKey = ai.key(id) || undefined;
         const format = provider.supportsJsonOutput?.(model) ? 'json' as const : undefined;
         return { provider, model, apiKey, effort, policy, format };
@@ -56,7 +52,7 @@ export function createAnalysis({ ai, llm, usage, work, context, check, run }: Op
         const { mid, access, force = false } = p;
         ensure(typeof force === 'boolean');
         const c = context(p);
-        const selected = target(p.selection);
+        const selected = target(mid, p.selection);
         const { provider, model, effort, policy, format } = selected;
         const request = prepareRequest(c, policy);
         const ids = [...request.candidates.values()].map(i => i.candidateIds);
@@ -76,11 +72,11 @@ export function createAnalysis({ ai, llm, usage, work, context, check, run }: Op
         const reusable = previous.saved?.inputHash === fingerprint;
         const guard = { expectedRev: previous.rev, expectedEdit: previous.editRev };
         const form = (t: typeof selected) => llmForm(t.provider, t.model, t.effort, t.apiKey,
-            ['issue-insights', generation, mid, access, c.versions.fingerprint, input, guard, force, t.policy, t.format]);
+            ['issue-insights', generation, mid, access, p.selection, c.versions.fingerprint, input, guard, force, t.policy, t.format]);
         const reviewed = form(selected);
         function verify() {
             check(p, c);
-            try { ensure(form(target(p.selection)).formVersion === reviewed.formVersion, 'stale'); }
+            try { ensure(form(target(mid, p.selection)).formVersion === reviewed.formVersion, 'stale'); }
             catch { throw new StorageError('stale'); }
         }
         const preview = {
@@ -118,8 +114,7 @@ export function createAnalysis({ ai, llm, usage, work, context, check, run }: Op
         if (preview.reusable && !force) return { ok: true, value: { action: 'reuse', saved: state.value.saved! } };
         const run = randomUUID();
         const { provider, model, apiKey, effort, format } = selected;
-        const meetingIds = [...request.candidates.values()].flatMap(i => i.additional ? [i.additional.id] :
-            i.jira.flatMap(detail => detail.identity && i.candidateIds.includes(detail.identity.id) ? [detail.identity.id] : []));
+        const meetingIds = [...request.candidates.values()].flatMap(i => i.candidateIds);
         writes.set(run, (a, id) => {
             ensure(mid === id && a.ticket === access.ticket, 'denied');
             verify();

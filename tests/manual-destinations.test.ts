@@ -142,8 +142,8 @@ for (const regenerate of [false,true]) {
                     endpoint = 'https://replacement.invalid/api/chat/completions'; break;
                 case 'model': services.compatibleModels.save(f.id,{...profile,model:'new'}); break;
                 case 'key': services.compatibleModels.save(f.id,{...profile,apiKey:'rotated'}); break;
-                case 'schedule model': rules[0].summaryModel = {provider:'openai',model:'gpt-5'}; endpoint = cloud; break;
-                case 'effort': rules[0].summaryModel!.effort = 'high'; endpoint = cloud; break;
+                case 'schedule model': rules[0].summaryModel = {provider:'openai',model:'gpt-5'}; rules[0].revision = 'edited'; break;
+                case 'effort': rules[0].summaryModel!.effort = 'high'; rules[0].revision = 'edited'; break;
                 case 'prompt': rules[0].summaryPrompt = 'Another instruction'; break;
                 case 'revision': rules[0].revision = 'different'; break;
                 case 'unlink': rules.pop(); break;
@@ -164,7 +164,11 @@ for (const regenerate of [false,true]) {
             const input = JSON.parse(calls[0].body);
             assert.equal(input.model,fresh.destination.model);
             assert.ok(input.messages[0].content.includes(fresh.instructions.prompt));
-            if (change === 'effort') assert.equal(input.reasoning_effort,'high');
+            // A schedule edit invalidates review but cannot redirect an existing recording.
+            if (change === 'effort' || change === 'schedule model') {
+                assert.equal(input.reasoning_effort, undefined);
+                assert.equal(input.model, profile.model);
+            }
             assert.ok(calls[0].body.includes(change === 'transcript'?'Updated':'Original'));
             assert.doesNotMatch(readFileSync(path,'utf8'),/formVersion|office-secret|cloud-secret/);
         });

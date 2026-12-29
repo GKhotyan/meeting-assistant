@@ -598,7 +598,7 @@ function editSchedule(rule) {
   $("schedule-time").value = rule?.time || "10:00";
   $("schedule-zone").value = rule?.timeZone || "Europe/Moscow";
   $("schedule-mode").value = rule?.recordingMode || "video";
-  SummaryInstructions.reset(rule?.summaryPrompt || "", rule?.summaryModel);
+  SummaryInstructions.reset(rule?.summaryPrompt || "", rule?.summaryModel, rule?.issueInsightsModel);
   ScheduleAutomation.reset(rule?.automation);
   scheduleJira.reset(rule);
   void ScheduleAutomation.refresh();

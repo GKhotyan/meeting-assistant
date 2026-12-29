@@ -71,8 +71,16 @@ export function validateCommand(c: Command) {
     const { p } = c;
     if ('access' in p) {
         const a = p.access;
-        exact(a, 'scope ticket accessRev bindingRev snapshotRev criteriaRev activation checkedMs');
-        ensure(ms(a.checkedMs) && [a.ticket, a.accessRev, a.bindingRev, a.snapshotRev, a.activation].every(id) && text(a.criteriaRev, 512));
+        ensure(ms(a.checkedMs) && [a.ticket, a.bindingRev, a.activation].every(id));
+        if (a.mid !== undefined) {
+            exact(a, 'scope ticket bindingRev activation checkedMs mid');
+            ensure('mid' in p && a.mid === p.mid && ['getProcessingState', 'getMeetingObservations',
+                'beginAttempt', 'saveMeetingResult'].includes(c.op), 'denied');
+            if ('input' in p) ensure(p.input.profile.extractor.startsWith('issue-llm-'), 'denied');
+        } else {
+            exact(a, 'scope ticket accessRev bindingRev snapshotRev criteriaRev activation checkedMs');
+            ensure(id(a.accessRev) && id(a.snapshotRev) && text(a.criteriaRev, 512));
+        }
     }
     if ('access' in p || 'scope' in p) {
         const s = 'access' in p ? p.access.scope : p.scope;

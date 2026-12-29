@@ -84,7 +84,7 @@ export function renderObservations(container, { limited, groups }) {
   if (limited) {
     const notice = groups.length ? 'Some saved observations are hidden.' :
       'Observations were saved, but none can be shown yet.';
-    container.append(node('p', notice + ' The related issues may be missing from Jira Analytics, access may be restricted, or links may need review. Check Jira Analytics, then select Refresh here.', 'muted'));
+    container.append(node('p', notice + ' Use Fetch issues on the Jira tab to confirm access, then select Refresh here. Restricted issues and links awaiting review stay hidden.', 'muted'));
   } else if (!groups.length) container.append(node('p', 'No issue insights were found in this meeting.', 'muted'));
   container.append(...sections);
 }

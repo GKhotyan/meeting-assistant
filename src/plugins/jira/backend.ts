@@ -13,7 +13,7 @@ const metadata = (config?: JiraCloudConnection) => ({
 
 export function createJira(transport: typeof fetch = fetch, onActivity?: (id: string, busy: boolean) => void, ports?: AdditionalPorts): Plugin {
     const additional = ports && additionalIssues(ports, transport);
-    const issues = createMeetingIssues(transport, onActivity, additional?.meetingProof);
+    const issues = createMeetingIssues(transport, onActivity, additional?.meetingProof, ports?.checkCards);
     const updates = createIssueUpdates(issues, transport, onActivity);
     return {
         manifest,

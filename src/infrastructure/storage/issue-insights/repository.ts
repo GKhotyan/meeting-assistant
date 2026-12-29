@@ -127,6 +127,16 @@ export class Repository {
         ensure(state.latest?.status !== 'running', 'conflict');
         ensure(freshness(input, ctx.current ?? null, false).state === 'current', 'stale');
         if (!p.force && state.saved?.inputHash === hash) return { action: 'reuse', saved: state.saved };
+        // Before dispatch, require coverage of both original and corrected links.
+        // An empty model response is still valid when the same issues were considered.
+        if (state.saved && ctx.writeIds) {
+            const candidates = new Set(ctx.writeIds);
+            const prior = this.db.prepare(`SELECT issue_id, json_extract(original_link,'$.issueId') original
+                FROM mention WHERE sid=? AND mid=?`).all(...key);
+            for (const { issue_id, original } of prior)
+                ensure((!issue_id || candidates.has(String(issue_id))) &&
+                    (!original || candidates.has(String(original))), 'incomplete');
+        }
         this.db.prepare(`INSERT INTO attempt(sid,mid,run,input_hash,transcript_ver,profile_hash,base_edit,started_ms,status)
             VALUES(?,?,?,?,?,?,?,?,'running')`).run(...key, run, hash, input.transcriptVer, profileHash(input), state.editRev, ctx.now);
         this.advance(key);
@@ -153,9 +163,8 @@ export class Repository {
         ensure(ctx.source, 'stale');
         const packet = normalize(p.packet, transcriptVer, ctx.source);
         const allowed = new Set(ctx.issueIds);
-        // Only the new packet may use meeting-specific Delivery identities.
-        // Never extend read or manual correction permissions.
-        requireAccess(packet, [], new Set([...allowed, ...ctx.writeIds ?? []]));
+        // A model result can only link to candidates in its reviewed request.
+        requireAccess(packet, [], ctx.writeIds ? new Set(ctx.writeIds) : allowed);
         const outputHash = digest('output', packet);
         return transaction(this.db, () => {
             const sid = this.scope(access.scope).sid;

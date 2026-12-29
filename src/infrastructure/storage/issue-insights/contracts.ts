@@ -5,9 +5,11 @@ export type Scope = {
     localProject: Id; site: string; jiraProject: Id; connectionId: Hash; scopeRev: Id
 }
 export type Access = {
-    scope: Scope; ticket: Id; accessRev: Id; bindingRev: Id; snapshotRev: Id
-    criteriaRev: string; activation: Id; checkedMs: Ms
-}
+    scope: Scope; ticket: Id; activation: Id; checkedMs: Ms; bindingRev: Id
+} & (
+    | { mid: Id; accessRev?: never; snapshotRev?: never; criteriaRev?: never }
+    | { mid?: never; accessRev: Id; snapshotRev: Id; criteriaRev: string }
+)
 export type Op = { access: Access; signal: AbortSignal }
 export type MeetingKey = Op & { mid: Id }
 export type IssueKey = Op & { issueId: Id }
@@ -133,7 +135,7 @@ export type Coverage = {
     eligibleMeetings: number | null; processedMeetings: number | null
 }
 export type Page<T> = { items: readonly T[]; next: string | null; coverage: Coverage }
-export type ErrorCode = 'invalid' | 'missing' | 'unsupported' | 'disabled' | 'denied' | 'stale' |
+export type ErrorCode = 'incomplete' | 'invalid' | 'missing' | 'unsupported' | 'disabled' | 'denied' | 'stale' |
     'cursor' | 'conflict' | 'busy' | 'cancelled' | 'too-large' | 'space' | 'corrupt' | 'io' |
     'uncertain' | 'read-only' | 'stopping'
 export type Reply<T> = Promise<{ ok: true; value: T } | { ok: false; code: ErrorCode }>

@@ -32,6 +32,8 @@ export type AdditionalReader = {
     read(mid: string, consumer: 'summary' | 'insights'): AdditionalSnapshot | undefined;
 };
 export type AdditionalPorts = {
+    checkCards?(scope: Scope, keys: string[], prior: Record<string, string>):
+        (confirmed: Record<string, string>, denied: Set<string>) => void;
     reader: JiraProjectReader;
     credentialTag(session: JiraProjectSession): string;
     register(service?: AdditionalReader): void;

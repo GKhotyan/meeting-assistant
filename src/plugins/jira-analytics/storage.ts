@@ -207,6 +207,24 @@ export function readBinding(maProjectId: string, read: () => unknown) {
     });
 }
 
+function readRecord<T extends { identity: Identity }>(identity: Identity, records: AnalyticsRecords,
+    key: 'prefs' | 'state', validate: (value: T) => void) {
+    return verified(key === 'prefs' ? 'invalid-preferences' : 'invalid-state', () => {
+        const value = records.read(key) as T | undefined;
+        if (value !== undefined) {
+            validateIdentity(value.identity);
+            check(same(value.identity, identity));
+            validate(value);
+        }
+        return value;
+    });
+}
+
+// Revocations remain relevant without a current binding or an active chart.
+export function readRestrictions(identity: Identity, records: AnalyticsRecords) {
+    return readRecord(identity, records, 'state', validateState);
+}
+
 export type Admission = (phase: 'start' | 'publish' | 'return') => void;
 
 /** Small, single-writer operations. A marker must be durable before any external access check. */
@@ -229,26 +247,18 @@ export class AnalyticsStorage {
         const previous = this.binding();
         check(previous?.revision === expected, 'stale');
         const b: Binding = { ...input, ...this.identity, schemaVersion: 1, revision: crypto.randomUUID(),
-            scopeRevision: previous && same(previous, this.identity) ? previous.scopeRevision : crypto.randomUUID() };
+            scopeRevision: previous && same(previous, this.identity) ? previous.scopeRevision :
+                // First activation shares the pre-existing linked meeting archive.
+                // Returning to a different binding must still rotate the Analytics grant.
+                !previous && input.source === 'linked' ? input.linkedRevision! : crypto.randomUUID() };
         verified('invalid-binding', () => validateBinding(b));
         this.assertCurrent('start');
         this.records.write('binding', b);
         return b;
     }
-    private read<T extends { identity: Identity }>(key: 'prefs' | 'state', validate: (value: T) => void) {
-        return verified(key === 'prefs' ? 'invalid-preferences' : 'invalid-state', () => {
-            const value = this.records.read(key) as T | undefined;
-            if (value !== undefined) {
-                validateIdentity(value.identity);
-                check(same(value.identity, this.identity));
-                validate(value);
-            }
-            return value;
-        });
-    }
     preferences() {
         this.activeBinding();
-        return this.read('prefs', validatePreferences);
+        return readRecord(this.identity, this.records, 'prefs', validatePreferences);
     }
     savePreferences(input: Preferences, expected?: string) {
         check(this.preferences()?.revision === expected, 'stale');
@@ -261,7 +271,7 @@ export class AnalyticsStorage {
     }
     state() {
         this.activeBinding();
-        return this.read('state', validateState);
+        return readRestrictions(this.identity, this.records);
     }
     private persist(s: AccessState) {
         s.revision = crypto.randomUUID();
@@ -285,14 +295,14 @@ export class AnalyticsStorage {
     begin(runId: string, repairDamagedState = false, startedMs = Date.now()) {
         const { scopeRevision, revision } = this.activeBinding();
         let old;
-        try { old = this.read('state', validateState); }
+        try { old = readRestrictions(this.identity, this.records); }
         catch (error) {
             if (!repairDamagedState || !(error instanceof AnalyticsError && error.code === 'invalid-state')) throw error;
         }
         check(token(runId) && old?.attempt.runId !== runId, 'stale');
         // A missing state, an interrupted check or returning to an old binding cannot authorize old bytes.
         const grant = old && !old.checking && old.scopeRevision === scopeRevision ? old.grant : crypto.randomUUID();
-        const preferencesRevision = this.read('prefs', validatePreferences)?.revision;
+        const preferencesRevision = readRecord(this.identity, this.records, 'prefs', validatePreferences)?.revision;
         const started = this.persist({ schemaVersion: 1, identity: this.identity, scopeRevision, revision: '',
             grant, checking: true,
             restricted: old?.restricted ?? false, denied: old?.denied ?? [],
@@ -302,14 +312,14 @@ export class AnalyticsStorage {
     }
     context(phase: Parameters<Admission>[0], runId?: string) {
         const binding = this.activeBinding(phase);
-        const preferences = this.read('prefs', validatePreferences);
-        const state = runId === undefined ? this.read('state', validateState) : this.current(runId, binding);
+        const preferences = readRecord(this.identity, this.records, 'prefs', validatePreferences);
+        const state = runId === undefined ? readRestrictions(this.identity, this.records) : this.current(runId, binding);
         if (runId !== undefined) check(this.live?.preferencesRevision === preferences?.revision, 'stale');
         return { binding, preferences, state };
     }
     private current(runId: string, binding = this.activeBinding()) {
         check(this.live?.runId === runId && this.live.bindingRevision === binding.revision, 'stale');
-        const s = this.read('state', validateState);
+        const s = readRestrictions(this.identity, this.records);
         check(s && s.scopeRevision === binding.scopeRevision &&
             s.attempt.runId === runId && s.attempt.status === 'running', 'stale');
         return s;
