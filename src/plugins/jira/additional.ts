@@ -21,7 +21,8 @@ type Attempt = {
     origin: Slot; status: 'Fetching' | 'Completed' | 'Partial' | 'Failed'; requestedAt: string;
     scopeVersion: string; configurationVersion: string; id: string; error?: string;
 };
-type RecordV1 = { schemaVersion: 1; meetingId: string; selected?: Slot; deniedSnapshots?: string[]; start?: AdditionalSnapshot; manual?: AdditionalSnapshot; attempt?: Attempt };
+type SavedFilter = { config: Selection; seal: string };
+type RecordV1 = { schemaVersion: 1; meetingId: string; selected?: Slot; startFilter?: SavedFilter; manualFilter?: SavedFilter; deniedSnapshots?: string[]; start?: AdditionalSnapshot; manual?: AdditionalSnapshot; attempt?: Attempt };
 export type MeetingProof = {
     scope: Scope;
     seal(value: unknown): string;
@@ -114,11 +115,22 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
             count: s.issues.length, status: s.status, reasons: s.reasons, receivedAt: s.receivedAt,
             mode: s.mode, fingerprint: s.fingerprint, summary: s.summary, insights: s.insights,
         });
+        function savedFilter(slot: Slot, filter?: SavedFilter) {
+            if (filter?.config?.scopeVersion === target.scope.scopeVersion &&
+                filter.seal === sign(target.key, ['filter', mid, meeting!.createdAt, slot, filter.config]))
+                return filter.config;
+        }
         const interrupted = attempt?.status === 'Fetching' && !running.has(mid);
         const view = {
             ...target.scope, formVersion, projectForm: target.formVersion, selected, start: describe(start), manual: describe(manual),
             status: running.has(mid) ? 'Fetching' : interrupted ? 'Failed' : attempt?.status ?? 'Ready',
             error: interrupted ? 'Interrupted. No automatic retry.' : attempt?.error,
+            issues: result && !record.deniedSnapshots?.includes(result.fingerprint) ? result.issues.map(issue => ({
+                key: issue.key, summary: issue.summary, status: issue.status, description: issue.description,
+                url: target.scope.site + '/browse/' + issue.key,
+            })) : [],
+            startFilter: savedFilter('start', record.startFilter),
+            manualFilter: savedFilter('manual', record.manualFilter),
             canFetch: terminal(meeting.status) && !running.has(mid),
         };
         return { target, record, view, meeting, result };
@@ -165,7 +177,9 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
         const signal = AbortSignal.any(deadlines);
         const attempt: Attempt = { origin, status: 'Fetching', id: randomUUID(), requestedAt: now(),
             scopeVersion: target.scope.scopeVersion, configurationVersion: hash(config) };
-        const pending = { ...record, attempt };
+        const filter = { config, seal: sign(target.key, ['filter', mid, meeting.createdAt, origin, config]) };
+        const previous = origin === 'start' ? { ...record, startFilter: filter } : record;
+        const pending = { ...previous, attempt };
         function guard() {
             signal.throwIfAborted();
             target.session.assertCurrent();
@@ -194,6 +208,8 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
             guard();
             const requestedAt = now();
             const data = await collect(transport, target.connection, target.link, config, signal, guard);
+            if (origin === 'manual' && record.manual && data.reasons.includes('incomplete page'))
+                throw new PluginRouteConflict('Could not load all additional issues. The previous list was kept.');
             const content = { schemaVersion: 1 as const, meetingId: mid, meetingCreatedAt: meeting.createdAt, origin,
                 ...target.scope, meetingStartedAt, mode: config.mode, configurationVersion: attempt.configurationVersion,
                 summary: config.summary, insights: config.insights, requestedAt, receivedAt: now(), ...data };
@@ -201,7 +217,8 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
             const snapshot: AdditionalSnapshot = { ...content, fingerprint, seal: sign(target.key, ['snapshot', fingerprint]) };
             guard();
             requireValue(load(mid).attempt?.id === attempt.id);
-            await publish({ ...record, [origin]: snapshot, selected: origin, attempt: { ...attempt, status: data.status } }, () => {
+            await publish({ ...previous, [origin]: snapshot, selected: origin,
+                ...(origin === 'manual' && { manualFilter: filter }), attempt: { ...attempt, status: data.status } }, () => {
                 guard();
                 requireValue(hash(load(mid)) === hash(pending));
             });
@@ -211,7 +228,7 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
             if (load(mid).attempt?.id === attempt.id) {
                 const denied = error instanceof AdditionalAccessDenied
                     ? { deniedSnapshots: [record.start, record.manual].flatMap(s => s ? [s.fingerprint] : []) } : {};
-                await publish({ ...record, ...denied, attempt: { ...attempt, status: 'Failed', error: message } },
+                await publish({ ...previous, ...denied, attempt: { ...attempt, status: 'Failed', error: message } },
                     () => requireValue(hash(load(mid)) === hash(pending)));
             }
             throw new PluginRouteConflict(message);
@@ -276,9 +293,13 @@ export function additionalIssues(ports: AdditionalPorts, transport: typeof fetch
                 const project = await session.project(signal);
                 requireValue(project.key === link.key);
                 const types = await session.statuses(signal);
-                const statuses = new Map<string, string>();
-                for (const type of types) for (const { id, name } of type.statuses) statuses.set(id, name);
-                return { statuses: [...statuses].map(([id, name]) => ({ id, name })) };
+                const statuses = new Map<string, { id: string; name: string; issueTypes: string[] }>();
+                for (const type of types) for (const { id, name } of type.statuses) {
+                    const status = statuses.get(id) ?? { id, name, issueTypes: [] };
+                    if (!status.issueTypes.includes(type.name)) status.issueTypes.push(type.name);
+                    statuses.set(id, status);
+                }
+                return { statuses: [...statuses.values()] };
             }
             requireValue(action === 'check');
             const value = selection(config, scope.scopeVersion, connection);

@@ -543,10 +543,11 @@ function scheduleDate(value, zone) {
 }
 const scheduleJira = (() => {
   const enabled = $("schedule-jira-enabled"), element = $("schedule-jira-fields"), project = $("schedule-project");
-  let request, read, saved, available;
-  async function render(projectId, config) {
+  let request, form, saved, available, savedProject, renderedProject;
+  async function render(projectId, config, loadStatuses = false) {
     request?.abort();
-    read = undefined;
+    form = undefined;
+    renderedProject = projectId;
     const active = available = PluginUI.isActive("jira");
     $("schedule-jira").hidden = !active && !saved;
     element.hidden = !enabled.checked;
@@ -562,28 +563,38 @@ const scheduleJira = (() => {
     try {
       const { mountSchedule } = await import("/plugins/jira.js");
       if (signal.aborted) return;
-      const value = await mountSchedule({ element, api, signal, projectId, saved: config });
-      if (!signal.aborted) read = value;
+      const value = await mountSchedule({ element, api, signal, projectId, saved: config, loadStatuses });
+      if (!signal.aborted) form = value;
     } catch (error) {
       if (!signal.aborted) element.textContent = error.message;
     }
   }
-  enabled.addEventListener("change", () => void render(project.value));
-  project.addEventListener("change", () => void render(project.value));
+  enabled.addEventListener("change", () => {
+    element.hidden = !enabled.checked;
+    if (!enabled.checked) {
+      if (!form) request?.abort();
+      return;
+    }
+    if (form && project.value === renderedProject && available === PluginUI.isActive("jira")) void form.loadStatuses(true);
+    else void render(project.value, project.value === savedProject ? saved : undefined, true);
+  });
+  project.addEventListener("change", () => void render(project.value, undefined, true));
   window.addEventListener("plugins-changed", () => {
     if (!$("schedule-form").hidden && available !== PluginUI.isActive("jira"))
-      void render(project.value, saved);
+      void render(project.value, project.value === savedProject ? saved : undefined);
   });
   return {
     reset(rule) {
       saved = rule?.jiraAdditional;
+      savedProject = rule?.projectId;
       enabled.checked = !!saved?.enabled;
       void render(rule?.projectId, saved);
     },
     payload() {
       if (!enabled.checked) return saved ? { jiraAdditional: null } : {};
-      if (!read) throw Error("Review the Jira project and filter before saving.");
-      return { jiraAdditional: read() };
+      if (!available && saved && project.value === savedProject) return {};
+      if (!form) throw Error("Review the Jira project and filter before saving.");
+      return { jiraAdditional: form.value() };
     },
   };
 })();

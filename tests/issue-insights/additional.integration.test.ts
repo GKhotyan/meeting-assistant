@@ -100,7 +100,9 @@ test('recording captures the launch configuration once, manual selection cannot 
     worker.emit('message', { type: 'done' });
     worker.emit('exit', 0);
     const state = await manual(undefined, id);
+    assert.deepEqual(state.startFilter, config);
     assert.equal(state.start.count, 28);
+    assert.equal(state.issues.length, 28);
     assert.equal(state.start.status, 'Completed');
     const searches = jira.calls.filter(c => c.path === 'search/jql');
     assert.equal(searches.length, 2);
@@ -113,6 +115,8 @@ test('recording captures the launch configuration once, manual selection cannot 
     assert.equal(fresh.start.fingerprint, state.start.fingerprint);
     assert.equal(fresh.manual.count, 1);
     assert.equal(fresh.selected, 'manual');
+    assert.deepEqual(fresh.manualFilter, config);
+    assert.deepEqual(fresh.issues.map((issue: { key: string }) => issue.key), ['PIM-1']);
     await manual({ action: 'select', selected: 'start', formVersion: fresh.formVersion }, id);
     assert.deepEqual(await plugins.beforeSummaryGeneration(id), before);
 });

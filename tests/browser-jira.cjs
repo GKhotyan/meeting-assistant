@@ -284,10 +284,14 @@ async function run() {
     await jiraTab.waitFor();
     const fetchButton = page.getByRole('button', { name: 'Fetch issues' });
     await fetchButton.waitFor();
-    const source = page.getByRole('combobox', { name: 'Issue source' });
-    await source.waitFor();
-    assert.deepEqual(await source.locator('option').allTextContents(), ['Screen OCR', 'AI Screen Analysis']);
-    assert.equal(await source.inputValue(), 'screen-ocr');
+    const row = (name, target = page) => target.locator('.jira-source-rows > div').filter({ has: target.getByText(name, { exact: true }) });
+    async function fetchSource(target, name) {
+      await target.locator('.jira-fetch-actions').getByRole('button', { name: 'Settings', exact: true }).click();
+      await target.getByText('Issue references', { exact: true }).click();
+      await target.getByRole('button', { name: 'Fetch from ' + name, exact: true }).click();
+    }
+    await row('Screen OCR').getByText('2 issues detected').waitFor();
+    await row('Screen analysis').getByText('1 issue detected').waitFor();
     assert.equal(calls.length, 2);
     assert.equal((await request('POST', issues('with-frames'), { keys: ['OTHER-9'] })).status(), 409);
     assert.equal((await request('POST', issues('no-report'), {})).status(), 200);
@@ -297,7 +301,7 @@ async function run() {
     holdIssue = new Promise(resolve => { releaseFirstFetch = resolve; });
     const firstFetchStarted = new Promise(resolve => { issueStarted = resolve; });
     const firstFetchFinished = page.waitForResponse(response => response.request().method() === 'POST' &&
-      response.url().includes('/jira/issue-sources?meetingId=with-frames'));
+      response.url().includes('/jira/fetch-issue-sources?meetingId=with-frames'));
     await fetchButton.click();
     try {
       await firstFetchStarted;
@@ -305,49 +309,29 @@ async function run() {
       assert.equal(await fetchButton.isDisabled(), true);
       await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
       assert.equal((await request('POST', issues('with-frames'), {})).status(), 409);
-      await source.selectOption('ai-screen-analysis');
-      await page.getByText('No Jira issues loaded yet.').waitFor();
+      await row('Screen analysis').getByText('Loading…').waitFor();
     } finally { releaseFirstFetch(); }
     assert.equal((await firstFetchFinished).status(), 200);
-    assert.equal(await source.inputValue(), 'ai-screen-analysis');
-    assert.equal(await page.getByRole('link', { name: 'ABC-1' }).count(), 0);
-    await source.selectOption('screen-ocr');
+    await row('Screen OCR').getByText('1 of 2 issues loaded').waitFor();
+    await row('Screen analysis').getByText('1 issue loaded').waitFor();
     await page.getByText('Checkout', { exact: true }).waitFor();
     await page.getByText('In Progress', { exact: true }).waitFor();
-    await page.getByText('Description', { exact: true }).click();
+    await page.locator('.jira-issues li').filter({ hasText: 'ABC-1' }).getByText('Description', { exact: true }).click();
     await page.getByText('Before <script>x</script>', { exact: true }).waitFor();
-    await page.getByText('Unavailable issues: ABC-2').waitFor();
     assert.equal(await page.getByRole('link', { name: 'ABC-1' }).getAttribute('href'), 'https://team.atlassian.net/browse/ABC-1');
     assert.deepEqual(calls.slice(2).sort(), [
       '/rest/api/3/issue/ABC-1?fields=summary,status,description', '/rest/api/3/issue/ABC-2?fields=summary,status,description',
+      '/rest/api/3/issue/FIX-123?fields=summary,status,description',
     ]);
     await page.reload();
     await page.getByText('Checkout', { exact: true }).waitFor();
-    assert.equal(calls.length, 4, 'reopening uses the saved Jira results');
-    await source.selectOption('ai-screen-analysis');
-    await page.getByText('No Jira issues loaded yet.').waitFor();
-    assert.equal(await page.getByText('Checkout', { exact: true }).count(), 0);
-    const aiFetchStart = calls.length;
-    await fetchButton.click();
     await page.getByRole('link', { name: 'FIX-123' }).waitFor();
-    assert.deepEqual(calls.slice(aiFetchStart), ['/rest/api/3/issue/FIX-123?fields=summary,status,description']);
-    await source.selectOption('screen-ocr');
-    await page.getByRole('link', { name: 'ABC-1' }).waitFor();
-    await page.getByText('Unavailable issues: ABC-2').waitFor();
-    assert.equal(await page.getByRole('link', { name: 'FIX-123' }).count(), 0);
-    await source.selectOption('ai-screen-analysis');
-    await page.getByRole('link', { name: 'FIX-123' }).waitFor();
-    const refreshedSources = page.waitForResponse(response => response.request().method() === 'GET' &&
-      response.url().includes('/jira/issue-sources?meetingId=with-frames'));
-    await refreshedSources;
-    assert.equal(await source.inputValue(), 'ai-screen-analysis');
-    assert.equal(calls.length, aiFetchStart + 1, 'switching sources never fetches Jira issues');
+    assert.equal(calls.length, 5, 'reopening uses the saved results from both sources');
 
     await open('ai-only');
     await jiraTab.waitFor();
-    await source.waitFor();
-    assert.deepEqual(await source.locator('option').allTextContents(), ['AI Screen Analysis']);
-    assert.equal(await source.inputValue(), 'ai-screen-analysis');
+    await row('Screen analysis').getByText('1 issue detected').waitFor();
+    assert.equal(await row('Screen OCR').count(), 0);
     await fetchButton.click();
     await page.getByRole('link', { name: 'FIX-123' }).waitFor();
     assert.deepEqual(analysisRuns, [], 'Jira fetches never rerun screenshot analysis');
@@ -422,11 +406,11 @@ async function run() {
     await editor.goto(url + '/' + jiraLink('with-frames'));
     await editor.getByRole('link', { name: 'ABC-1' }).waitFor();
     description = 'Changed from another tab';
-    const fetched = editor.waitForResponse(response => response.url().includes('/jira/issue-sources?') &&
+    const fetched = editor.waitForResponse(response => response.url().includes('/jira/fetch-issue-sources?') &&
       response.request().method() === 'POST');
-    await editor.getByRole('button', { name: 'Fetch issues', exact: true }).click();
+    await fetchSource(editor, 'screen ocr');
     assert.equal((await fetched).status(), 200);
-    await editor.getByText('Description', { exact: true }).click();
+    await editor.locator('.jira-issues li').filter({ hasText: 'ABC-1' }).getByText('Description', { exact: true }).click();
     await editor.getByText(description, { exact: true }).waitFor();
     await page.bringToFront();
     await update.waitFor();
@@ -448,7 +432,7 @@ async function run() {
 
     await open('daily');
     await page.getByText('No full issue keys found.', { exact: false }).waitFor();
-    assert.equal(await fetchButton.isDisabled(), true);
+    assert.equal(await fetchButton.isVisible(), false);
     assert.equal(calls.length, disabledCalls + 2);
 
     const projectUrl = project => url + '/#project/' + project.id;
@@ -474,8 +458,7 @@ async function run() {
     assert.equal(await projectKey.inputValue(), 'PIM');
     const beforeDaily = calls.length;
     await open('daily');
-    await source.waitFor();
-    assert.equal(await source.inputValue(), 'transcript');
+    await row('Transcript').getByText('1 issue detected').waitFor();
     assert.equal(calls.length, beforeDaily);
     await fetchButton.click();
     await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
@@ -486,17 +469,12 @@ async function run() {
     await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
     assert.deepEqual(calls.slice(beforeDaily), ['/rest/api/3/issue/PIM-4059?fields=summary,status,description,project']);
     saveAiReport('daily');
-    await source.locator('option[value="ai-screen-analysis"]').waitFor({ state: 'attached' });
-    assert.equal(await source.inputValue(), 'transcript');
-    await source.selectOption('ai-screen-analysis');
-    await page.getByText('No Jira issues loaded yet.').waitFor();
-    await source.selectOption('transcript');
+    await row('Screen analysis').getByText('1 issue detected').waitFor();
     await page.getByRole('link', { name: 'PIM-4059' }).waitFor();
     assert.equal(calls.length, beforeDaily + 1);
     await open('with-frames');
     secondIssueAvailable = true;
-    await source.selectOption('screen-ocr');
-    await fetchButton.click();
+    await fetchSource(page, 'screen ocr');
     await page.getByRole('link', { name: 'ABC-2', exact: true }).waitFor();
     const aiSelection = await page.request.put(url + '/api/settings/ai/provider', { data: { provider: profile.id } });
     assert.equal(aiSelection.status(), 200);

@@ -2079,3 +2079,31 @@ footer {
 .model-row label, #schedule-ai label { display: block; min-width: 0; margin: 5px 0 0; font-size: 13px; font-weight: 600; }
 .model-row select, .model-row input { width: 100%; min-width: 0; margin: 4px 0 0; }
 #summary-provider { overflow-wrap: anywhere; }
+
+.jira-additional h3, .jira-meeting h3 { margin: 0 0 8px; }
+.jira-advanced { margin: 0; }
+.jira-advanced select, .jira-status-picker input[type="search"] { max-width: 100%; }
+.jira-consumers { display: grid; gap: 6px; }
+.jira-status-picker summary, .jira-candidates summary { cursor: pointer; }
+.jira-status-picker input[type="search"] { margin-top: 8px; }
+.jira-source-rows { margin: 0; }
+.jira-source-rows > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 5px 0;
+}
+.jira-source-rows dt { font-weight: 600; }
+.jira-source-rows dd { margin: 0; overflow-wrap: anywhere; }
+.jira-source-rows small { display: block; }
+.jira-destination { margin: 8px 0; }
+.jira-destination:empty, .jira-meeting [role="status"]:empty, .jira-additional-fields p:empty { display: none; }
+.jira-fetch-actions { margin-top: 8px; }
+.jira-meeting-settings { max-width: 680px; margin-top: 12px; }
+.jira-meeting h4, .jira-candidates { margin: 16px 0 0; }
+.jira-meeting .jira-issues li { gap: 4px 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.jira-meeting .jira-issues strong { flex: 1 1 14rem; min-width: 0; }
+.jira-issue-origin { flex-basis: 100%; font-size: .8rem; }
+@media (max-width: 480px) {
+  .jira-source-rows > div { grid-template-columns: 1fr; }
+}

@@ -43,6 +43,14 @@ Open a project’s **Overview**, select a period and ask a question such as “W
 
 Overview works from a date-bounded set of summaries. Separate document ingestion and vector search are outside its current scope.
 
+### Jira issues
+
+Enable Jira Cloud and link the local project to Jira. On the meeting's **Jira** tab, review the site and select **Fetch issues**. The tab shows detected references, loaded cards and their sources. **Settings → Issue references** shows the keys and allows a lookup from one source. Opening the tab reads saved data locally. Fetching cards uses Jira and does not start an AI operation.
+
+For a recurring meeting, turn on **Include additional Jira issues** and select statuses. Choose which AI operations may receive details from those candidates. Open **Advanced settings** to use **Custom JQL**. Jira loads this list when the recording starts. Being a candidate or appearing on screen does not establish that an issue was discussed.
+
+For one completed meeting, open **Jira → Settings** and use **Fetch current issues** to load current Jira data. This selects a manual list for that meeting. **Use issues from meeting start** restores the original list when available.
+
 ### Jira Analytics
 
 Jira Analytics shows how long completed Jira Cloud issues spent in selected workflow statuses. The **Cycle Time Scatterplot** and its KPIs work on projects with or without meetings and use no AI provider.
@@ -217,7 +225,7 @@ LLM-based AI Screen Analysis is the primary direction for image analysis. Classi
 ### Add screen and Jira context
 
 1. Record using **Screenshots every 15 seconds**. Enable **AI Screen Analysis**, select an image-capable model and use **Extract Jira issue keys** on the meeting. Review the destination and request preview.
-2. Enable and configure **Jira Cloud**. Open the meeting’s **Jira** tab, review the detected keys and fetch issue details from the chosen source. For transcript-based lookups, use **Fetch Jira issues from transcript**. Linking a local project to a Jira project also lets the parser recognize shortened mentions such as “task 214.”
+2. Enable and configure **Jira Cloud**. Open the meeting’s **Jira** tab, review the sources and Jira site, then select **Fetch issues**. Linking a local project to a Jira project also lets the parser recognize shortened mentions such as “task 214.”
 3. Open **Summary**, review the additional sources and generate notes. The summary can use fetched issue details and screen timing when available. Jira supplies issue metadata, while the transcript supplies evidence of discussion and decisions.
 4. Open **Prepare Jira updates**, immediately after **Summary**, to review the saved Jira additions and the destination for each task. Use **Send to Jira** for one draft or **Send all to Jira** for the selected source. Each draft is written to an empty **Meeting Assistant Comment** field on its issue. The tab shows the result for each issue.
 

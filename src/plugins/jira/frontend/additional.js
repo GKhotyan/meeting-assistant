@@ -20,8 +20,91 @@ function button(text, run) {
 }
 const path = id => '/api/projects/' + encodeURIComponent(id) + '/plugins/jira/additional-options';
 
+export function consumers({ summary, insights }) {
+  return summary && insights ? 'Summary and Issue Insights' : summary ? 'Meeting Summary' : insights ? 'Issue Insights' : '';
+}
+
+function statusPicker({ saved, load, signal, change }) {
+  const picker = node('details', '', 'jira-status-picker');
+  const title = node('summary', 'Statuses');
+  const names = node('p', '', 'muted');
+  const feedback = node('p', '', 'muted');
+  feedback.setAttribute('role', 'status');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Find a status';
+  search.setAttribute('aria-label', 'Find a status');
+  const list = node('div', '', 'jira-status-choices');
+  const chosen = new Set(saved?.statusIds ?? []);
+  let options, pending = false;
+  const retry = button('Try again', populate);
+  retry.hidden = search.hidden = true;
+  picker.append(title, search, list, feedback, retry);
+
+  function renderSelection() {
+    const available = options?.filter(option => chosen.has(option.id)) ?? [];
+    const unknown = chosen.size - available.length;
+    names.textContent = [
+      ...available.map(option => option.label),
+      unknown ? unknown + (options ? ' unavailable' : ' saved') + (unknown === 1 ? ' status' : ' statuses') : '',
+    ].filter(Boolean).join(' · ');
+    change();
+  }
+  function renderOptions() {
+    if (!options) return;
+    const missing = [...chosen].filter(id => !options.some(option => option.id === id));
+    const rows = options.filter(option => option.label.toLowerCase().includes(search.value.trim().toLowerCase()));
+    list.replaceChildren(...[...rows, ...missing.map((id, index) => ({
+      id, label: missing.length === 1 ? 'Unavailable status' : 'Unavailable status ' + (index + 1),
+    }))].map(({ id, label }) => {
+      const row = toggle(label, chosen.has(id));
+      row.input.addEventListener('change', () => {
+        if (row.input.checked) chosen.add(id);
+        else chosen.delete(id);
+        if (missing.includes(id)) renderOptions();
+        renderSelection();
+      });
+      return row.element;
+    }));
+    feedback.textContent = options.length ? rows.length ? '' : 'No matching statuses.' : 'No statuses available for this project.';
+  }
+  async function populate() {
+    if (options || pending || signal.aborted) return;
+    pending = true;
+    retry.hidden = true;
+    feedback.className = 'muted';
+    feedback.textContent = 'Loading statuses…';
+    try {
+      const { statuses } = await load();
+      if (signal.aborted) return;
+      const names = new Map();
+      for (const { name } of statuses) names.set(name, (names.get(name) ?? 0) + 1);
+      const labels = new Map();
+      options = statuses.map(({ id, name, issueTypes }) => {
+        const label = names.get(name) > 1 && issueTypes?.length ? name + ' (' + issueTypes.join(', ') + ')' : name;
+        const number = (labels.get(label) ?? 0) + 1;
+        labels.set(label, number);
+        return { id, label: number > 1 ? label + ' · ' + number : label };
+      });
+      search.hidden = options.length < 10;
+      if (!options.length) picker.open = true;
+      renderOptions();
+      renderSelection();
+    } catch (error) {
+      if (signal.aborted) return;
+      feedback.className = 'error';
+      feedback.textContent = 'Could not load Jira statuses. ' + error.message;
+      retry.hidden = false;
+      picker.open = true;
+    } finally { pending = false; }
+  }
+  picker.addEventListener('toggle', () => { if (picker.open && retry.hidden) void populate(); }, { signal });
+  search.addEventListener('input', renderOptions, { signal });
+  return { picker, names, chosen, populate, renderSelection };
+}
+
 function editor({ element, api, signal, scope, saved, manual }) {
-  const destination = node('p', scope.site + ' · ' + scope.projectKey + ' (ID ' + scope.projectId + ')', 'muted');
+  const destination = node('p', 'Jira site: ' + scope.site + ' · ' + scope.projectKey, 'muted');
   const summary = toggle('Use in Meeting Summary', saved?.summary);
   const insights = toggle('Use in Issue Insights', saved?.insights);
   const mode = node('select');
@@ -33,164 +116,138 @@ function editor({ element, api, signal, scope, saved, manual }) {
   jql.maxLength = 2000;
   jql.spellcheck = false;
   jql.setAttribute('aria-label', 'Custom JQL');
-  jql.placeholder = 'status IN ("In Development", "Testing")';
   jql.value = saved?.jql || '';
   const byQuery = node('div');
-  byQuery.append(jql, node('p', 'Restricted to this project. Do not enter credentials.', 'muted'));
   const byStatus = node('div');
-  const list = node('div', '', 'jira-status-choices');
-  let chosen = new Set(saved?.statusIds ?? []);
-  const selected = node('p', '', 'muted');
+  const selection = node('p', '', 'muted');
   const feedback = node('p', '', 'muted');
   feedback.setAttribute('role', 'status');
-  const confirmation = node('div');
-  const controls = node('div', '', 'actions');
   const fields = node('fieldset', '', 'jira-additional-fields');
-  let revision = 0;
+  const advanced = node('details', '', 'summary-instructions jira-advanced');
+  const advancedBody = node('div', '', 'summary-instructions-body');
+  advanced.append(node('summary', 'Advanced settings'), advancedBody);
+  const use = node('div', '', 'jira-consumers');
+  use.append(summary.element, insights.element,
+    node('p', 'The selected AI operations may send issue details to their configured providers.', 'muted'));
+
+  const project = (action, config) => api(path(scope.localProjectId), 'POST',
+    { action, config, formVersion: scope.projectForm ?? scope.formVersion }, signal);
+  const statuses = statusPicker({ saved, signal, change, load: () => project('statuses') });
+  byStatus.append(statuses.picker, statuses.names);
+
   function change() {
-    revision++;
-    confirmation.replaceChildren();
     byStatus.hidden = mode.value !== 'statuses';
     byQuery.hidden = !byStatus.hidden;
-    selected.textContent = chosen.size ? 'Selected status IDs · ' + [...chosen].join(', ') : 'Choose at least one status.';
-    feedback.className = 'muted';
-    feedback.textContent = (summary.input.checked || insights.input.checked) &&
-      (byStatus.hidden ? jql.value.trim() : chosen.size) ? 'Ready' : 'Not configured';
+    const count = statuses.chosen.size;
+    selection.textContent = [
+      byStatus.hidden ? 'Custom JQL' : count ? count + (count === 1 ? ' status' : ' statuses') : '',
+      consumers({ summary: summary.input.checked, insights: insights.input.checked }),
+    ].filter(Boolean).join(' · ');
   }
   function value() {
-    if (!summary.input.checked && !insights.input.checked) throw Error('Choose at least one consumer.');
-    if (mode.value === 'statuses' && !chosen.size) throw Error('Select at least one status.');
+    if (!summary.input.checked && !insights.input.checked) {
+      if (advancedBody.contains(use)) advanced.open = true;
+      throw Error('Choose Meeting Summary, Issue Insights or both.');
+    }
+    if (mode.value === 'statuses' && (!statuses.chosen.size || statuses.chosen.size > 100)) {
+      statuses.picker.open = true;
+      throw Error('Select between 1 and 100 Jira statuses.');
+    }
     if (mode.value === 'jql' && !jql.value.trim()) throw Error('Enter a JQL condition.');
     return { enabled: true, scopeVersion: scope.scopeVersion, summary: summary.input.checked,
       insights: insights.input.checked, mode: mode.value,
-      ...(mode.value === 'statuses' ? { statusIds: [...chosen] } : { jql: jql.value.trim() }) };
+      ...(mode.value === 'statuses' ? { statusIds: [...statuses.chosen] } : { jql: jql.value.trim() }) };
   }
   async function run(action) {
     if (signal.aborted || fields.disabled) return;
     fields.disabled = true;
     feedback.className = 'muted';
-    feedback.textContent = 'Fetching…';
-    try {
-      await action();
-    } catch (error) {
-      feedback.className = 'error';
-      feedback.textContent = error.message;
+    feedback.textContent = '';
+    try { await action(); }
+    catch (error) {
+      if (!signal.aborted) {
+        feedback.className = 'error';
+        feedback.textContent = error.message;
+      }
     } finally { fields.disabled = false; }
   }
-  const project = (action, config) => api(path(scope.localProjectId), 'POST',
-    { action, config, formVersion: scope.projectForm ?? scope.formVersion }, signal);
-  const load = button('Load statuses', () => run(async () => {
-    const { statuses } = await project('statuses');
-    const missing = [...chosen].filter(id => !statuses.some(s => s.id === id));
-    list.replaceChildren(...[...statuses, ...missing.map(id => ({ id, name: 'Unavailable' }))].map(({ id, name }) => {
-      const row = toggle(name + ' · ' + id, chosen.has(id));
-      row.input.addEventListener('input', () => {
-        if (row.input.checked) chosen.add(id);
-        else chosen.delete(id);
-      });
-      return row.element;
-    }));
-    change();
-    if (!statuses.length) feedback.textContent = 'No statuses available for this project.';
-  }));
-  byStatus.append(load, list, selected);
   const check = button('Check query', () => run(async () => {
     const result = await project('check', value());
-    feedback.textContent = 'Query accepted · ' + (result.matches ? 'Matching issues found' : 'No matches') +
-      (result.warnings.length ? ' · ' + result.warnings.join(', ') : '');
+    feedback.textContent = result.matches ? 'Query accepted. Matching issues found.' : 'Query accepted. No matches found.';
+    if (result.warnings.length) feedback.textContent += ' Jira returned limited results.';
   }));
-  controls.append(check);
+  byQuery.append(jql, node('p', 'Queries are restricted to the linked project.', 'muted'), check);
+  advancedBody.append(mode, byQuery);
+  if (saved) advancedBody.append(use);
+  fields.append(destination, byStatus, selection);
+  if (!saved) fields.append(use);
+  fields.append(advanced);
   if (manual) {
-    const review = button('Review fetch', () => run(async () => {
+    const warning = 'This will load issues from Jira as they are now. The original meeting context will be preserved.';
+    fields.append(node('p', warning, 'muted'), button('Fetch current issues', () => run(async () => {
       const config = value();
-      const version = revision;
-      const result = await manual.review(config);
-      const confirm = button('Fetch and use manual snapshot', () => run(async () => {
-        if (version !== revision) throw Error('Review your selection again.');
-        await manual.fetch(config, result.review);
-      }));
-      confirmation.replaceChildren(node('p', result.query),
-        node('p', 'Fetch current Jira data now. This selects the new manual result and replaces any previous manual result. The recording-start snapshot is kept.'),
-        confirm);
-      feedback.textContent = 'Ready';
-    }));
-    controls.append(review);
+      if (scope.manual && !window.confirm('Replace the previous manual list from ' + scope.site + '? ' + warning)) return;
+      feedback.textContent = 'Fetching current issues…';
+      await manual(config);
+    })));
   }
-  fields.append(destination, mode, byStatus, byQuery, summary.element, insights.element,
-    node('p', 'Candidates only. Summary may send details to your selected AI provider. Issue Insights requires access through Jira Analytics.', 'muted'),
-    controls, feedback, confirmation);
-  fields.addEventListener('input', change);
+  fields.append(feedback);
+  fields.addEventListener('input', () => { feedback.textContent = ''; change(); }, { signal });
+  mode.addEventListener('change', () => {
+    if (mode.value === 'statuses') void statuses.populate();
+  }, { signal });
   element.append(fields);
-  change();
-  return value;
+  statuses.renderSelection();
+  return { value, loadStatuses(open = false) {
+    if (mode.value !== 'statuses') return;
+    if (open && !statuses.chosen.size) statuses.picker.open = true;
+    return statuses.populate();
+  } };
 }
 
-export async function mountSchedule({ element, api, signal, projectId, saved }) {
-  if (!projectId) throw Error('Not configured · Choose a project linked to Jira.');
+export async function mountSchedule({ element, api, signal, projectId, saved, loadStatuses }) {
+  if (!projectId) throw Error('Choose a project linked to Jira.');
   const scope = await api(path(projectId), 'GET', undefined, signal);
   if (signal.aborted) return;
-  if (saved && saved.scopeVersion !== scope.scopeVersion)
-    throw Error('Unavailable · The Jira destination changed. Turn this option off and on to make a new selection.');
-  element.replaceChildren(node('p', 'Fetch once when recording starts. Applies to future scheduled meetings.', 'muted'));
-  return editor({ element, api, signal, scope, saved });
+  const sameScope = saved?.scopeVersion === scope.scopeVersion;
+  element.replaceChildren();
+  if (saved && !sameScope)
+    element.append(node('p', 'The Jira site, account or project link changed. Choose a new filter before saving.', 'muted'));
+  const form = editor({ element, api, signal, scope, saved: sameScope ? saved : undefined });
+  if (loadStatuses) void form.loadStatuses(true);
+  return form;
 }
 
-export function mountAdditional({ element, meetingId, api, signal }) {
-  const disclosure = node('details', '', 'summary-instructions jira-additional');
-  const body = node('div', '', 'summary-instructions-body');
-  disclosure.append(node('summary', 'Additional Jira issues'), body);
-  element.append(disclosure);
-  const url = '/api/plugins/jira/additional?meetingId=' + encodeURIComponent(meetingId);
-  let request;
-  function render(scope, local) {
-    if (local.aborted) return;
-    const post = data => api(url, 'POST', { ...data, formVersion: scope.formVersion }, local);
-    body.replaceChildren(node('p', scope.status + (scope.error ? ' · ' + scope.error : ''), 'muted'));
-    for (const [slot, name] of [['start', 'Recording start'], ['manual', 'Manual']]) {
-      const saved = scope[slot];
-      if (!saved) continue;
-      const line = node('p', [name, saved.status, saved.count + ' issues', new Date(saved.receivedAt).toLocaleString(),
-        saved.summary && 'Meeting Summary', saved.insights && 'Issue Insights', ...saved.reasons,
-        scope.selected === slot && 'Selected'].filter(Boolean).join(' · '));
-      body.append(line);
-      if (scope.canFetch && scope.selected !== slot) body.append(button('Use ' + name.toLowerCase() + ' snapshot', async () => {
-        try { render(await post({ action: 'select', selected: slot }), local); }
-        catch (error) { line.textContent = error.message; }
-      }));
-    }
-    if (!scope.start && !scope.manual) body.append(node('p', 'No saved snapshot.', 'muted'));
-    if (!scope.canFetch) {
-      body.append(node('p', 'Manual fetch is available after recording and processing finish.', 'muted'));
-      if (scope.status === 'Fetching') {
-        const timer = setTimeout(() => { if (!local.aborted) refresh(); }, 1500);
-        local.addEventListener('abort', () => clearTimeout(timer), { once: true });
-      }
-      return;
-    }
-    editor({ element: body, api, signal: local, scope, manual: {
-      review: config => post({ action: 'review', config }),
-      async fetch(config, review) {
-        try { render(await post({ action: 'fetch', config, review }), local); }
-        catch (error) {
-          if (!local.aborted) await refresh(error.message);
-        }
-      },
-    } });
+export function mountAdditionalSettings({ element, api, signal, scope, post, update }) {
+  element.replaceChildren();
+  const feedback = node('p', '', 'muted');
+  feedback.setAttribute('role', 'status');
+  if (!scope.canFetch) {
+    element.append(node('p', 'You can load current issues after recording and processing finish.', 'muted'));
+    return;
   }
-  async function refresh(error) {
-    request?.abort();
-    request = new AbortController();
-    const local = AbortSignal.any([signal, request.signal]);
-    body.replaceChildren(node('p', 'Loading…', 'muted'));
-    try {
-      render(await api(url, 'GET', undefined, local), local);
-      if (error && !local.aborted) body.prepend(node('p', error, 'error'));
-    } catch (e) {
-      if (!local.aborted) body.replaceChildren(node('p', 'Unavailable · ' + e.message, 'error'));
-    }
+  const other = scope.selected === 'manual' ? 'start' : 'manual';
+  if (scope[other]) {
+    const select = button(other === 'start' ? 'Use issues from meeting start' : 'Use manually updated issues', async () => {
+      if (select.disabled) return;
+      select.disabled = true;
+      try { update(await post({ action: 'select', selected: other })); }
+      catch (error) {
+        feedback.className = 'error';
+        feedback.textContent = error.message;
+      } finally { select.disabled = false; }
+    });
+    element.append(select);
   }
-  disclosure.addEventListener('toggle', () => {
-    if (disclosure.open) void refresh();
-    else request?.abort();
-  }, { signal });
+  const saved = scope.selected === 'manual' ? scope.manualFilter : scope.startFilter;
+  if (!scope.selected && scope.startFilter)
+    element.append(node('p', 'The filter saved at meeting start is selected below. A new fetch reads current Jira data.', 'muted'));
+  else if (!saved)
+    element.append(node('p', 'Choose a filter for this meeting. The current schedule filter is not applied here.', 'muted'));
+  const form = editor({ element, api, signal, scope, saved, manual: async config => {
+    const { review } = await post({ action: 'review', config });
+    update(await post({ action: 'fetch', config, review }));
+  } });
+  void form.loadStatuses();
+  element.append(feedback);
 }

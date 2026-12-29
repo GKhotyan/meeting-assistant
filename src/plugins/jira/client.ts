@@ -307,7 +307,7 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 ? { valid: true, message: 'Jira connection successful.' }
                 : { valid: false, message: 'Jira did not return an authenticated account.' };
         },
-        async issue(key: string, identity?: { projectId: string; accept(id: string): void; deny?(): void }) {
+        async issue(key: string, identity?: { projectId: string; accept(id: string): void }, deny?: () => void) {
             const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) +
                 '?fields=summary,status,description' + (identity ? ',project' : ''));
             const issue = result.data as { key?: unknown; id?: unknown; fields?: {
@@ -317,7 +317,7 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
             const fields = issue?.fields;
             if ([401, 403, 404].includes(result.status ?? 0) ||
                 (typeof fields?.project?.id === 'string' && fields.project.id !== identity?.projectId))
-                identity?.deny?.();
+                deny?.();
             if (!fields || typeof fields.summary !== 'string') return;
             if (identity && fields.project?.id === identity.projectId && issue?.key === key &&
                 typeof issue.id === 'string' && /^[1-9][0-9]{0,31}$/.test(issue.id)) identity.accept(issue.id);

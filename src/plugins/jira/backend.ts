@@ -79,6 +79,19 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
                 },
             },
             {
+                path: 'fetch-issue-sources', method: 'POST', acceptsInput: true, timeoutMs: 16000,
+                async handle(context, meetingId, signal, input) {
+                    const selections = (input as { selections?: unknown })?.selections;
+                    if (!Array.isArray(selections) || !selections.length || selections.length > 3 ||
+                        !selections.every(item => item && typeof item.source === 'string' &&
+                            typeof item.formVersion === 'string') ||
+                        new Set(selections.map(item => item.source)).size !== selections.length)
+                        throw new PluginRouteConflict('Review the Jira issue sources and destination again.');
+                    return issues.fetchSources(context, meetingId, signal,
+                        selections.map(({ source, formVersion }) => ({ source, formVersion })));
+                },
+            },
+            {
                 path: 'issues', method: 'POST', acceptsInput: true, timeoutMs: 16000,
                 async handle(context, meetingId, signal, input) {
                     if (Object.keys(input ?? {}).some(key => key !== 'formVersion'))
