@@ -1,5 +1,11 @@
 /**
- * Typed admission outcome shared by every platform admission wait (google_meet, jitsi, …).
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/shared/admission.ts
+ * Modified by Meeting Assistant to update module documentation.
+ */
+/**
+ * Typed admission outcome shared by Zoom and the recording worker.
  *
  * denial               — a moderator/host explicitly rejected the bot from the lobby/waiting room.
  * lobby_timeout        — the bot stayed in the lobby/waiting state past the admission timeout.
@@ -7,10 +13,7 @@
  * auth_session_missing — authenticated mode found a signed-out browser profile (the guest lobby
  *                        rendered); the profile is dead, so a re-spawn can never succeed.
  *
- * The JoinDriver maps this `outcome` onto a completion reason, so a lobby timeout is reported
- * as `awaiting_admission_timeout` (retry-honest) rather than a generic `join_failure`. Lives in
- * `shared/` so each platform throws the SAME class the driver checks with `instanceof`, without
- * coupling one platform sibling to another.
+ * The worker checks this class with instanceof when deciding whether to retry.
  */
 export type AdmissionOutcome = "denial" | "lobby_timeout" | "join_failure" | "auth_session_missing";
 

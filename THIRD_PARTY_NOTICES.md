@@ -1,25 +1,29 @@
 # Third-party code
 
-`third-party/vexa/` contains code from [Vexa-ai/vexa](https://github.com/Vexa-ai/vexa/tree/f1a62fbbdfd2c98cb162582d82c31fe8102acc89) under the [Apache License 2.0](LICENSE). Meeting Assistant uses this code to launch Chromium, join and leave Zoom meetings, monitor admission and removal, and handle MediaRecorder chunks. The upstream files come from `core/meetings/modules/<module>/src/` for the `join`, `record-chunker` and `remote-browser` modules. Dependencies retain their own licenses.
+## Vexa
 
-Browser runtime additionally derives from core/meetings/modules/remote-browser/src/{browser,args}.ts and core/meetings/modules/join/src/browser-args.ts at the same revision. The S3/session-store dependency is removed; each local worker owns an ephemeral profile that is deleted after browser close.
+Meeting Assistant includes code from [Vexa-ai/vexa](https://github.com/Vexa-ai/vexa) at [revision `f1a62fbbdfd2c98cb162582d82c31fe8102acc89`](https://github.com/Vexa-ai/vexa/tree/f1a62fbbdfd2c98cb162582d82c31fe8102acc89) under the [Apache License 2.0](LICENSE). Dependencies retain their own licenses.
 
-## Modified upstream files
+Upstream paths below are relative to `core/meetings/modules/`. Local paths are relative to the Meeting Assistant repository root. All listed files were relocated. Meeting Assistant updated local imports and comments where needed and retained modification notices. The table also describes changes made before integration.
 
-The following files differ from upstream revision `f1a62fbbdfd2c98cb162582d82c31fe8102acc89` and carry modification notices in their headers:
+| Upstream file | Local file | Meeting Assistant changes |
+| --- | --- | --- |
+| `remote-browser/src/browser.ts` | `src/infrastructure/browser/chromium.ts` | Removed the S3/session store. The caller supplies the temporary profile directory and Chromium environment and owns cleanup. |
+| `remote-browser/src/args.ts` | `src/infrastructure/browser/chromium-args.ts` | Updated comments about launch and debug options. |
+| `join/src/browser-args.ts` | `src/providers/meeting/zoom/join/browser-args.ts` | Updated comments about the worker and locale. |
+| `join/src/_host.ts` | `src/providers/meeting/zoom/join/host.ts` | Redacted credentials in structured logs and updated the redaction import. |
+| `join/src/shared/admission.ts` | `src/providers/meeting/zoom/join/admission-error.ts` | Documented the shared error class used by Zoom and the worker. |
+| `join/src/shared/escalation.ts` | `src/providers/meeting/zoom/join/escalation.ts` | Disabled VNC startup and reported the need for manual admission help. |
+| `join/src/zoom/admission.ts` | `src/providers/meeting/zoom/join/admission.ts` | Distinguished authentication gates from retryable browser bot blocks. |
+| `join/src/zoom/join.ts` | `src/providers/meeting/zoom/join/join.ts` | Applied the requested display name to an editable field before joining with a signed-in account. |
+| `join/src/zoom/leave.ts` | `src/providers/meeting/zoom/join/leave.ts` | Dismissed the missing-microphone advisory without joining or unmuting audio. |
+| `join/src/zoom/removal.ts` | `src/providers/meeting/zoom/join/removal.ts` | Reported connection failures through the removal callback. |
+| `join/src/zoom/selectors.ts` | `src/providers/meeting/zoom/join/selectors.ts` | Updated the selector scope comment. |
+| `record-chunker/src/index.ts` | `src/worker/capture/record-chunker.ts` | Drained pending audio writes before finalization and rejected a configurable drain timeout. |
+| `join/src/zoom/join.test.ts` | `tests/providers/meeting/zoom/join.test.ts` | Updated test imports and run instructions. |
+| `join/src/zoom/admission.test.ts` | `tests/providers/meeting/zoom/admission.test.ts` | Updated test imports and run instructions. |
 
-| Local file | Changes |
-| --- | --- |
-| `third-party/vexa/join/zoom/admission.ts` | Distinguish authentication-only admission gates from retryable browser bot blocks. |
-| `third-party/vexa/join/zoom/join.ts` | Apply the requested display name before joining with a signed-in Zoom account when the name field is editable. |
-| `third-party/vexa/join/zoom/leave.ts` | Dismiss the missing-microphone advisory without joining or unmuting audio. |
-| `third-party/vexa/join/zoom/removal.ts` | Report Zoom connection failures through the removal callback. |
-| `third-party/vexa/join/_host.ts` | Redact credentials from structured logs; update the redaction utility import for the modular architecture (no logging behavior change). |
-| `third-party/vexa/join/shared/escalation.ts` | Disable VNC startup and report the need for manual admission help. |
-| `third-party/vexa/record-chunker/index.ts` | Drain pending audio writes before finalization; reject a configurable finalization timeout. |
-| `third-party/vexa/remote-browser/browser.ts` | Remove the upstream session-store dependency and require a caller-owned profile directory. |
-
-`third-party/vexa/join/zoom/name.ts` is a local helper for editing the pre-join display name. The six other TypeScript files match the pinned upstream revision.
+Meeting Assistant authored `src/providers/meeting/zoom/join/name.ts`, the helper for editing the pre-join display name.
 
 The upstream revision has no root or relevant module `NOTICE` file. Its unrelated `core/agent/workspace-seeds/finos/NOTICE` belongs to a component not included here. Existing notices in the copied source files are preserved.
 

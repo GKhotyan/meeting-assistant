@@ -1,1 +1,1 @@
-export { MediaRecorderChunker } from "./third-party/vexa/record-chunker";
+export { MediaRecorderChunker } from "./src/worker/capture/record-chunker";

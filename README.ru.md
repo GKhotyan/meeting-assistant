@@ -113,6 +113,8 @@ docker compose config --quiet
 docker compose build
 ```
 
+Команда `npm run test:vendor` отдельно повторяет проверки ссылок Zoom и допуска на встречу, которые также входят в `npm test`.
+
 Требуются Node.js 22+, Python 3 с модулем Unix `fcntl` и FFmpeg/ffprobe. Для установленного Chrome можно использовать `PLAYWRIGHT_CHANNEL=chrome`. Тесты используют mocks и временные данные без платных API и реальных Zoom-встреч.
 
 Для локальной проверки запускайте браузерные сценарии, относящиеся к изменению. Полный прогон `npm run test:browser` включает специализированный сценарий Screen OCR. [Правила локальной проверки](CONTRIBUTING.md)

@@ -6,17 +6,10 @@
  * Route structured logging through Meeting Assistant credential redaction.
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
-import {redact} from "../../../src/infrastructure/security/redact";
+import {redact} from "../../../../infrastructure/security/redact";
 /**
- * _host.ts — the ENTIRE contract between the isolated joining layer and the
- * outside world. Every file in this package imports host symbols from HERE and
- * nowhere else. This file imports nothing but Node builtins, so the package has
- * zero edges back into vexa-bot/core. That is the isolation guarantee: cut this
- * one file's deps and the join layer is provably standalone.
- *
- * The monolith previously supplied these via ../../utils, ../../types,
- * ../../index and ./recording. Here they are reduced to: a logger, a tiny
- * config shape, and a Hooks object the embedder installs to observe state.
+ * The worker installs hooks to observe Zoom state and handle recording shutdown.
+ * The join layer only depends on the shared redaction utility for logging.
  */
 
 // ── Config: only the fields the join layer actually reads ──────────────

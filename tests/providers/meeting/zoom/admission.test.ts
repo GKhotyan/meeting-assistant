@@ -1,4 +1,10 @@
 /**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/zoom/admission.test.ts
+ * Modified by Meeting Assistant to update test imports and run instructions.
+ */
+/**
  * #806 — Zoom admission verdicts are TYPED (AdmissionError), not plain Errors.
  *
  * Every Zoom admission failure used to throw a bare Error, so the driver's `instanceof
@@ -11,12 +17,12 @@
  * runs the probe fns in-node against a fake `document` (same no-browser pattern as
  * jitsi/admission.test.ts).
  *
- * Run: npx tsx src/zoom/admission.test.ts
+ * Run: npx tsx tests/providers/meeting/zoom/admission.test.ts
  */
 
-import { waitForZoomMeetingAdmission } from "./admission";
-import { AdmissionError } from "../shared/admission";
-import { resetEscalation } from "../shared/escalation";
+import { waitForZoomMeetingAdmission } from "../../../../src/providers/meeting/zoom/join/admission";
+import { AdmissionError } from "../../../../src/providers/meeting/zoom/join/admission-error";
+import { resetEscalation } from "../../../../src/providers/meeting/zoom/join/escalation";
 
 let passed = 0;
 let failed = 0;

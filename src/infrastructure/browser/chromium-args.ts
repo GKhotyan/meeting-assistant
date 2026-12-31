@@ -1,20 +1,11 @@
 /**
- * args — Chromium launch flags for the persistent-context (authenticated /
- * interactive) browser. Carved verbatim from vexa-bot/constans.ts.
- *
- * NOTE the deliberate restraint: NO --disable-web-security / --ignore-certificate-errors
- * here. Those are detectable by Google's bot layer and trigger "You can't join this
- * video call" on datacenter egress. Persistent-context mode uses the minimal clean set
- * plus --disable-blink-features=AutomationControlled. This is NOT --incognito — incognito
- * wipes the stored cookies that make an authenticated join work.
- *
- * (The *meeting* args — getBrowserArgs / browserArgs / userAgent, built on the join
- * brick's JOIN_BROWSER_ARGS — stay in vexa-bot/constans.ts; those are a bot concern.)
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/remote-browser/src/args.ts
+ * Modified by Meeting Assistant to update module documentation.
  */
-
-// CDP debug args — let an agent attach over the gateway /b/{token}/cdp proxy to clear
-// captcha/blocking states. Chrome binds 9222 on 127.0.0.1; the entrypoint socat relay
-// re-exposes it on 0.0.0.0:9223 for the gateway to reach across the docker network.
+/** Chromium launch flags. The worker combines the authenticated flags with the Zoom join flags. */
+// Retained upstream debug options. Neither login nor recording uses getBrowserSessionArgs.
 export const CDP_DEBUG_ARGS = [
   '--remote-debugging-port=9222',
   '--remote-debugging-address=0.0.0.0',

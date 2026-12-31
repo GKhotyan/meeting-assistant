@@ -7,11 +7,11 @@
  * connection retries never repeat a sign-in requirement.
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
-import { AdmissionError } from '../shared/admission';
+import { AdmissionError } from './admission-error';
 import { Page } from "playwright";
-import { log, callAwaitingAdmissionCallback, callBlockedCallback } from "../_host";
-import { BotConfig } from "../_host";
-import { checkEscalation, triggerEscalation, getEscalationExtensionMs } from "../shared/escalation";
+import { log, callAwaitingAdmissionCallback, callBlockedCallback } from "./host";
+import { BotConfig } from "./host";
+import { checkEscalation, triggerEscalation, getEscalationExtensionMs } from "./escalation";
 import {
   zoomLeaveButtonSelector,
   zoomWaitingRoomTexts,

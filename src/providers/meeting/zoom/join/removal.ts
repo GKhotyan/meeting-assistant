@@ -5,7 +5,7 @@
  * Modified by Meeting Assistant to report connection failures through the removal callback.
  */
 import { Page } from "playwright";
-import { log } from "../_host";
+import { log } from "./host";
 import { zoomLeaveButtonSelector, zoomMeetingEndedModalSelector, zoomRemovalTexts } from "./selectors";
 import { dismissZoomPopups } from "./leave";
 
