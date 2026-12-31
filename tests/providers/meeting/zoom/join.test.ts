@@ -1,12 +1,18 @@
 /**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/zoom/join.test.ts
+ * Modified by Meeting Assistant to update test imports and run instructions.
+ */
+/**
  * Standalone test for buildZoomWebClientUrl — the URL parser the brick uses
  * before navigating to a Zoom meeting. Covers v0.10.5 white-label / enterprise
  * portal support (LFX, AWS Chime, Bloomberg, etc.).
  *
- * Run: npx tsx src/zoom/join.test.ts
+ * Run: npx tsx tests/providers/meeting/zoom/join.test.ts
  */
 
-import { buildZoomWebClientUrl } from './join';
+import { buildZoomWebClientUrl } from '../../../../src/providers/meeting/zoom/join/join';
 
 let passed = 0;
 let failed = 0;

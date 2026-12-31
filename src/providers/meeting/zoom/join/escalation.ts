@@ -8,7 +8,7 @@
  */
 import { spawn } from 'child_process';
 import { existsSync } from 'fs';
-import { log, callNeedsHumanHelpCallback } from '../_host';
+import { log, callNeedsHumanHelpCallback } from './host';
 
 let escalationTriggered = false;
 let vncStarted = false;

@@ -48,6 +48,10 @@ Controller validates Zoom input, creates a named UUID recording directory and pe
 
 `meeting.created` follows initial persistence; `meeting.started` follows the first persisted recording state; `meeting.completed` follows a successful worker completion snapshot. Failed and interrupted meetings are not reported as completed. On restart unfinished sessions become interrupted rather than rejoining automatically. Scheduler retains persisted launch claims, missed-run handling and DST behavior.
 
+The Zoom provider owns authentication and recovery in `src/providers/meeting/zoom/` and the join, admission, leave and removal flows in `join/`. The worker installs the provider's state and recording hooks. Both the login browser and the worker use `src/infrastructure/browser/` to launch Chromium with caller-owned temporary profiles. The worker adds Zoom join flags for meeting launches.
+
+The capture entry point exports `MediaRecorderChunker` from `src/worker/capture/record-chunker.ts`. Only browser code belongs in this directory. The worker injects the bundle into the meeting page and receives audio chunks through the Playwright callback. File handling and FFmpeg remain in the Node.js process.
+
 ## Recording process environment
 
 The HTTP server builds an explicit environment for each meeting worker. The worker receives system paths, temporary-directory and locale settings, the display and desktop paths, PulseAudio client settings, and the recording options `BOT_UI_LOCALE`, `PLAYWRIGHT_BROWSERS_PATH` and `FFMPEG`. The latter two locate executables. Only the worker uses these environment variables. The worker is launched without the server's Node CLI flags, including any `--env-file`, and suppresses Node's implicit forwarding of `NODE_V8_COVERAGE`. [Worker environment and launch](../src/infrastructure/recording-environment.ts).

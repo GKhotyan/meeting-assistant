@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { AdmissionError } from "../../third-party/vexa/join/shared/admission";
+import { AdmissionError } from "../providers/meeting/zoom/join/admission-error";
 import { ConnectionAttempt } from "../core/meetings/types";
 import { redact } from "../infrastructure/security/redact";
 

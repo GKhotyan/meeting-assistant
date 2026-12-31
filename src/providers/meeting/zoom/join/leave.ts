@@ -5,8 +5,8 @@
  * Modified by Meeting Assistant to dismiss the missing-microphone advisory.
  */
 import { Page } from "playwright";
-import { log, logJSON, callLeaveCallback, stopZoomRecording } from "../_host";
-import { BotConfig } from "../_host";
+import { log, logJSON, callLeaveCallback, stopZoomRecording } from "./host";
+import { BotConfig } from "./host";
 import { zoomLeaveConfirmSelector } from "./selectors";
 
 /** Close only the missing-microphone advisory, without joining/unmuting audio. */

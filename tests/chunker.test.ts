@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MediaRecorderChunker } from "../third-party/vexa/record-chunker";
+import { MediaRecorderChunker } from "../src/worker/capture/record-chunker";
 test("stop drains delayed final data before final marker and audio finalization", async () => {
   const events: string[] = [];
   class FakeRecorder {

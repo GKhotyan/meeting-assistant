@@ -68,7 +68,7 @@ jobs:
             fi
             if git diff --quiet "$BASE_SHA" HEAD -- Dockerfile .dockerignore compose.yaml compose.ocr.yaml \
                 package.json package-lock.json tsconfig.json browser-entry.ts LICENSE THIRD_PARTY_NOTICES.md \
-                src public third-party deploy tests scripts .github/workflows/ci.yml; then
+                src public deploy tests scripts .github/workflows/ci.yml; then
               ocr=false
             fi
           fi

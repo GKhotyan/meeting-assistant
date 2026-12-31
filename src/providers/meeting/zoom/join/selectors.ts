@@ -1,9 +1,13 @@
+/**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/zoom/selectors.ts
+ * Modified by Meeting Assistant to update module documentation.
+ */
 // Zoom Web Client (browser-based) selectors — verified from live DOM inspection
 // Navigate to: https://app.zoom.us/wc/MEETING_ID/join?pwd=PASSWORD
 //
-// NOTE vs the monolith: chat-panel, speaker-tile and footer audio/video selectors
-// are RECORDING/observe concerns and stay in vexa-bot. This brick keeps only what
-// join / admission / leave / removal read.
+// Selectors used by Zoom join, admission, leave and removal monitoring.
 
 // ---- Pre-join page ----
 

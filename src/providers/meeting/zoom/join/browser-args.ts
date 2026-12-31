@@ -1,16 +1,14 @@
 /**
+ * Derived from Vexa (Vexa-ai/vexa), licensed under Apache-2.0.
+ * Upstream revision: f1a62fbbdfd2c98cb162582d82c31fe8102acc89
+ * Upstream file: core/meetings/modules/join/src/browser-args.ts
+ * Modified by Meeting Assistant to update module documentation.
+ */
+/**
  * Canonical browser launch args for joining a meeting — the SINGLE source of truth
  * for the browser environment the join layer requires.
  *
- * Who consumes this (so it never drifts):
- *  - the `vexa-bot` service builds its real meeting launches on top of these
- *    (services/vexa-bot/core/src/constans.ts → baseBrowserArgs), then layers on
- *    bot-only concerns (voice-agent audio, CDP debug exposure);
- *  - the standalone debug harness (scripts/debug-join.ts) launches with these
- *    verbatim, so the hot-debug container reproduces production exactly.
- *
- * The isolation law (modules never import services) makes this the only place the
- * set can live without drift: the service imports FROM here, never the reverse.
+ * The worker adds these flags to the shared Chromium arguments.
  *
  * Pack F (2026-06-06): deliberately NO --ignore-certificate-errors / --ignore-ssl-errors
  * / --disable-web-security / --allow-running-insecure-content — those are detectable by
@@ -23,7 +21,7 @@
  * or IP geolocation and served non-English lobbies on EU/other egress — the root
  * cause of the join-button-not-found class (#846). `--lang` / `--accept-lang`
  * pin Chrome's own UI + Accept-Language header; the Playwright context `locale`
- * (remote-browser/browser.ts) pins navigator.language. The pinned value is a
+ * (src/infrastructure/browser/chromium.ts) pins navigator.language. The pinned value is a
  * deployment knob — BOT_UI_LOCALE, default en-US — so a deployment that genuinely
  * wants another UI language can set it. This is what makes the English lobby
  * selectors correct BY CONSTRUCTION rather than lucky.
