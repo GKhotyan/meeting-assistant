@@ -138,18 +138,29 @@ function resolveRelativeModule(file: string, specifier: string) {
     return candidates.find(path => existsSync(path) && statSync(path).isFile());
 }
 
+test('source, fixtures and build inputs stay independent of the former Zoom module paths', () => {
+    const files = [
+        ...sourceFiles(join(root, 'src')), ...sourceFiles(join(root, 'tests')), ...sourceFiles(publicDir),
+        'browser-entry.ts', 'package.json', 'tsconfig.json', 'Dockerfile', '.github/workflows/ci.yml',
+        ...readdirSync('scripts', { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join('scripts', entry.name)),
+    ];
+    for (const file of files)
+        assert.doesNotMatch(readFileSync(file, 'utf8'), /\bthird-party[\\/]vexa\b/i, file);
+});
+
 test('module boundaries and import cycles include CommonJS, TypeScript and browser imports', () => {
     const graph = new Map<string, string[]>();
     const assets = httpAssets();
-    for (const file of [...sourceFiles(join(root, 'src')), ...sourceFiles(publicDir)]) {
+    for (const file of [join(root, 'browser-entry.ts'), ...sourceFiles(join(root, 'src')), ...sourceFiles(publicDir)]) {
         const name = relative(root, file).split('\\').join('/');
         const publicScript = name.startsWith('public/');
+        const captureScript = name === 'browser-entry.ts' || name.startsWith('src/worker/capture/');
         const pluginScript = name.startsWith('src/plugins/') && /\.[cm]?jsx?$/.test(name);
         const edges: string[] = [];
         visitTree(readSource(file), node => {
             const specifier = moduleSpecifier(node);
             if (!specifier) return;
-            if (publicScript || pluginScript)
+            if (publicScript || pluginScript || captureScript)
                 assert.ok(ts.isStringLiteralLike(specifier), `${name}: browser imports must use a literal module specifier`);
             if (!ts.isStringLiteralLike(specifier)) return;
 
@@ -169,6 +180,7 @@ test('module boundaries and import cycles include CommonJS, TypeScript and brows
             }
 
             if (pluginScript) assert.ok(spec.startsWith('.'), `${name}: plugin browser import must be relative: ${spec}`);
+            if (captureScript) assert.ok(spec.startsWith('.'), `${name}: capture import must be relative: ${spec}`);
             if (!spec.startsWith('.')) return;
             const target = resolveRelativeModule(file, spec);
             assert.ok(target, `${name}: unresolved ${spec}`);
@@ -202,6 +214,10 @@ test('module boundaries and import cycles include CommonJS, TypeScript and brows
 function assertBoundary(file: string, dependency: string) {
     const name = file.replace(/^src\//, '');
     const dep = dependency.replace(/^src\//, '');
+    if (file === 'browser-entry.ts' || name.startsWith('worker/capture/'))
+        assert.ok(dependency.startsWith('src/worker/capture/'), `${file} imports outside browser capture: ${dependency}`);
+    if (name.startsWith('infrastructure/browser/'))
+        assert.ok(dep.startsWith('infrastructure/'), `${file} imports outside infrastructure: ${dependency}`);
     if (name.startsWith('core/'))
         assert.ok(!/^(plugins|plugin-manager|server|worker)\//.test(dep) && (!dep.startsWith('infrastructure/') || dep === 'infrastructure/security/redact.ts') && !/^providers\/(stt\/(?!types)|llm\/(?!types)|meeting)/.test(dep), `${file} imports forbidden ${dependency}`);
     if (name.startsWith('plugin-sdk/'))

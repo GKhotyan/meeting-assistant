@@ -1,11 +1,11 @@
-// Run in the application's Playwright image with the tests mounted at /app/tests.
+// Run after npm run build or in the application's Playwright image.
 const assert = require("node:assert/strict");
-const { chromium } = require("/app/node_modules/playwright");
-const { dismissZoomPopups } = require("../dist/third-party/vexa/join/zoom/leave");
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const { dismissZoomPopups } = require("../dist/src/providers/meeting/zoom/join/leave");
 const { captureMeetingScreenshot } = require("../dist/src/worker/share-capture");
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL, args: ["--no-sandbox"] });
   try {
     const page = await browser.newPage();
     await page.setContent(`

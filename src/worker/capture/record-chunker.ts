@@ -7,23 +7,9 @@
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
 /**
- * @vexa/record-chunker — the shared browser MediaRecorder driver.
- *
- * Runs in browser context. Wraps a MediaRecorder over a combined audio
- * MediaStream, encodes each timeslice to base64, and hands it to an injected
- * `onChunk` callback (the recording.v1 chunk shape). On stop it emits one final
- * chunk with `isFinal: true`. NO master assembly here — the master is built
- * server-side (meeting-api `recording_finalizer.py`) from the chunk_seq sequence.
- *
- * Both lane recording taps use this once: `@vexa/gmeet-capture` (gmeet) and
- * `@vexa/mixed-capture-core` (mixed/teams). The combine-the-audio step differs
- * per lane (gmeet builds a combined stream from its media elements; mixed
- * already has one mixed stream) — that lives in each lane; the MediaRecorder
- * loop is identical and lives here.
- *
- * No fallbacks: if `onChunk` throws or returns false we splice the chunk anyway
- * and log (the server-side reconciler re-fetches via the chunk_seq contract);
- * if no supported mimeType exists we log and refuse to start.
+ * Browser MediaRecorder driver. The worker supplies the combined audio stream
+ * and receives base64 chunks through the injected onChunk callback. On stop
+ * the last chunk is marked with isFinal. The worker owns file finalization.
  */
 
 /** One recording chunk, ready for upload. Mirrors the recording.v1 wire shape. */
@@ -317,11 +303,7 @@ export interface CreateRecordingTapOptions extends RecordingTapOptions {
 }
 
 /**
- * The browser recording tap, used by BOTH lanes (gmeet, teams) and both hosts
- * (bot, extension): find every audio element → combine → `MediaRecorderChunker`
- * → recording.v1 chunks via `onChunk`. Recording is platform-agnostic — it
- * records the whole meeting mix — so this is ONE generic tap, not per-lane.
- * (Zoom records via node PulseAudio in @vexa/recording, no browser tap.)
+ * Generic recording tap. The Zoom worker instantiates MediaRecorderChunker directly.
  *
  * Pass `opts.stream` to record a ready stream directly (skips the element
  * combine); otherwise it finds + combines the page's audio elements.

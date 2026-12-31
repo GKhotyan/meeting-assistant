@@ -2,6 +2,12 @@
 
 Providers are base application components. Disabling plugins never disables model settings. All implementations and registration live in this repository.
 
+## Zoom
+
+Keep Zoom browser interaction in `src/providers/meeting/zoom/`. The worker consumes `join/` through functions, hooks and a shared `AdmissionError` class. Keep worker orchestration outside the provider and shared Chromium launch code in `src/infrastructure/browser/`. Preserve upstream and modification notices when editing derived files. Update [third-party notices](../THIRD_PARTY_NOTICES.md) when moving or modifying them.
+
+The recursive test runner includes `tests/providers/meeting/zoom/*.test.ts`. The compatibility command `npm run test:vendor` runs the same two standalone scripts separately in CI. Each script reports its own checks and exits with a failure status if any check fails.
+
 ## Batch STT
 
 Implement `STTProvider` from `src/providers/stt/types.ts` in a new provider directory. Supply a stable `id`, display `name`, accurate capabilities, synchronous configuration availability and `transcribe(input): Promise<STTResult>`. The input is an already validated completed-file Readable, size, selected language/diarization and optional AbortSignal. Core owns the stream and closes it on success or failure; do not close its descriptor separately. A provider must consume the stream with bounded upload/response handling and combine cancellation with a finite request deadline.

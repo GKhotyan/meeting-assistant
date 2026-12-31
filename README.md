@@ -129,4 +129,4 @@ Use [GitHub Issues](https://github.com/GKhotyan/meeting-assistant/issues) to rep
 
 ## License
 
-[Apache License 2.0](LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for Vexa attribution and other upstream components.
+[Apache License 2.0](LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for upstream sources and modifications.

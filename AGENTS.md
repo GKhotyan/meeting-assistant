@@ -8,9 +8,9 @@ Self-hosted Zoom recording, batch transcription and AI meeting summaries. Build 
 - `src/providers/{stt,llm,meeting}` implements external-system contracts. Core imports provider types only, never concrete implementations or registries.
 - `src/plugin-sdk` is the self-contained public plugin contract. `src/plugin-manager` manages lifecycle/state/hooks/events/routes. `src/plugins/index.ts` explicitly registers built-ins.
 - Plugins import only their own directory and Plugin SDK. No Controller, Scheduler, Transcriptions, Summaries, Plugin Manager, CredentialStore, worker or cross-plugin imports.
-- `src/infrastructure` owns credentials, settings and scoped storage. Core may use the pure redaction utility, but not concrete credential/settings stores.
+- `src/infrastructure` owns credentials, settings, scoped storage and shared Chromium launch code in `browser/`. Core may use the pure redaction utility, but not concrete credential/settings stores.
 - `src/server/main.ts` and `composition.ts` assemble dependencies through constructors. `routes/` handles HTTP behind shared security in `app.ts`.
-- `src/worker` and root `browser-entry.ts` retain Chromium/FFmpeg/IPC capture. `public/core` hosts UI extensions; plugin bundles are built from their plugin directories.
+- `src/providers/meeting/zoom/join/` owns Zoom entry, admission, leave and removal monitoring. The isolated worker owns capture and IPC. Keep root `browser-entry.ts` and `src/worker/capture/` browser-only. `public/core` hosts UI extensions; plugin bundles are built from their plugin directories.
 - Avoid static cycles, including type imports. `tests/architecture.test.ts` enforces key boundaries. Prefer small interfaces and composition; no heavy DI frameworks or new mandatory infrastructure.
 
 ## Checks
@@ -19,7 +19,7 @@ Start with the checks that cover the change and its direct consumers. Widen loca
 
 - For an isolated plugin, provider, or Core module change, run its relevant unit or integration tests directly. Run `npm run typecheck` for TypeScript changes. For example, run `node --import tsx --test tests/plugins/jira-issue-updates.test.ts` for Jira update preview changes.
 - For a UI change, build the assets if needed and run the relevant browser script. If the change crosses module boundaries, verify the affected workflow through its normal entry point.
-- For changes to shared contracts, persistence, security, or application startup, run the full `npm test` suite and the integration checks for affected consumers. Add the build, browser, vendor, or container checks when the changed behavior depends on them.
+- For changes to shared contracts, persistence, security, or application startup, run the full `npm test` suite and the integration checks for affected consumers. Add the build, browser, Zoom (`npm run test:vendor`), or container checks when the changed behavior depends on them.
 - Verify Compose or Docker changes with the applicable configuration, build, and runtime checks. Use the `standard` target for routine verification. Rebuild and restart the running local app when the task calls for applying the change to that instance.
 - For documentation-only changes, check the diff, links, and any changed commands or examples.
 
@@ -60,7 +60,7 @@ Preserve AES-256-GCM and both `settings/api-keys.json` and `secrets/master.key`;
 
 Add STT/LLM providers through their public types, local adapter, tests, settings mapping and server registration. Keep HTTP formats/model parameters in providers and orchestration in Core. Add a plugin in its own directory with a typed manifest, SDK-only implementation, explicit registry entry, tests and required allowlisted frontend build resources. Disabling must gate backend calls and clean up UI/resources. API v1 supports registered meeting GET/POST routes, scoped settings GET/POST/PUT routes, meeting tabs, settings contributions, lifecycle and event hooks, summary-context hooks and explicit schedule automation steps. See the [built-in permissions matrix](docs/plugin-development.md#built-in-plugin-permissions). SDK changes require checking every built-in plugin.
 
-Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve Vexa provenance, LICENSE and THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
+Read [Architecture](docs/architecture.md), [Provider development](docs/provider-development.md), [Plugin development](docs/plugin-development.md) and [Contributing](CONTRIBUTING.md). Keep changes within the requested feature/provider/plugin; justify changes to Core or worker. Preserve LICENSE, upstream attribution and modification notices. Keep source revisions, original paths, local paths and changes current in THIRD_PARTY_NOTICES.md. Do not commit, push, publish or modify remotes without explicit authorization.
 
 Keep working notes, audit reports, draft specs, implementation plans and benchmark results in `docs/local/`. Keep one-off diagnostic scripts in `scripts/local/`. Both directories are gitignored, along with Superpowers output. Put lasting architecture decisions and contributor instructions in the maintained project documentation.
 

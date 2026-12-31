@@ -1,10 +1,10 @@
 import { chromiumEnvironment } from "../infrastructure/recording-environment";
 import type { ZoomState } from "../infrastructure/settings/zoom-settings";
 import { hydrateSession, verifyContext } from "../providers/meeting/zoom/authentication";
-import { AdmissionError } from "../../third-party/vexa/join/shared/admission";
-import { launchPersistentBrowser } from "../../third-party/vexa/remote-browser/browser";
-import { getAuthenticatedBrowserArgs } from "../../third-party/vexa/remote-browser/args";
-import { getJoinBrowserArgs } from "../../third-party/vexa/join/browser-args";
+import { AdmissionError } from "../providers/meeting/zoom/join/admission-error";
+import { launchPersistentBrowser } from "../infrastructure/browser/chromium";
+import { getAuthenticatedBrowserArgs } from "../infrastructure/browser/chromium-args";
+import { getJoinBrowserArgs } from "../providers/meeting/zoom/join/browser-args";
 import { createProfile } from "./profiles";
 import type { Page } from "playwright";
 export async function launchZoomBrowser(state?: ZoomState, onAuthFailure?: (page: Page) => Promise<void>) {

@@ -8,12 +8,7 @@
  * See LICENSE and THIRD_PARTY_NOTICES.md at the project root.
  */
 /**
- * browser — the one true persistent-context launch.
- *
- * A *persistent* context (vs a fresh newContext) is what makes authentication work:
- * cookies / localStorage / Login Data written into `dataDir` survive across launches.
- * Carved from the two byte-identical call sites in vexa-bot (browser-session.ts and
- * the index.ts authenticated branch) — same options, single source of truth.
+ * Login and recording each pass a temporary profile directory and own its cleanup.
  */
 import { chromium } from 'playwright-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
