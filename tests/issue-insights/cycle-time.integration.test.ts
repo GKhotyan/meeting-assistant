@@ -23,8 +23,10 @@ sqliteTest('drawer requires the selected point and current project grant, return
     const route = (path: string, params = {}, id = project) =>
         plugins.routeProject(analytics, path, id, 'GET', async () => params) as Promise<any>;
     const { criteriaRevision, snapshotRevision } = await route('state');
-    const points = await route('points', { snapshotRevision, criteriaRevision,
-        start: new Date(range.startMs + 2 * day).toISOString(), end: new Date(range.endMs).toISOString() });
+    const pointsInput = { snapshotRevision, criteriaRevision,
+        start: new Date(range.startMs + 2 * day).toISOString(), end: new Date(range.endMs).toISOString() };
+    const points = await route('points', pointsInput);
+    assert.equal(points.issuesWithInsights, undefined);
     const selection = { issueId: task, snapshotRevision, criteriaRevision: points.criteriaRevision };
     const detail = () => route('issue', { ...selection, view: 'detail' });
     const { insightsRevision } = await detail();
@@ -64,7 +66,11 @@ sqliteTest('drawer requires the selected point and current project grant, return
         { createdMs: files.createdMs(1), kind: 'risk', body: 'The export might time out.' },
         { createdMs: early, kind: 'clarification', body: 'Уточнили формат файла.' },
     ] });
+    assert.deepEqual((await route('points', pointsInput)).issuesWithInsights, [task]);
     assert.deepEqual(before, readFileSync(file));
+    app.controller.setProject(mids[0], other);
+    writeFileSync(join(dirs[1], 'transcription.json'), '{}');
+    assert.equal((await route('points', pointsInput)).issuesWithInsights, undefined);
     assert.equal(jira.calls.length, calls);
     assert.deepEqual(services.llmUsage.snapshot().models, []);
     await plugins.setEnabled(plugin, false);

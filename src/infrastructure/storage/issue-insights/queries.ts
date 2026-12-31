@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import type { Batch, Candidate, Command, Context, Fact, Pair, ResultMeta, Row } from './contracts';
+import type { Batch, Candidate, Command, Context, Fact, IssueMatch, Pair, ResultMeta, Row } from './contracts';
 import { ensure, StorageError } from './errors';
 import { readableObservations } from './meeting-observations';
 import { decisions, loadPacket, evidenceFields, fragments, type Span } from './projection';
@@ -20,7 +20,7 @@ export function metadata(r: Flat): ResultMeta {
     };
 }
 
-type PageCommand = Extract<Command, { op: 'getIssueHistory' | 'getIssueMeetings' | 'getIssuesByMeeting' }>;
+type PageCommand = Extract<Command, { op: 'getIssueHistory' | 'getIssueInsightMatches' | 'getIssueMeetings' | 'getIssuesByMeeting' }>;
 type Position = (string | number)[];
 type Cursor = { key: string; after: Position; expires: number };
 type RecordRow = Flat & Fact & {
@@ -34,6 +34,7 @@ type RecordRow = Flat & Fact & {
 // inappropriate for one issue among thousands of meetings.
 export function pageQuery(c: PageCommand, sid: number, after?: Position, ids: string[] = []) {
     const history = c.op === 'getIssueHistory';
+    const matches = c.op === 'getIssueInsightMatches';
     const reverse = c.op === 'getIssuesByMeeting';
     const speech = history && c.p.clock === 'speech';
     const clock = speech ? 'o.spoken_ms' : 'm.created_ms';
@@ -41,12 +42,17 @@ export function pageQuery(c: PageCommand, sid: number, after?: Position, ids: st
     // speech runs forward within a meeting, followed by untimed observations.
     const display = 'meetingView' in c.p;
     const order = display ? 'm.created_ms,m.mid,discussionOrder,m.ref,o.oid' :
-        history ? clock + ',m.mid,m.ref,o.oid' : reverse ? 'm.issue_id' : 'm.created_ms,m.mid';
+        history ? clock + ',m.mid,m.ref,o.oid' : matches ? 'm.issue_id,m.created_ms,m.mid' :
+            reverse ? 'm.issue_id' : 'm.created_ms,m.mid';
     const where = ["m.link='verified'", 'm.sid=?'];
     const args: SQLInputValue[] = [sid];
     if (reverse) {
         where.push('m.mid=?', 'm.issue_id IN (SELECT value FROM json_each(?))');
         args.push(c.p.mid, JSON.stringify(ids));
+    } else if (matches) {
+        where.push('m.issue_id IN (SELECT value FROM json_each(?))', "m.role='discussion'",
+            'EXISTS(SELECT 1 FROM observation o WHERE (o.sid,o.mid,o.ref)=(m.sid,m.mid,m.ref) AND o.review=0)');
+        args.push(JSON.stringify(c.p.issueIds));
     } else {
         where.push('m.issue_id=?');
         args.push(c.p.issueId);
@@ -80,10 +86,10 @@ export function pageQuery(c: PageCommand, sid: number, after?: Position, ids: st
         m.method='manual' AS manual,o.dedup,o.original_fact originalFact,
         (SELECT c.patch FROM correction c WHERE c.sid=m.sid AND c.mid=m.mid
             AND c.target='fact' AND c.anchor=o.anchor AND c.disposition='applied' AND c.disposition<>'superseded') factPatch`
-        : 'group_concat(DISTINCT m.role) roles,count(*) occurrences';
+        : matches ? '' : 'group_concat(DISTINCT m.role) roles,count(*) occurrences';
     const discussionOrder = display ? `COALESCE(-(SELECT min(e.start_ms) FROM evidence e
         WHERE (e.sid,e.mid,e.oid)=(o.sid,o.mid,o.oid)), -${Number.MAX_SAFE_INTEGER}) discussionOrder,` : '';
-    const sql = `SELECT ${discussionOrder}m.created_ms createdMs,m.mid,m.issue_id issueId,${columns},${metaFields},
+    const sql = `SELECT ${discussionOrder}m.created_ms createdMs,m.mid,m.issue_id issueId,${columns && columns + ','}${metaFields},
         EXISTS(SELECT 1 FROM correction c WHERE c.sid=m.sid AND c.mid=m.mid AND c.disposition='pending') pending
         FROM mention m ${reverse ? '' : 'INDEXED BY by_issue'}
         ${history ? 'CROSS JOIN observation o INDEXED BY by_mention ON (o.sid,o.mid,o.ref)=(m.sid,m.mid,m.ref)' : ''}
@@ -111,13 +117,14 @@ export class Pages {
         const spans = this.db.prepare('SELECT ' + evidenceFields + ' FROM evidence WHERE sid=? AND mid=? AND oid=? ORDER BY pos');
         const candidates: Candidate[] = [];
         let size = 512, next = null, consumed = 0;
+        const matches = c.op === 'getIssueInsightMatches';
         let visible: { mid: string; ids: Set<string> } | undefined;
         let after: Position | undefined;
         for (const r of rows.slice(0, limit)) {
             const meta = metadata(r);
             const { mid, createdMs, issueId } = r;
             const base = { mid, createdMs, issueId, fresh: { state: 'unavailable', reason: 'unverified' } as const };
-            let item: Pair | Row;
+            let item: IssueMatch | Pair | Row;
             if (c.op === 'getIssueHistory') {
                 const { run, transcriptVer, extractor, coverage, editRev, spelling, spokenMs, ref, oid, origin, kind, body,
                     category, certainty, state, episodeId, eventMs, eventBasis } = r;
@@ -133,22 +140,35 @@ export class Pages {
                     ensure(isDeepStrictEqual(asFact(item), expected));
                     ensure(verifiedDedup(transcriptVer, issueId, item) === r.dedup);
                 } catch { throw new StorageError('corrupt'); }
+            } else if (matches) {
+                item = base;
             } else {
                 item = { ...base, occurrences: r.occurrences, roles: r.roles.split(',').sort() as Pair['roles'] };
             }
             size += bytes(item) + 128;
             if (size > 256 * 1024) { ensure(after, 'too-large'); break; }
             consumed++;
-            if ('meetingView' in c.p) {
-                after = [createdMs, mid, r.discussionOrder, r.ref, r.oid];
+            if (matches || 'meetingView' in c.p) {
                 if (visible?.mid !== mid) {
                     const key: [number, string] = [sid, mid];
                     const edits = decisions(this.db, key);
                     const data = loadPacket(this.db, key, { ...meta, mid, createdMs }, edits);
                     const readable = readableObservations(data, edits, ctx.issueKeys ?? []);
-                    visible = { mid, ids: new Set(readable.map(o => o.oid)) };
+                    if (matches) {
+                        const refs = new Set(readable.map(o => o.ref));
+                        const ids = new Set<string>();
+                        for (const { ref, role, resolution } of data.effective.mentions) {
+                            if (role === 'discussion' && resolution.link === 'verified' && refs.has(ref))
+                                ids.add(resolution.issueId);
+                        }
+                        visible = { mid, ids };
+                    } else {
+                        visible = { mid, ids: new Set(readable.map(o => o.oid)) };
+                    }
                 }
-                if (visible.ids.has(r.oid)) candidates.push({ item, meta, pending: !!r.pending });
+                after = matches ? [issueId, createdMs, mid] : [createdMs, mid, r.discussionOrder, r.ref, r.oid];
+                if (visible.ids.has(matches ? issueId : r.oid))
+                    candidates.push({ item, meta, pending: !!r.pending });
                 continue;
             }
             candidates.push({ item, meta, pending: !!r.pending });

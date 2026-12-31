@@ -208,6 +208,7 @@ export function mountProject({ element, projectId, api, signal }) {
 
     async function readPoints(state, candidate, abort) {
         const points = [];
+        const issuesWithInsights = new Set();
         let range = candidate, token = state.criteriaRevision, cursor, settings, excluded, effectiveRange, saved = false;
         do {
             const response = await get('points', { ...dates(range), snapshotRevision: state.snapshotRevision,
@@ -236,9 +237,10 @@ export function mountProject({ element, projectId, api, signal }) {
                 points.push({ issueId, completionMs, cycleMs, cycleDays: cycleMs / 86400000, typeId,
                     priorityId: priorityId === 'unknown' ? undefined : priorityId,
                     resolutionId: resolutionId === 'unknown' ? undefined : resolutionId });
+            for (const id of response.issuesWithInsights ?? []) issuesWithInsights.add(id);
             cursor = response.nextCursor;
         } while (cursor || !settings);
-        return { points, range: effectiveRange ?? range,
+        return { points, issuesWithInsights, range: effectiveRange ?? range,
             excluded, settings, saved,
             snapshot: { snapshotRevision: state.snapshotRevision, criteriaRevision: token } };
     }
@@ -324,6 +326,16 @@ export function mountProject({ element, projectId, api, signal }) {
         fitPlot();
         const dirty = new Set();
         let write = Promise.resolve(), read, version = 0, debounce, cache, renderedKey, chart, review;
+        window.addEventListener('plugins-changed', async () => {
+            const result = cache?.result;
+            if (!result?.issuesWithInsights?.size) return;
+            try {
+                const current = await get('state', undefined, scope.signal);
+                if (!active() || cache?.result !== result || current.insightsEnabled) return;
+                chart?.clearInsights();
+                result.issuesWithInsights.clear();
+            } catch { /* The existing chart retains its last verified data. */ }
+        }, { signal: scope.signal });
         let range = rangeFor(prefs.period);
         const labelStatuses = ids => ids.map(id => labels.get(id) ?? 'ID ' + id).join(', ');
         const selectionKey = () => JSON.stringify([range.startMs, range.endMs,
@@ -423,7 +435,7 @@ export function mountProject({ element, projectId, api, signal }) {
             showSampleNotes(notices, sample, result.points.length, result.excluded, filtering);
             if (sample.points.length)
                 chart = mountScatterplot(plot, sample, result.range, effective, priorities, {
-                    get, projectId, state, snapshot: result.snapshot, labels,
+                    get, projectId, state, snapshot: result.snapshot, labels, withInsights: result.issuesWithInsights,
                     onInvalid: () => open('Issue access or Analytics data changed. Showing the current selection.'),
                 });
         }

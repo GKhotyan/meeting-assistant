@@ -277,7 +277,7 @@ export class Repository {
         const { sid, epoch } = this.scope(c.p.access.scope);
         this.db.exec('BEGIN');
         try {
-            if (c.op === 'getIssueHistory' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting')
+            if (c.op === 'getIssueHistory' || c.op === 'getIssueInsightMatches' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting')
                 return this.pages.read(c, ctx, sid, epoch);
             const key: Key = [sid, c.p.mid];
             const state = this.state(key, ctx);

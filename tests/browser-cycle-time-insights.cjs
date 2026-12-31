@@ -92,10 +92,23 @@ const story = [
     });
     await page.addInitScript(() => {
       const proto = CanvasRenderingContext2D.prototype;
-      const arc = proto.arc;
+      const { arc, fill, stroke } = proto;
       proto.arc = function (x, y, ...args) {
-        if (this.canvas.closest('.jira-analytics')) (this.canvas.dots ??= new Map()).set(x, y);
+        if (this.canvas.closest('.jira-analytics')) {
+          (this.canvas.dots ??= new Map()).set(x, y);
+          this.dot = { x };
+        }
         return arc.call(this, x, y, ...args);
+      };
+      proto.fill = function (...args) {
+        if (this.dot) this.dot.fill = [this.fillStyle, this.globalAlpha];
+        return fill.apply(this, args);
+      };
+      proto.stroke = function (...args) {
+        if (this.dot?.fill) (this.canvas.markers ??= new Map()).set(this.dot.x,
+          { fill: this.dot.fill, stroke: this.globalAlpha, outlineWidth: this.lineWidth });
+        this.dot = undefined;
+        return stroke.apply(this, args);
       };
     });
     await page.goto(origin + '/#project/' + project + '/plugin/jira-analytics/analytics');
@@ -119,6 +132,18 @@ const story = [
       await chart.click({ position: await point(index) });
       await dialog.getByText('Status history').waitFor();
     };
+    const legend = page.getByText('Darker outline · Meeting Insights', { exact: true });
+    await legend.waitFor();
+    await point(0);
+    const styles = await chart.evaluate(el => [...el.markers].sort((a, b) => a[0] - b[0]).map(([, style]) => style));
+    assert.equal(styles.length, 3);
+    assert.equal(styles[0].stroke, 1);
+    assert.equal(styles[2].stroke, 1);
+    assert.ok(styles[1].stroke < styles[0].stroke);
+    assert.deepEqual(styles.map(s => Number(s.outlineWidth.toFixed(1))), [1.8, .9, 1.8]);
+    assert.deepEqual(styles[1].fill, styles[0].fill);
+    assert.deepEqual(styles[2].fill, styles[0].fill);
+    assert.match(await chart.getAttribute('aria-label'), /2 with Meeting Insights/);
     await chart.hover({ position: await point(0) });
     await page.locator('.issue-popup .issue-key').waitFor();
     assert.equal(reads, 0);
@@ -172,6 +197,7 @@ const story = [
     await shot('long-text');
     await plugins.setEnabled('issue-insights', false);
     await rows.first().waitFor({ state: 'detached' });
+    await legend.waitFor({ state: 'hidden' });
     assert.ok(await dialog.isVisible());
     await close();
     const count = reads;

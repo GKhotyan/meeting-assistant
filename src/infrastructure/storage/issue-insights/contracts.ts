@@ -126,10 +126,8 @@ export type Row = Observation & {
     run: Id; transcriptVer: Hash; extractor: string; editRev: number; corrected: boolean
     fresh: Fresh; coverage: Input['coverage']
 }
-export type Pair = {
-    mid: Id; createdMs: Ms; issueId: Id; roles: readonly Mention['role'][]
-    occurrences: number; fresh: Fresh
-}
+export type IssueMatch = { mid: Id; createdMs: Ms; issueId: Id; fresh: Fresh }
+export type Pair = IssueMatch & { roles: readonly Mention['role'][]; occurrences: number }
 export type Coverage = {
     completeness: 'partial' | 'complete' | 'unknown'; checkedMs: Ms
     eligibleMeetings: number | null; processedMeetings: number | null
@@ -150,6 +148,7 @@ export interface InsightsStore {
     getProcessingState(p: MeetingKey & { view?: true }): Reply<Processing>
     checkFreshness(p: Check): Reply<Fresh>
     getIssueHistory(p: IssueKey & Search): Reply<Page<Row>>
+    getIssueInsightMatches(p: Op & Paging & { issueIds: readonly Id[] }): Reply<Page<IssueMatch>>
     getIssueMeetings(p: IssueKey & Paging & { period?: Window; discussionOnly?: boolean }): Reply<Page<Pair>>
     getIssuesByMeeting(p: MeetingKey & Paging): Reply<Page<Pair>>
     saveManualCorrection(p: Edit): Reply<Correction>
@@ -195,7 +194,7 @@ export type Context = {
     generation: string; issueIds: string[]; issueKeys?: [string, string][]; writeIds?: string[]; current?: Current; source?: Source; now: number;
 };
 export type Request = { id: number; command: Command; context: Context };
-export type Candidate = { item: Row | Pair; meta: ResultMeta; pending: boolean };
+export type Candidate = { item: IssueMatch; meta: ResultMeta; pending: boolean };
 export type Batch = { candidates: Candidate[]; next: string | null };
 export type Output = Begun | Published | Attempt | Processing | Detail | MeetingObservations | Fresh | Correction | Batch |
 { deletedPartitions: number } | { integrity: 'ok'; schema: 1 };

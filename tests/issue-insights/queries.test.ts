@@ -140,4 +140,13 @@ sqliteTest('meeting view pages newest meetings first, preserving speech order an
         cursor = page.next;
     } while (cursor);
     assert.deepEqual(rows, [['new', 'Waiting for access'], ['new', 'Second'], ['old', 'Waiting for access']]);
+    const matches = [];
+    cursor = null;
+    do {
+        const page = await ok(store.getIssueInsightMatches({ access: issue.access, signal: issue.signal,
+            issueIds: [issue.issueId], limit: 1, ...(cursor && { cursor }) }));
+        matches.push(...page.items.map(({ mid, issueId }) => [mid, issueId]));
+        cursor = page.next;
+    } while (cursor);
+    assert.deepEqual(matches, [['old', issue.issueId], ['new', issue.issueId]]);
 });

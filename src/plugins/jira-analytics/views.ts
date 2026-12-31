@@ -61,6 +61,7 @@ export function savedCriteria(id: string, result: Available, prefs?: AnalyticsPr
 
 export interface MeetingInsights {
     enabled(): boolean;
+    matches(projectId: string, issueIds: readonly string[], criteriaRev: string, signal: AbortSignal): Promise<string[]>;
     read(projectId: string, issueId: string, criteriaRev: string, signal: AbortSignal, cursor?: string): Promise<{
         items: { createdMs: number; kind: string; body: string }[]; nextCursor?: string;
     }>;
@@ -109,8 +110,19 @@ export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal,
     if (result.status === 'coverage') return { ...response, coverage: result.coverage };
     if (result.status === 'no-working-statuses') return { ...response, status: result.status };
     current(result.status === 'points');
+    let issuesWithInsights: string[] | undefined;
+    if (insights?.enabled() && result.items.length) {
+        const stamp = scope.snapshotStamp?.();
+        issuesWithInsights = await insights.matches(id, result.items.map(p => p.issueId), base, signal);
+        signal.throwIfAborted();
+        const now = scope.storage.context('return');
+        current(now.state?.revision === state.revision && !now.state.checking && !now.state.restricted &&
+            now.binding.revision === binding.revision && now.preferences?.revision === preferences?.revision &&
+            scope.snapshotStamp?.() === stamp);
+    }
     return { ...response, coverage: result.coverage, excludedByReason: result.excluded,
         settings: result.settings, nextCursor: result.nextCursor,
+        ...(issuesWithInsights?.length && { issuesWithInsights }),
         items: result.items.map(p => [p.issueId, p.completionMs, p.cycleMs, p.typeId,
             p.priorityId === undefined ? 'unknown' : p.priorityId, p.resolutionId === undefined ? 'unknown' : p.resolutionId]) };
 }

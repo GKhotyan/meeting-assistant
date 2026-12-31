@@ -362,6 +362,35 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
         throw new StorageError('cancelled');
     }
 
+    async function readMatches(projectId: string, ids: readonly string[], criteriaRev: string, signal: AbortSignal) {
+        if (!ids.length) return [];
+        const grant = await access(projectId, signal, true);
+        if (!grant.ok || grant.value.criteriaRev !== criteriaRev) return [];
+        const keys = authorize(grant.value)?.issueKeys;
+        const issueIds = [...new Set(ids)].filter(id => keys?.has(id));
+        if (!issueIds.length) return [];
+        const matches = new Set<string>();
+        let cursor: string | undefined;
+        do {
+            const revision = sources.pageRevision;
+            const result = await run(undefined, s => s.getIssueInsightMatches({
+                access: grant.value, issueIds, signal, limit: 100, ...(cursor && { cursor }),
+            }));
+            if (!result.ok) return [];
+            // A cold source scan may invalidate the cursor before it can be reused.
+            if (revision !== sources.pageRevision && (cursor || result.value.next)) {
+                matches.clear();
+                cursor = undefined;
+                continue;
+            }
+            for (const { issueId } of result.value.items) matches.add(issueId);
+            if (matches.size === issueIds.length || !result.value.next)
+                return !signal.aborted && authorize(grant.value) ? [...matches] : [];
+            cursor = result.value.next;
+        } while (!signal.aborted);
+        return [];
+    }
+
     function purge(mid: string) {
         sources.invalidate(mid);
         const identity = installedDatabase(root);
@@ -378,7 +407,7 @@ export function createInsightsHost({ meetings, schedules, work, active, deleting
     }
 
     return {
-        api, lifecycle, purge, history: { enabled, read: readHistory },
+        api, lifecycle, purge, history: { enabled, read: readHistory, matches: readMatches },
         started() { startup = false; },
         busy: (mid: string) => jobs.has(mid),
         invalidate: (mid: string) => sources.invalidate(mid),

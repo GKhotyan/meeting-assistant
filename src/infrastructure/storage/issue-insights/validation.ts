@@ -143,6 +143,11 @@ export function validateCommand(c: Command) {
             exact(p, 'access issueId', 'cursor limit period discussionOnly');
             if ('discussionOnly' in p) ensure(typeof p.discussionOnly === 'boolean');
             break;
+        case 'getIssueInsightMatches':
+            exact(p, 'access issueIds', 'cursor limit');
+            ensure(!c.p.access.mid && Array.isArray(c.p.issueIds) && c.p.issueIds.length > 0 &&
+                c.p.issueIds.length <= 500 && c.p.issueIds.every(jira));
+            break;
         case 'getIssuesByMeeting': exact(p, 'access mid', 'limit cursor'); break;
         case 'deleteMeetingData': exact(p, 'mid'); break;
         case 'backup': exact(p, 'destination'); ensure(text(c.p.destination, 4096)); break;

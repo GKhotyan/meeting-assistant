@@ -4,8 +4,8 @@ import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { WorkLifecycle } from '../core/work-lifecycle';
 import type {
-    Access, Batch, Command, Context, Current, ErrorCode, Input, InsightsStore, Operation, Output, Page, Pair,
-    Reply, Request, Response, Row, Source
+    Access, Batch, Command, Context, Current, ErrorCode, Input, InsightsStore, IssueMatch, Operation, Output, Page,
+    Reply, Request, Response, Source
 } from '../infrastructure/storage/issue-insights/contracts';
 import type { Options } from '../infrastructure/storage/issue-insights/database';
 import { codeOf, ensure } from '../infrastructure/storage/issue-insights/errors';
@@ -32,16 +32,16 @@ type Config = Options & {
     host: InsightsHost; readOnly?: boolean; terminate?: AbortSignal;
     onClosed?(store: InsightsStore): void;
 };
-type Result = { ok: false; code: ErrorCode } | { ok: true; value: Output | Page<Row | Pair> };
+type Result = { ok: false; code: ErrorCode } | { ok: true; value: Output | Page<IssueMatch> };
 type Job = {
     command: Command; signal?: AbortSignal; resolve: (result: Result) => void; generation?: string;
     id: number; context?: Context; admitted?: boolean; failure?: ErrorCode
 };
 
-function page(host: InsightsHost, c: Command, data: Batch, checked = new Map<string, Current>()): Page<Row | Pair> {
-    ensure(c.op === 'getIssueHistory' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting');
+function page(host: InsightsHost, c: Command, data: Batch, checked = new Map<string, Current>()): Page<IssueMatch> {
+    ensure(c.op === 'getIssueHistory' || c.op === 'getIssueInsightMatches' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting');
     const { access } = c.p;
-    const items: (Row | Pair)[] = [];
+    const items: IssueMatch[] = [];
     for (const { item, meta, pending } of data.candidates) {
         if (!checked.has(item.mid)) checked.set(item.mid, host.lookup(access, item.mid));
         const current = checked.get(item.mid);
@@ -101,6 +101,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             }
             const grant = host.authorize(p.access, phase);
             ensure(grant && (!('issueId' in p) || grant.issueIds.includes(p.issueId)), 'denied');
+            if ('issueIds' in p) ensure(p.issueIds.every(id => grant.issueKeys?.has(id)), 'denied');
             if (job.generation === undefined) job.generation = grant.generation;
             ensure(grant.generation === job.generation, 'stale');
             const current = 'mid' in p ? host.lookup(p.access, p.mid) : undefined;
@@ -152,7 +153,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
-                    if ((command.op === 'getMeetingObservations' || 'meetingView' in command.p ||
+                    if ((command.op === 'getMeetingObservations' || command.op === 'getIssueInsightMatches' || 'meetingView' in command.p ||
                         (command.op === 'getProcessingState' && command.p.view)) && auth)
                         context.issueKeys = [...(auth.grant.issueKeys ?? [])];
                     if (auth?.writeIds) context.writeIds = auth.writeIds;
@@ -207,6 +208,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             checkFreshness: p => submit('checkFreshness', p),
             saveManualCorrection: p => submit('saveManualCorrection', p),
             getIssueHistory: p => submit('getIssueHistory', p),
+            getIssueInsightMatches: p => submit('getIssueInsightMatches', p),
             getIssueMeetings: p => submit('getIssueMeetings', p),
             getIssuesByMeeting: p => submit('getIssuesByMeeting', p),
             deleteMeetingData: p => submit('deleteMeetingData', p),

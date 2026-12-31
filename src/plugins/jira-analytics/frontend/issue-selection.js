@@ -38,7 +38,10 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
     function checkAccess(signal) {
         return get('state', undefined, signal).then(current => {
             signal.throwIfAborted();
-            if (!current.insightsEnabled) drawer?.hideInsights();
+            if (!current.insightsEnabled) {
+                drawer?.hideInsights();
+                plot.clearInsights();
+            }
             if (current.accessState !== 'available' || current.site !== state.site ||
                 current.bindingRevision !== state.bindingRevision || current.catalogRevision !== state.catalogRevision ||
                 current.snapshotRevision !== snapshot.snapshotRevision || current.criteriaRevision !== state.criteriaRevision)
@@ -159,7 +162,8 @@ export function mountIssueSelection(canvas, plot, { get, projectId, snapshot, st
             if (!alive(signal)) return;
             contents.replaceChildren(issueCard(issue, labels, color(point)));
             contents.style.minHeight = '';
-            if (keyboard) announcement.textContent = issue.key + ' · ' + issue.summary + ' · ' + formatDuration(issue.totalMs);
+            if (keyboard) announcement.textContent = issue.key + ' · ' + issue.summary + ' · ' + formatDuration(issue.totalMs) +
+                (plot.hasInsights(point) ? ' · Meeting Insights available' : '');
             reveal();
         }).catch(() => {
             if (!alive(signal)) return;
