@@ -165,11 +165,19 @@ const { createApp } = require("../dist/src/server/app");
     await page.locator("#schedule-bot").fill("Updated assistant");
     await page.locator("#schedule-name").fill("Updated daily");
     await page.locator("#schedule-time").fill("11:15");
-    await page.route('**/api/schedules/*', route => route.request().method()==='PUT' ? route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Test save failure'})}) : route.continue(), {times:1});
+    const scheduleUrl = base + '/api/schedules/' + encodeURIComponent(scheduler.list()[0].id);
+    const failSave = route => {
+      if (route.request().method() !== 'PUT') return route.continue();
+      return route.fulfill({ status: 500, json: { error: 'Test save failure' } });
+    };
+    await page.route(scheduleUrl, failSave);
+    // A catalog read can finish before the save request reaches the server.
+    assert.equal(await page.evaluate(async () => (await fetch('/api/schedules/ai-options')).status), 200);
     await page.getByRole('button', {name:'Save changes',exact:true}).click();
     await page.getByText('Test save failure',{exact:true}).waitFor();
     assert.equal(await page.locator('#schedules > #schedule-form').count(), 1);
     assert.equal(await page.locator('#schedule-name').inputValue(), 'Updated daily');
+    await page.unroute(scheduleUrl, failSave);
     await page.getByRole('button', {name:'Save changes',exact:true}).click();
     await page.locator(".schedule-card").getByText("Updated daily", { exact: true }).waitFor();
     assert.equal(scheduler.list()[0].enabled, false);
