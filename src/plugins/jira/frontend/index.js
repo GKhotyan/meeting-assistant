@@ -1,7 +1,8 @@
+import { consumers, mountAdditionalSettings } from './additional';
+export { mountSchedule } from './additional';
 import { mountIssueUpdates } from './issue-updates';
 
 const endpoint = '/api/plugins/jira/';
-const ocrSourceId = 'screen-ocr';
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -186,11 +187,21 @@ export async function mountProject({ element, projectId, api, signal }) {
   }, { signal });
 }
 
-function issueItem(issue) {
+const sourceNames = {
+  transcript: 'Transcript',
+  'ai-screen-analysis': 'Screen analysis',
+  'screen-ocr': 'Screen OCR',
+  additional: 'Additional issues',
+};
+const sourceOrder = Object.keys(sourceNames);
+const countIssues = count => count + (count === 1 ? ' issue' : ' issues');
+
+function issueItem({ issue, sources }) {
   const item = node('li');
   const link = node('a', issue.key);
   link.href = issue.url;
-  item.append(link, node('strong', issue.summary), node('span', issue.status || 'Status unavailable', 'muted'));
+  const tags = node('span', sources.map(source => sourceNames[source] ?? source).join(' · '), 'muted jira-issue-origin');
+  item.append(link, node('strong', issue.summary), node('span', issue.status || 'Status unavailable', 'muted'), tags);
   if (issue.description) {
     const details = node('details');
     details.append(node('summary', 'Description'), node('p', issue.description));
@@ -201,142 +212,246 @@ function issueItem(issue) {
 
 export function mount({ element, meetingId, api, signal, tabId }) {
   if (tabId === 'prepare-updates') return mountIssueUpdates({ element, meetingId, api, signal });
+  const query = '?meetingId=' + encodeURIComponent(meetingId);
   const meetingPath = '/api/sessions/' + encodeURIComponent(meetingId);
-  const issuesPath = endpoint + 'issue-sources?meetingId=' + encodeURIComponent(meetingId);
-  const sourceSelect = node('select', '', 'jira-issue-source');
-  sourceSelect.setAttribute('aria-label', 'Issue source');
-  const button = node('button', 'Fetch issues');
-  button.type = 'button';
-  button.disabled = true;
-  const feedback = status();
-  const message = node('span');
-  const dots = node('span', '…', 'jira-progress-dots');
-  dots.hidden = true;
-  dots.setAttribute('aria-hidden', 'true');
-  feedback.append(message, dots);
+  const issuesPath = endpoint + 'issue-sources' + query;
+  const additionalPath = endpoint + 'additional' + query;
+  element.classList.add('jira-meeting');
+  const rows = node('dl', '', 'jira-source-rows');
+  const fetchButton = node('button', 'Fetch issues');
+  fetchButton.type = 'button';
+  const settingsButton = node('button', 'Settings', 'secondary');
+  settingsButton.type = 'button';
+  settingsButton.setAttribute('aria-expanded', 'false');
+  settingsButton.setAttribute('aria-controls', 'jira-meeting-settings');
   const actions = node('div', '', 'jira-fetch-actions');
   const configure = settingsLink();
-  configure.hidden = true;
-  actions.append(sourceSelect, button, feedback, configure);
-  const results = node('ul', '', 'jira-issues');
-  const destination = node('p', '', 'muted');
-  element.append(destination, actions, results);
+  actions.append(fetchButton, settingsButton, configure);
+  const feedback = status();
+  const destination = node('p', '', 'muted jira-destination');
+  const form = node('div', '', 'jira-additional jira-meeting-settings');
+  form.id = 'jira-meeting-settings';
+  form.hidden = true;
+  const referencesHeading = node('h4');
+  const references = node('ul', '', 'jira-issues');
+  const candidates = node('details', '', 'jira-candidates');
+  const candidatesHeading = node('summary');
+  const candidatesList = node('ul', '', 'jira-issues');
+  candidates.append(candidatesHeading, candidatesList);
+  element.append(node('h3', 'Jira issues'), rows, destination, actions, feedback, form, referencesHeading, references, candidates);
 
-  let timer, automation, resultKey, submitting, pollError = '';
-  let sources = [];
-  const fetchErrors = new Map();
-  let loaded = false, configured = true, running = false;
-  let checkedMeeting = false, restored = false, action = 0;
+  let timer, automation, data, scope, listed, rowsKey, operation, settingsRequest;
+  let polling = false, additionalPending = false, additionalError = '', problem = '', revision = 0;
+  const outcomes = new Map();
   const workflowActive = () => ['queued', 'running'].includes(automation?.status);
-  const selectedSource = () => sources.find(source => source.id === sourceSelect.value);
-  const canFetch = source => Boolean(source?.formVersion && !source.hint && loaded && configured && !submitting && !running && !workflowActive());
+  const sources = () => (data?.sources ?? []).slice().sort((a, b) => sourceOrder.indexOf(a.id) - sourceOrder.indexOf(b.id));
+  const fetchable = () => sources().filter(source => source.formVersion);
+  const busy = () => !!operation || additionalPending || data?.running || workflowActive();
 
-  function showSources(next) {
-    const previous = sourceSelect.value;
-    if (next.length !== sources.length || next.some((source, i) =>
-      source.id !== sources[i].id || source.title !== sources[i].title)) {
-      sourceSelect.replaceChildren(...next.map(source => {
-        const option = node('option', source.title);
-        option.value = source.id;
-        return option;
-      }));
+  function sourceState(source) {
+    if (operation?.has(source.id) || source.id === 'screen-ocr' && workflowActive() && automation.currentStep === 'jira:issues')
+      return 'Loading…';
+    const count = source.result?.issues.length ?? 0;
+    const detected = source.detected;
+    const unavailable = outcomes.get(source.id)?.unavailable ?? source.result?.unavailable ?? [];
+    const error = outcomes.get(source.id)?.error ?? source.error;
+    if (error || unavailable.length && unavailable.length === detected)
+      return 'Could not load issues' + (count ? ' · ' + countIssues(count) + ' kept' : '');
+    if (unavailable.length && count === detected) return countIssues(count) + ' kept · Refresh incomplete';
+    if (source.result) return count < detected ? count + ' of ' + detected + ' issues loaded' : countIssues(count) + ' loaded';
+    return detected ? countIssues(detected) + ' detected' : 'No issue references found';
+  }
+
+  function renderRows() {
+    const entries = sources().map(source => [
+      sourceNames[source.id] ?? source.title, sourceState(source),
+      source.id === 'transcript' && !source.detected ? source.hint : undefined,
+    ]);
+    if (scope) {
+      const selected = scope[scope.selected];
+      let copy = 'Not configured';
+      if (additionalPending || scope.status === 'Fetching') copy = 'Loading…';
+      else if (selected) {
+        copy = (scope.issues.length < selected.count ? 'Saved issues unavailable' : countIssues(selected.count) + ' loaded') +
+          ' · ' + (scope.selected === 'start' ? 'Loaded at meeting start' : 'Updated manually') +
+          (selected.status === 'Partial' ? ' · Partial list' : '') +
+          (scope.error ? ' · Last fetch failed' : '');
+      } else if (scope.error) copy = 'Could not load issues';
+      else if (scope.startFilter) copy = 'Filter saved · No issues loaded';
+      entries.push(['Additional issues', copy, selected ?
+        new Date(selected.receivedAt).toLocaleString() + ' · ' + consumers(selected) : undefined]);
     }
-    sources = next;
-    sourceSelect.value = (next.find(source => source.id === previous) ??
-      next.find(source => source.id === ocrSourceId) ?? next[0])?.id ?? '';
+    const key = JSON.stringify(entries);
+    if (key === rowsKey) return;
+    rowsKey = key;
+    rows.replaceChildren(...entries.map(([title, copy, hint]) => {
+      const group = node('div');
+      const value = node('dd', copy);
+      if (hint) value.append(node('small', hint, 'muted'));
+      group.append(node('dt', title), value);
+      return group;
+    }));
+  }
+
+  function renderIssues() {
+    const unique = new Map();
+    function add(issue, source) {
+      const entry = unique.get(issue.url);
+      if (entry) entry.sources.add(source);
+      else unique.set(issue.url, { issue, sources: new Set([source]) });
+    }
+    for (const source of sources()) {
+      for (const issue of source.result?.issues ?? []) add(issue, source.id);
+    }
+    for (const issue of scope?.issues ?? []) add(issue, 'additional');
+    const referenced = [], additional = [];
+    for (const entry of unique.values()) {
+      const sources = [...entry.sources];
+      const issue = sources.length > 1 ? { ...entry.issue, key: entry.issue.url.split('/').at(-1) } : entry.issue;
+      (sources[0] === 'additional' ? additional : referenced).push({ issue, sources });
+    }
+    const key = JSON.stringify([referenced, additional]);
+    if (key === listed) return;
+    listed = key;
+    referencesHeading.hidden = !referenced.length;
+    referencesHeading.textContent = 'Referenced issues (' + referenced.length + ')';
+    references.replaceChildren(...referenced.map(issueItem));
+    candidates.hidden = !additional.length;
+    candidatesHeading.textContent = 'Additional issues (' + additional.length + ')';
+    candidatesList.replaceChildren(...additional.map(issueItem));
   }
 
   function render() {
-    const source = selectedSource();
-    const result = source?.result;
-    const ocrSelected = !source || source.id === ocrSourceId;
-    const fetching = submitting ? source?.id === submitting :
-      running || (ocrSelected && workflowActive() && automation.currentStep === 'jira:issues');
-    const waiting = ocrSelected && workflowActive() && !result;
-    const unavailable = result?.unavailable ?? [];
-    const issueCount = result?.issues.length ?? 0;
-    const workflowError = ocrSelected && !result && automation?.currentStep === 'jira:issues' &&
-      ['failed', 'interrupted'].includes(automation.status) ? automation.error : '';
-    const problem = fetchErrors.get(source?.id) || source?.error || pollError ||
-      (unavailable.length ? 'Unavailable issues: ' + unavailable.join(', ') : '') || workflowError;
-    const copy = fetching ? 'Fetching Jira issues' : waiting ? 'Waiting for meeting automation' :
-      problem || (!loaded ? 'Loading Jira status' : !configured ? '' :
-        source?.hint ? source.hint :
-        result ? (issueCount === 1 ? '1 Jira issue loaded.' : issueCount ? issueCount + ' Jira issues loaded.' :
-          'No confirmed Jira issues in this meeting.') : source ? 'No Jira issues loaded yet.' : 'Transcribe the meeting or analyze screenshots to find Jira issues.');
-    sourceSelect.hidden = !configured || !sources.length;
-    sourceSelect.disabled = sources.length < 2;
-    button.disabled = !canFetch(source);
-    button.hidden = !configured;
-    configure.hidden = configured;
-    dots.hidden = !fetching && !waiting && loaded;
-    feedback.hidden = !copy;
-    feedback.className = !fetching && !waiting && problem ? 'error' : 'muted';
-    if (message.textContent !== copy) message.textContent = copy;
-
-    const nextKey = JSON.stringify([source?.id, result?.issues]);
-    if (nextKey !== resultKey) {
-      resultKey = nextKey;
-      results.replaceChildren(...(result?.issues ?? []).map(issueItem));
-    }
+    renderRows();
+    renderIssues();
+    const configured = data?.configured;
+    fetchButton.hidden = configured === false || !fetchable().length;
+    fetchButton.disabled = busy();
+    configure.hidden = configured !== false;
+    settingsButton.hidden = !configured || !scope && !additionalError && !fetchable().length;
+    settingsButton.disabled = busy();
+    destination.textContent = data?.destination && fetchable().length ? 'Issue keys will be sent to ' + data.destination : '';
+    feedback.className = problem ? 'error' : 'muted';
+    feedback.textContent = operation ? 'Fetching Jira issues…' : problem ||
+      (!data ? 'Loading Jira sources…' : configured && !data.sources.length && !scope?.selected ?
+        'Transcribe the meeting or analyze screenshots to find Jira issue references.' : '');
   }
 
-  async function fetchIssues(source) {
-    if (!canFetch(source)) return;
-    action++;
-    submitting = source.id;
-    fetchErrors.delete(source.id);
+  function showSettings() {
+    settingsRequest?.abort();
+    settingsRequest = new AbortController();
+    const local = AbortSignal.any([signal, settingsRequest.signal]);
+    form.replaceChildren();
+    const sourceDetails = node('details', '', 'jira-source-settings');
+    sourceDetails.append(node('summary', 'Issue references'));
+    for (const source of fetchable()) {
+      const group = node('div');
+      const title = sourceNames[source.id] ?? source.title;
+      const button = node('button', 'Fetch from ' + title.toLowerCase(), 'secondary');
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        const current = fetchable().find(item => item.id === source.id);
+        if (current?.formVersion === source.formVersion) void fetchIssues([source]);
+        else {
+          problem = 'The Jira source changed. Reopen Settings to review the issue keys.';
+          render();
+        }
+      }, { signal: local });
+      group.append(node('p', title + ' · ' + source.keys.join(', '), 'muted'), button);
+      sourceDetails.append(group);
+    }
+    if (fetchable().length) form.append(sourceDetails);
+    if (!scope) {
+      if (additionalError) form.append(node('p', additionalError, 'muted'));
+      return;
+    }
+    const additional = node('div');
+    form.append(node('h4', 'Additional issues'), additional);
+    const reviewedScope = scope;
+    mountAdditionalSettings({ element: additional, api, signal: local, scope: reviewedScope,
+      async post(input) {
+        const sending = input.action === 'fetch' || input.action === 'select';
+        if (sending) {
+          revision++;
+          additionalPending = true;
+          render();
+        }
+        try { return await api(additionalPath, 'POST', { ...input, formVersion: reviewedScope.formVersion }, local); }
+        catch (error) {
+          // Keep the draft available. A changed destination must be opened and reviewed again.
+          if (!local.aborted && error.status === 409) {
+            try {
+              const fresh = await api(additionalPath, 'GET', undefined, local);
+              if (!local.aborted) scope = fresh;
+            } catch { /* Keep the server's original error. */ }
+            throw Error(error.message + ' Close and reopen Settings to review the latest Jira context.');
+          }
+          throw error;
+        } finally {
+          additionalPending = false;
+          if (!local.aborted) render();
+        }
+      },
+      update(next) {
+        scope = next;
+        render();
+        showSettings();
+      },
+    });
+  }
+
+  async function fetchIssues(selections) {
+    if (busy() || !selections.length || signal.aborted) return;
+    revision++;
+    operation = new Set(selections.map(source => source.id));
+    problem = '';
     render();
     try {
-      const data = await api(issuesPath, 'POST', { source: source.id, formVersion: source.formVersion }, signal);
-      if (signal.aborted) return;
-      configured = data.configured;
-      pollError = '';
-      if (source.result?.issues.length && !data.issues.length && data.unavailable.length)
-        fetchErrors.set(source.id, 'Unavailable issues: ' + data.unavailable.join(', '));
-      else source.result = configured ? data : undefined;
-    } catch (failure) {
-      if (!signal.aborted) fetchErrors.set(source.id, failure.message);
+      const { outcomes: result } = await api(endpoint + 'fetch-issue-sources' + query, 'POST', {
+        selections: selections.map(({ id, formVersion }) => ({ source: id, formVersion })),
+      }, signal);
+      data = await api(issuesPath, 'GET', undefined, signal);
+      for (const outcome of result) outcomes.set(outcome.source, outcome);
+    } catch (error) {
+      if (!signal.aborted) problem = error.message;
     } finally {
-      submitting = undefined;
+      operation = undefined;
       if (!signal.aborted) render();
     }
   }
 
-  let polling = false;
   async function refresh() {
     if (signal.aborted || document.hidden || polling) return;
     clearTimeout(timer);
     polling = true;
-    const current = action;
+    const current = revision;
     try {
-      if (submitting) return;
-      if (!checkedMeeting || workflowActive()) {
+      if (operation || additionalPending) return;
+      const next = await api(issuesPath, 'GET', undefined, signal);
+      if (signal.aborted || current !== revision) return;
+      if (next.destination !== data?.destination) outcomes.clear();
+      for (const source of next.sources) {
+        const previous = data?.sources.find(item => item.id === source.id);
+        if (previous?.formVersion !== source.formVersion || JSON.stringify(previous?.result) !== JSON.stringify(source.result))
+          outcomes.delete(source.id);
+      }
+      data = next;
+      if (!automation || workflowActive()) {
         const meeting = await api(meetingPath, 'GET', undefined, signal);
-        if (signal.aborted || current !== action) return;
-        checkedMeeting = true;
-        automation = meeting.automation;
+        if (signal.aborted) return;
+        automation = meeting.automation ?? {};
       }
-      if (document.hidden) return;
-      const data = await api(issuesPath, 'GET', undefined, signal);
-      if (signal.aborted || current !== action) return;
-      loaded = true;
-      configured = data.configured;
-      running = data.running;
-      destination.textContent = data.destination ? 'Issue keys will be sent to ' + data.destination : '';
-      showSources(data.sources);
-      pollError = '';
+      // Read the saved additional context locally. Opening the tab never triggers a Jira fetch.
+      const additional = await api(additionalPath, 'GET', undefined, signal).then(
+        value => ({ value }), error => ({ error: error.message }));
+      if (signal.aborted || current !== revision) return;
+      scope = additional.value;
+      additionalError = additional.error ?? '';
+      if (form.querySelector('h4') && !scope && !form.hidden) showSettings();
       render();
-      // Older completed workflows have summary context but no saved Jira list.
-      const ocr = sources.find(source => source.id === ocrSourceId);
-      if (!document.hidden && !restored && ocr && !ocr.result && automation?.completed?.includes('jira:issues') && canFetch(ocr)) {
-        restored = true;
-        await fetchIssues(ocr);
-      }
-    } catch (failure) {
-      if (!signal.aborted && current === action) {
-        pollError = failure.message;
-        loaded = true;
+    } catch (error) {
+      if (!signal.aborted && current === revision) {
+        problem = error.message;
         render();
       }
     } finally {
@@ -345,13 +460,21 @@ export function mount({ element, meetingId, api, signal, tabId }) {
     }
   }
 
-  sourceSelect.addEventListener('change', render, { signal });
-  button.addEventListener('click', () => void fetchIssues(selectedSource()), { signal });
+  settingsButton.addEventListener('click', () => {
+    form.hidden = !form.hidden;
+    settingsButton.setAttribute('aria-expanded', String(!form.hidden));
+    if (form.hidden) settingsRequest?.abort();
+    else showSettings();
+  }, { signal });
+  fetchButton.addEventListener('click', () => void fetchIssues(fetchable()), { signal });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(timer);
     else void refresh();
   }, { signal });
   render();
   void refresh();
-  return () => clearTimeout(timer);
+  return () => {
+    clearTimeout(timer);
+    element.classList.remove('jira-meeting');
+  };
 }

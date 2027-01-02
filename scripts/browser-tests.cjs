@@ -5,10 +5,10 @@ const { join } = require('node:path');
 
 const groups = {
   default: [
-    'plugins', 'screen-ocr', 'ai-screen-analysis', 'jira', 'jira-analytics', 'outgoing-webhooks',
+    'plugins', 'screen-ocr', 'ai-screen-analysis', 'jira', 'jira-additional', 'jira-analytics', 'cycle-time-insights', 'issue-insights', 'outgoing-webhooks',
     'workspace', 'projects', 'integration-review', 'transcription', 'whisper',
     'summary', 'deepgram', 'ai-settings', 'recording-files', 'storage',
-    'compact-meetings', 'read-only', 'schedules', 'automation', 'attempts', 'zoom-settings',
+    'compact-meetings', 'read-only', 'schedules', 'ai-processing', 'automation', 'attempts', 'zoom-settings',
   ],
   container: ['capture', 'window', 'popups', 'scroll', 'zoom-container'],
 };

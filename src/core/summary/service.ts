@@ -1,3 +1,4 @@
+import { resolveModel, parseModel, type ModelSettings } from '../llm-selection';
 import { llmForm } from './destination';
 import { WorkLifecycle, untilCancelled } from '../work-lifecycle';
 import type { EventSink, SummaryExtensions, ContextFragment, SummaryContext } from '../../plugin-sdk';
@@ -5,18 +6,11 @@ import { readJsonFile } from '../read-file';
 import { writeJsonAtomic } from '../write-json';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { MeetingReader, Session } from '../meetings/types';
+import type { MeetingReader, Session, ModelSelection } from '../meetings/types';
 import { AppError } from '../meetings/types';
 import type { AIProvider, LLMProvider } from '../../providers/llm/types';
 export interface SummarySettings {
-    metadata(): {
-        provider: AIProvider;
-        providers: Record<AIProvider, {
-            model: string;
-            effort: string;
-            name?: string;
-        }>;
-    };
+    metadata(): ModelSettings;
     key?(provider: AIProvider): string;
 }
 import type { Transcript, Transcriptions } from '../transcription/service';
@@ -89,6 +83,7 @@ interface SummaryBlocker {
 interface SummaryHooks extends EventSink, SummaryExtensions {
     summarySources?(): { id: string; revision: number }[];
     finalFormatting?: SummaryFormatting;
+    referenceVersion?(id: string): string | undefined;
     manualBlocker?(session: Session): SummaryBlocker | undefined;
 }
 
@@ -195,27 +190,23 @@ export class Summaries {
                 processing = transcription.status === 'processing';
             } catch { /* Saved summaries remain readable when the source is unavailable. */ }
         }
-        const stale = instructionsChanged || (!!state.result && hash !== state.result.transcriptHash);
+        const reference = this.extensions?.finalFormatting?.reference;
+        const savedVersion = reference && Array.isArray(state.result?.additionalContext) &&
+            state.result.additionalContext.find(item => item && reference.appliesTo(item))?.content;
+        const referenceChanged = !!savedVersion && savedVersion !== this.extensions?.referenceVersion?.(id);
+        const stale = referenceChanged || instructionsChanged || (!!state.result && hash !== state.result.transcriptHash);
         return { session, revision, hash, previous, processing,
             state: { ...structuredClone(state), stale, instructions, instructionsChanged } };
     }
     get(id: string): SummaryState {
         return this.snapshot(id, false).state;
     }
-    private resolveTarget(resolved: SummaryInstructions) {
+    private resolveTarget(resolved: SummaryInstructions, override?: ModelSelection) {
         const { summaryModel, ...instructions } = resolved;
-        const settings = this.ai.metadata(), provider = summaryModel?.provider ?? settings.provider;
-        if (!Object.hasOwn(settings.providers, provider))
-            throw new AppError(400, 'The summary provider saved in Schedule is unavailable. Edit the scheduled meeting to choose another provider.');
-        const preferences = settings.providers[provider];
-        const model = summaryModel?.model ?? preferences.model;
-        const effort = summaryModel ? summaryModel.effort ?? 'default' : preferences.effort;
-        const selectedProvider = this.providers.get(provider);
-        if (!selectedProvider.availability().configured)
-            throw new AppError(400, 'Configure the selected provider or save its API key in AI settings first.');
-        const apiKey = this.ai.key?.(provider);
-        selectedProvider.describe(model, effort);
-        return { apiKey, provider, preferences, model, effort, selectedProvider, instructions };
+        const { provider: selectedProvider, preferences, model, effort } =
+            resolveModel(this.ai.metadata(), this.providers, summaryModel, override);
+        const provider = selectedProvider.id;
+        return { apiKey: this.ai.key?.(provider), provider, preferences, model, effort, selectedProvider, instructions, override };
     }
     private async readContext(id: string): Promise<SummaryContext> {
         if (!this.extensions) return { fragments: [], warnings: [] };
@@ -235,10 +226,10 @@ export class Summaries {
         result: SummaryResult | undefined, target: ReturnType<Summaries['resolveTarget']>, context: SummaryContext) {
         return llmForm(target.selectedProvider, target.model, target.effort, target.apiKey,
             ['summary', session.id, session.createdAt, session.meetingName, session.scheduleId, revision, hash, previous,
-                instructions, result, this.sources(), context.fragments, context.warnings]);
+                instructions, target.override, result, this.sources(), context.fragments, context.warnings]);
     }
 
-    async form(id: string): Promise<SummaryState & Partial<ReturnType<typeof llmForm>> & {
+    async form(id: string, override?: ModelSelection): Promise<SummaryState & Partial<ReturnType<typeof llmForm>> & {
         sourceHash?: string; formError?: string; contextSources?: string[]; blockedBy?: SummaryBlocker;
     }> {
         const before = this.snapshot(id, true);
@@ -254,7 +245,7 @@ export class Summaries {
         const blockedBy = this.extensions?.manualBlocker?.(session);
         if (blockedBy) return { ...state, sourceHash: hash, blockedBy };
         try {
-            const target = this.resolveTarget(state.instructions);
+            const target = this.resolveTarget(state.instructions, override);
             const contextSources = [...new Set(context.fragments.map(item => item.pluginId + ' · ' + item.source))];
             return { ...state, sourceHash: hash, contextSources,
                 ...this.version(session, revision, hash, previous, state.instructions, state.result, target, context) };
@@ -307,7 +298,7 @@ export class Summaries {
         if (this.active.size)
             throw new AppError(409, 'A summary is already in progress. Wait for it to finish.');
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
-            Object.keys(raw).some(k => k !== 'formVersion' && k !== 'regenerate' && k !== 'previousTranscriptHash') ||
+            Object.keys(raw).some(k => k !== 'selection' && k !== 'formVersion' && k !== 'regenerate' && k !== 'previousTranscriptHash') ||
             ('regenerate' in raw && typeof raw.regenerate !== 'boolean') ||
             ('previousTranscriptHash' in raw && (typeof raw.previousTranscriptHash !== 'string' || !/^[a-f0-9]{64}$/.test(raw.previousTranscriptHash))))
             throw new AppError(400, 'Invalid summary options.');
@@ -333,7 +324,8 @@ export class Summaries {
             ? { instructions: planned, revision: undefined } : this.manualInstructions(session);
         const saved = this.recoverState(id);
         let target;
-        try { target = this.resolveTarget(resolved); }
+        const override = 'selection' in raw ? parseModel(raw.selection) ?? undefined : undefined;
+        try { target = this.resolveTarget(resolved, override); }
         catch (error) {
             if (planned) throw error;
             throw new AppError(409, 'Refresh the summary and check the provider and API key in AI settings.');

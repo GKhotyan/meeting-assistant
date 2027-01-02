@@ -4,18 +4,27 @@ import { manifest } from './manifest';
 import { createIssueUpdates, prepareIssueUpdates } from './issue-updates';
 import { createMeetingIssues, issueSources, publicResult } from './meeting-issues';
 import { projectRoutes } from './project';
-import { summaryFragments } from './summary-context';
+import { additionalIssues, type AdditionalPorts } from './additional';
+import { candidateFragments, summaryFragments } from './summary-context';
 
 const metadata = (config?: JiraCloudConnection) => ({
     configured: Boolean(config), baseUrl: config?.baseUrl ?? '', email: config?.email ?? '',
 });
 
-export function createJira(transport: typeof fetch = fetch, onActivity?: (id: string, busy: boolean) => void): Plugin {
-    const issues = createMeetingIssues(transport, onActivity);
+export function createJira(transport: typeof fetch = fetch, onActivity?: (id: string, busy: boolean) => void, ports?: AdditionalPorts): Plugin {
+    const additional = ports && additionalIssues(ports, transport);
+    const issues = createMeetingIssues(transport, onActivity, additional?.meetingProof, ports?.checkCards);
     const updates = createIssueUpdates(issues, transport, onActivity);
     return {
         manifest,
-        beforeSummaryGeneration: (meetingId, context) => summaryFragments(issues.cached(context, meetingId)),
+        activate: additional?.activate,
+        deactivate: additional?.deactivate,
+        beforeSummaryGeneration(meetingId, context) {
+            const cached = issues.cached(context, meetingId);
+            const saved = additional?.read(meetingId, 'summary');
+            const fragments = summaryFragments(cached);
+            return saved ? [...fragments, ...candidateFragments(saved, cached)] : fragments;
+        },
         automationSteps: [{
             id: 'issues', title: 'Fetch Jira issues from screenshots', timeoutMs: 16000,
             async run(context, meetingId, _, signal) {
@@ -33,6 +42,7 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
             (Boolean(context.summaries.get(meetingId)?.text.trim()) && issueSources(context, meetingId).some(source => source.keys.length > 0)),
         routes: [
             ...projectRoutes(transport),
+            ...(additional?.routes ?? []),
             ...updates.routes,
             {
                 scope: 'settings', path: 'connection', method: 'GET',
@@ -66,6 +76,19 @@ export function createJira(transport: typeof fetch = fetch, onActivity?: (id: st
                     if (!options || typeof options.source !== 'string' || Object.keys(options).some(key => key !== 'source' && key !== 'formVersion'))
                         throw new PluginRouteConflict('Choose a saved analysis source.');
                     return publicResult(await issues.fetch(context, meetingId, signal, { source: options.source, formVersion: options.formVersion }));
+                },
+            },
+            {
+                path: 'fetch-issue-sources', method: 'POST', acceptsInput: true, timeoutMs: 16000,
+                async handle(context, meetingId, signal, input) {
+                    const selections = (input as { selections?: unknown })?.selections;
+                    if (!Array.isArray(selections) || !selections.length || selections.length > 3 ||
+                        !selections.every(item => item && typeof item.source === 'string' &&
+                            typeof item.formVersion === 'string') ||
+                        new Set(selections.map(item => item.source)).size !== selections.length)
+                        throw new PluginRouteConflict('Review the Jira issue sources and destination again.');
+                    return issues.fetchSources(context, meetingId, signal,
+                        selections.map(({ source, formVersion }) => ({ source, formVersion })));
                 },
             },
             {

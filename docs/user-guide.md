@@ -43,6 +43,14 @@ Open a project’s **Overview**, select a period and ask a question such as “W
 
 Overview works from a date-bounded set of summaries. Separate document ingestion and vector search are outside its current scope.
 
+### Jira issues
+
+Enable Jira Cloud and link the local project to Jira. On the meeting's **Jira** tab, review the site and select **Fetch issues**. The tab shows detected references, loaded cards and their sources. **Settings → Issue references** shows the keys and allows a lookup from one source. Opening the tab reads saved data locally. Fetching cards uses Jira and does not start an AI operation.
+
+For a recurring meeting, turn on **Include additional Jira issues** and select statuses. Choose which AI operations may receive details from those candidates. Open **Advanced settings** to use **Custom JQL**. Jira loads this list when the recording starts. Being a candidate or appearing on screen does not establish that an issue was discussed.
+
+For one completed meeting, open **Jira → Settings** and use **Fetch current issues** to load current Jira data. This selects a manual list for that meeting. **Use issues from meeting start** restores the original list when available.
+
 ### Jira Analytics
 
 Jira Analytics shows how long completed Jira Cloud issues spent in selected workflow statuses. The **Cycle Time Scatterplot** and its KPIs work on projects with or without meetings and use no AI provider.
@@ -61,6 +69,8 @@ The KPIs and visible lines use the same filtered sample. Nearest Rank sorts the 
 
 Hover over a point for a quick view, then select it to open the issue drawer. **Time by status** shows the duration and share of Cycle Time for each included status. **Status history** lists the visits in order and marks which visits contribute to the total. The drawer can open the issue on the verified Jira site.
 
+With Issue Insights enabled, a darker outline marks scatterplot points with readable, up-to-date observations. Open the point to see **Meeting Insights** below **Status history**. The drawer loads them locally as soon as you open it. It includes meetings before work started and after completion, even outside the chart dates. The newest meetings appear first. Each row shows the local meeting date, observation type and saved text in its original language. Use **Show more** for older observations. A blocker describes what was discussed at that meeting. Check Jira for the current status.
+
 The app saves one local JSON snapshot per local project, Jira connection and Jira project, up to 64 MiB. Refresh when the displayed data is stale. Choose a shorter period if the snapshot exceeds the limit. To recover damaged or unsupported data, run a new manual load or refresh with the existing settings. Failed refreshes preserve the last valid snapshot, subject to access restrictions.
 
 The app is for one trusted operator. Cached issues reflect the service account's last Jira access check. Offline viewing cannot detect later Jira permission changes. A refresh applies confirmed access restrictions to local views, even if the new snapshot cannot be saved. [Deployment and local data](deployment.md#local-storage-and-shutdown).
@@ -77,7 +87,15 @@ Each rule saves its own bot name, which can be changed when editing the meeting 
 
 The list shows the bot name, next launch, and most recent attempt. The service checks every ten seconds and launches within the scheduled minute. If another meeting is still active, the scheduler skips the new occurrence. Launches missed by a minute or more while the host was asleep or the service was stopped are skipped too. The service and Docker must stay running, but the browser page can be closed.
 
-Each recurring meeting has an optional **Summary instructions (prompt)** section. Enter a **Summary prompt** in any language, use **Insert example** for a starting point, or open **Expand editor** for longer instructions. Empty text uses the default instructions. Custom prompts support up to 8,000 characters. **Save meeting** saves the prompt with the schedule, while **Cancel** discards changes. The expanded editor keeps its own draft. Choose **Use instructions** to apply it to the meeting form or cancel to discard it. The section shows the currently saved AI provider and model, with a link to AI settings.
+Open **AI processing** to set **Meeting Summary** and **Issue Insights** independently. Leave **Use global settings** selected to use the current provider and model from **Settings → AI models** when preparing each manual request. To customize an operation, select its provider, then a model or **Custom model ID…**. Reasoning effort appears for models with multiple choices. A compatible profile supplies its own model and server. When Issue Insights is disabled, the schedule hides its controls and keeps its selection.
+
+Both scheduled recordings and **From Schedule** copy custom choices at launch. Editing the schedule changes future recordings. Older recordings without a custom choice and manual recordings without a schedule use the current global settings. Automation keeps the plan prepared at recording launch. Selecting a model never enables a step.
+
+On the meeting’s **Summary** or **Extract Issue Insights** tab, review the next model and destination. Use **Settings** for a one-run change or **Reset selection** to return to the meeting default. The saved result retains its original model. If a key is missing or a compatible profile changes server or model, choose an available configuration before sending data. Recording remains available.
+
+With Issue Insights and Jira Integration enabled, open **Extract Issue Insights** on a transcribed meeting linked to Jira. The tab checks local sources and model capacity. Review the input estimate and warnings, then select **Extract Issue Insights**. Repeat extraction requires confirmation. This operation always starts manually.
+
+Each recurring meeting has an optional **Summary prompt** section. Enter a **Summary prompt** in any language, use **Insert example** for a starting point, or open **Expand editor** for longer instructions. Empty text uses the default instructions. Custom prompts support up to 8,000 characters. **Save meeting** saves the prompt with the schedule, while **Cancel** discards changes. The expanded editor keeps its own draft. Choose **Use instructions** to apply it to the meeting form or cancel to discard it.
 
 At recording launch, the application saves the schedule ID and a fallback instruction snapshot in `session.json`. Each manual summary generation, including **Generate again** for an existing linked recording, uses the latest instructions saved in that schedule. Editing instructions does not change a running job or an already saved summary. If the schedule is deleted, generation falls back to the recording’s saved instructions, or the default when no snapshot exists. Legacy recordings can be linked from the schedule’s recorded last-launch session ID. Scheduling and saving prompts do not send content to OpenAI or z.ai or generate summaries.
 
@@ -186,7 +204,7 @@ The transcript contains timestamps and, with Deepgram diarization enabled, anony
 
 A usable, nonempty saved transcript is required. Click **Generate summary** on the **Summary** tab or include that step in **Schedule → Automation**. If the latest transcription failed or was interrupted and an earlier transcript is available, choose **Generate from previous transcript** on the **Summary** tab. Deleting the source audio prevents playback and retranscription of that file. You can still read the saved transcript and generate summaries from it.
 
-The server sends transcript text, available speaker turns, instructions and applicable plugin context to the selected model. Blockers can be requested through custom instructions. A linked schedule can override the default model. Summary requests contain text. AI Screen Analysis sends images separately.
+The server sends transcript text, available speaker turns, instructions and applicable plugin context to the selected model. Blockers can be requested through custom instructions. A recording can retain a custom summary model from its schedule. Summary requests contain text. AI Screen Analysis sends images separately.
 
 The default instructions request key points, decisions, action items, and open questions in the meeting’s primary language, without inventing owners, deadlines, or facts. Manual generation uses the latest linked schedule prompt. Scheduled automation uses the prompt selected at recording launch. Unlinked recordings use their recording snapshot or the default instructions. The Summary tab shows **Current instructions (prompt)** and **Instructions (prompt) for next generation** before submission. The saved result separately retains **Instructions (prompt) used for this summary**. For a linked recurring meeting, **Edit instructions (prompt)** opens the shared schedule prompt directly from the meeting page. The editor warns that **Save shared prompt** affects future summary generations for all recordings of that meeting type, including existing recordings. Cancel or Escape discards the draft. Empty text selects the default instructions. The limit is 8,000 characters. If someone changes the saved prompt while the editor is open, saving returns a conflict and keeps your draft. The saved model, reasoning preference, instructions, and transcript fingerprint identify the input used for each result. Editing provider settings or schedules does not modify a running job or a saved result.
 
@@ -209,7 +227,7 @@ LLM-based AI Screen Analysis is the primary direction for image analysis. Classi
 ### Add screen and Jira context
 
 1. Record using **Screenshots every 15 seconds**. Enable **AI Screen Analysis**, select an image-capable model and use **Extract Jira issue keys** on the meeting. Review the destination and request preview.
-2. Enable and configure **Jira Cloud**. Open the meeting’s **Jira** tab, review the detected keys and fetch issue details from the chosen source. For transcript-based lookups, use **Fetch Jira issues from transcript**. Linking a local project to a Jira project also lets the parser recognize shortened mentions such as “task 214.”
+2. Enable and configure **Jira Cloud**. Open the meeting’s **Jira** tab, review the sources and Jira site, then select **Fetch issues**. Linking a local project to a Jira project also lets the parser recognize shortened mentions such as “task 214.”
 3. Open **Summary**, review the additional sources and generate notes. The summary can use fetched issue details and screen timing when available. Jira supplies issue metadata, while the transcript supplies evidence of discussion and decisions.
 4. Open **Prepare Jira updates**, immediately after **Summary**, to review the saved Jira additions and the destination for each task. Use **Send to Jira** for one draft or **Send all to Jira** for the selected source. Each draft is written to an empty **Meeting Assistant Comment** field on its issue. The tab shows the result for each issue.
 

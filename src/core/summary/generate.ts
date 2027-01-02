@@ -24,6 +24,11 @@ export interface SummaryInput {
     transcript: string;
 }
 export interface SummaryFormatting {
+    reference?: {
+        appliesTo(fragment: ContextFragment): boolean;
+        instructions: string;
+        version(fragment: ContextFragment): string;
+    };
     instructions: string;
     appliesTo(fragment: ContextFragment): boolean;
 }
@@ -72,8 +77,11 @@ export async function generateSummary(input: SummaryInput, provider: LLMProvider
     const selected = selectContext(additionalContext.filter(fragment => fragment?.finalOnly !== true), Math.max(0, spare));
     const warnings = new Set([...(input.contextWarnings ?? []), ...selected.contextWarnings]);
     let accepted = selected.additionalContext;
+    const reference = input.finalFormatting?.reference;
+    // Large, access-controlled reference data belongs to its source. Persist only provenance.
     const contextMetadata = () => ({
-        ...accepted.length ? { additionalContext: accepted } : {},
+        ...accepted.length ? { additionalContext: accepted.map(item =>
+            reference?.appliesTo(item) ? { ...item, content: reference.version(item) } : item) } : {},
         ...warnings.size ? { contextWarnings: [...warnings] } : {},
     });
     const usage = { inputTokens: 0, outputTokens: 0 };
@@ -90,7 +98,8 @@ export async function generateSummary(input: SummaryInput, provider: LLMProvider
             const fragments = hasFinalContext
                 ? [...finalContext, ...selected.additionalContext] : selected.additionalContext;
             const spare = budget - Buffer.byteLength(text);
-            const guidanceBytes = hasFinalContext ? Buffer.byteLength(supplementaryGrounding) : 0;
+            const referenceRules = final && reference && fragments.some(reference.appliesTo) ? '\n\n' + reference.instructions : '';
+            const guidanceBytes = hasFinalContext ? Buffer.byteLength(supplementaryGrounding + referenceRules) : 0;
             let supplementary = selectContext(fragments, Math.max(0, spare - guidanceBytes));
             let formatting = '';
             const finalFormatting = input.finalFormatting;
@@ -108,7 +117,8 @@ export async function generateSummary(input: SummaryInput, provider: LLMProvider
             }
             for (const warning of supplementary.contextWarnings)
                 warnings.add(warning);
-            const guidance = hasFinalContext && supplementary.context ? supplementaryGrounding : '';
+            const guidance = hasFinalContext && supplementary.context ? supplementaryGrounding +
+                (reference && supplementary.additionalContext.some(reference.appliesTo) ? referenceRules : '') : '';
             let timing = '';
             if (final && supplementary.additionalContext.some(fragment => fragment.includeTranscriptTiming) && input.transcriptTiming) {
                 const contextBytes = Buffer.byteLength(supplementary.context);

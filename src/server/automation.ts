@@ -1,3 +1,4 @@
+import { modelParameters } from '../core/llm-selection';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Automation, parseAutomation, type AutomationConfig, type RunStep } from '../core/automation/workflow';
@@ -50,7 +51,7 @@ export function composeAutomation(controller: Controller, transcriptions: Transc
         if (!rule?.automation?.enabled) return;
         const { steps } = parseAutomation(rule.automation);
         const plannedAt = new Date().toISOString();
-        const instructions = resolveInstructions({ id, scheduleId }, [rule]);
+        const instructions = resolveInstructions({ id, scheduleId, summaryModel: rule.summaryModel ?? undefined }, [rule]);
         const scheduleRevision = rule.revision && /^[a-f0-9-]{36}$/.test(rule.revision)
             ? rule.revision : hash([rule.id, rule.name, rule.summaryPrompt, rule.summaryModel, steps]);
         function settings(step: string): StepSettings {
@@ -59,13 +60,7 @@ export function composeAutomation(controller: Controller, transcriptions: Transc
                     return { provider: 'deepgram', model: connections.sttModel,
                         connectionRevision: revision(connections.sttKey()) };
                 case summary.id: {
-                    const ai = connections.ai.metadata();
-                    const selection = instructions.summaryModel;
-                    const provider = selection?.provider ?? ai.provider;
-                    const preferences = ai.providers[provider];
-                    if (!preferences) throw Error();
-                    const model = selection?.model ?? preferences.model;
-                    const effort = selection ? selection.effort ?? 'default' : preferences.effort;
+                    const { id: provider, model, effort } = modelParameters(connections.ai.metadata(), instructions.summaryModel);
                     return { provider, model, effort, instructionsRevision: hash(instructions.prompt),
                         connectionRevision: llmRevision(provider) };
                 }
@@ -84,7 +79,7 @@ export function composeAutomation(controller: Controller, transcriptions: Transc
         }));
         const selected = snapshot.get(summary.id);
         if (selected?.provider) instructions.summaryModel = {
-            provider: selected.provider, model: selected.model, effort: selected.effort,
+            ...instructions.summaryModel, provider: selected.provider, model: selected.model, effort: selected.effort,
         };
         const plannedSteps = steps.map(step => {
             const saved = snapshot.get(step.id);

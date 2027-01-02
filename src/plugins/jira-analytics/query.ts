@@ -131,7 +131,7 @@ export function localQueries(snapshot?: Snapshot) {
                 throw new AnalyticsError('invalid-query');
             const denied = new Set(state.denied);
             const items = snapshot.issues.slice(start, start + 500).filter(i => !denied.has(i.issueId))
-                .map(({ issueId, key }) => ({ issueId, key }));
+                .map(({ issueId, key, summary }) => ({ issueId, key, summary }));
             return { status: 'permissions' as const, version, checkedMs: snapshot.coverage.checkedAtMs, items,
                 nextCursor: start + 500 < snapshot.issues.length ? start + 500 : undefined };
         }

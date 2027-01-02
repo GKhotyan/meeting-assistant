@@ -97,7 +97,12 @@ export async function completeChat(
         const inputTokens = reportedTokens(data?.usage?.prompt_tokens);
         const outputTokens = reportedTokens(data?.usage?.completion_tokens);
         // A refused or truncated completion can still consume tokens.
-        recordUsage?.({ provider: id, name: usageName, model: input.model, inputTokens, outputTokens });
+        if (input.onUsage) input.onUsage({
+            inputTokens, outputTokens, totalTokens: reportedTokens(data?.usage?.total_tokens),
+            reasoningTokens: reportedTokens(data?.usage?.completion_tokens_details?.reasoning_tokens),
+            cachedInputTokens: reportedTokens(data?.usage?.prompt_tokens_details?.cached_tokens),
+        });
+        else recordUsage?.({ provider: id, name: usageName, model: input.model, inputTokens, outputTokens });
         const choice = data?.choices?.[0];
         if (choice?.finish_reason === 'length')
             throw new ProviderError(id, 'response', 'The model exhausted its output or reasoning allowance. No incomplete summary was saved. Try a lower reasoning effort or another model.');

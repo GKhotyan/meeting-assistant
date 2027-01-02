@@ -49,7 +49,7 @@ interface DocumentNode {
     content?: DocumentNode[];
 }
 
-function descriptionText(value: unknown, redact: (text: string) => string): string {
+export function descriptionText(value: unknown, redact: (text: string) => string): string {
     if (typeof value === 'string') return redact(value);
     // Keep one extra character so the caller can detect truncation.
     let remaining = 4001;
@@ -129,6 +129,7 @@ type JiraRead =
     | { kind: 'priorities'; id: string; page: JiraOffset }
     | { kind: 'resolutions'; page: JiraOffset }
     | { kind: 'history'; id: string; page: JiraOffset }
+    | { kind: 'candidates'; jql: string; page: JiraCursor }
     | { kind: 'search'; id: string; search: JiraSearch }
     | { kind: 'issues'; ids: string[] }
     | { kind: 'changes'; ids: string[]; page: JiraCursor };
@@ -155,6 +156,9 @@ function readRequest(op: JiraRead): { path: string; body?: object } {
         case 'issues': return { path: 'issue/bulkfetch', body: { issueIdsOrKeys: op.ids, fields: issueFields } };
         case 'changes': return { path: 'changelog/bulkfetch', body: {
             issueIdsOrKeys: op.ids, fieldIds: ['status'], ...cursor(op.page),
+        } };
+        case 'candidates': return { path: 'search/jql', body: {
+            jql: op.jql, fields: ['project', 'summary', 'description', 'status', 'issuetype', 'updated'], ...cursor(op.page),
         } };
         case 'search': {
             const q = op.search;
@@ -219,7 +223,7 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
     async function request(path: string) {
         const result = await readJson(transport, config.baseUrl + path, headers, deadline);
         if (!result.code) return { data: result.data } as const;
-        if (result.code === 'http') return { message: safeFailure(result.status) } as const;
+        if (result.code === 'http') return { message: safeFailure(result.status), status: result.status } as const;
         return { message: deadline.aborted ? 'The Jira request timed out or was cancelled.' : 'Could not read the Jira response.' } as const;
     }
     return {
@@ -303,13 +307,20 @@ export function jiraClient(transport: typeof fetch, config: JiraCloudConnection,
                 ? { valid: true, message: 'Jira connection successful.' }
                 : { valid: false, message: 'Jira did not return an authenticated account.' };
         },
-        async issue(key: string) {
-            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=summary,status,description');
-            const issue = result.data as { key?: unknown; fields?: {
+        async issue(key: string, identity?: { projectId: string; accept(id: string): void }, deny?: () => void) {
+            const result = await request('/rest/api/3/issue/' + encodeURIComponent(key) +
+                '?fields=summary,status,description' + (identity ? ',project' : ''));
+            const issue = result.data as { key?: unknown; id?: unknown; fields?: {
+                project?: { id?: unknown };
                 summary?: unknown; status?: { name?: unknown }; description?: unknown;
             } } | undefined;
             const fields = issue?.fields;
+            if ([401, 403, 404].includes(result.status ?? 0) ||
+                (typeof fields?.project?.id === 'string' && fields.project.id !== identity?.projectId))
+                deny?.();
             if (!fields || typeof fields.summary !== 'string') return;
+            if (identity && fields.project?.id === identity.projectId && issue?.key === key &&
+                typeof issue.id === 'string' && /^[1-9][0-9]{0,31}$/.test(issue.id)) identity.accept(issue.id);
             const canonicalKey = typeof issue?.key === 'string' && issue.key.length <= 128 &&
                 /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(issue.key) ? issue.key : key;
             const text = descriptionText(fields.description, redact);

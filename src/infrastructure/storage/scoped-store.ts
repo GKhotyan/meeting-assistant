@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
 import { unlinkSync, mkdirSync, lstatSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readJsonFile } from '../../core/read-file';
@@ -82,6 +84,28 @@ export class ScopedStore {
     }
     write(parts: string[], value: unknown, durable = false) {
         this.save(parts, value, durable, maxBytes);
+    }
+    /** Host-only recording path. Flush the bounded temporary file off the event loop,
+     * then recheck admission and publish together, without an intervening await. */
+    async writeDeferred(parts: string[], value: unknown, admit: () => void) {
+        const text = JSON.stringify(value);
+        if (!text || Buffer.byteLength(text) > maxBytes) throw Error('Stored data exceeds limit');
+        for (let i = 1; i < parts.length; i++)
+            mkdirSync(this.path(parts.slice(0, i)), { recursive: true, mode: 0o700 });
+        const path = this.path(parts);
+        const temporary = path + '.' + randomUUID() + '.tmp';
+        const fd = await open(temporary, 'wx', 0o600);
+        try {
+            try {
+                await fd.writeFile(text);
+                await fd.sync();
+            } finally { await fd.close(); }
+            admit();
+            publishJsonFile(temporary, this.path(parts));
+        } catch (error) {
+            await unlink(temporary).catch(() => {});
+            throw error;
+        }
     }
     private save(parts: string[], value: unknown, durable: boolean, limit: number,
         checkSpace?: (bytes: number) => void, publish?: (temporary: string) => void) {

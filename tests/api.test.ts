@@ -583,6 +583,7 @@ test("manual recordings from a reviewed schedule inherit automation and summary 
     id: "weekly", name: "Weekly", meetingUrl, botName: "Notes", recordingMode: "video",
     enabled: false, weekdays: [1], time: "09:00", timeZone: "UTC",
     summaryPrompt: "Weekly instructions\nKeep this formatting.", summaryModel,
+    issueInsightsModel: { provider: "openai", model: "gpt-5", effort: "high" },
     automation: { enabled: true, steps: [{ id: "core:deepgram" }] },
   }]));
   let deepgramCalls = 0;
@@ -634,6 +635,7 @@ test("manual recordings from a reviewed schedule inherit automation and summary 
     assert.equal(session.recordingMode, "audio");
     assert.equal(session.summaryPrompt, rule.summaryPrompt);
     assert.deepEqual(session.summaryModel, summaryModel);
+    assert.deepEqual(session.issueInsightsModel, rule.issueInsightsModel);
     assert.equal(session.projectId, project.id);
     assert.equal(session.projectFromSchedule, false);
     const { schedules: [afterStart] } = await (await request("schedules")).json();
@@ -1078,8 +1080,9 @@ test('summary API resolves linked schedule instructions and model overrides for 
  const rule='/api/schedules/daily-rule';
  const configuration='/api/settings/ai';
  const profiles=configuration+'/compatible-models';
- async function generate(regenerate: boolean) {
-  const response = await send(path,'POST',{regenerate,formVersion:(await(await send(path)).json()).formVersion});
+ async function generate(regenerate: boolean, selection?: object) {
+  const preview = selection ? await send(path+'/preview','POST',selection) : await send(path);
+  const response = await send(path,'POST',{regenerate,selection,formVersion:(await preview.json()).formVersion});
   assert.equal(response.status,202);
   for(let i=0;i<50;i++){
    const state=await(await send(path)).json();
@@ -1105,9 +1108,13 @@ test('summary API resolves linked schedule instructions and model overrides for 
   const summaryModel={provider:'zai',model:'glm-5.3-flash',effort:'low'};
   assert.equal((await send(rule,'PUT',{summaryPrompt:'NEW FORMAT ONLY',summaryModel})).status,200);
   const changed=await(await send(path)).json();assert.equal(changed.instructionsChanged,true);assert.equal(changed.stale,true);assert.equal(changed.result.prompt,first.result.prompt);
-  assert.deepEqual(changed.instructions.summaryModel,summaryModel);
+  assert.equal(changed.instructions.summaryModel,undefined);
+  assert.equal(changed.destination.model,'gpt-4.1');
+  const preview = await (await send(path+'/preview','POST',summaryModel)).json();
+  assert.equal((await send(path,'POST',{regenerate:true,formVersion:preview.formVersion})).status,409);
+  assert.equal((await send(path,'POST',{regenerate:true,selection:{...summaryModel,effort:'high'},formVersion:preview.formVersion})).status,409);
   assert.equal(changed.result.model,'gpt-4.1');
-  const updated=await generate(true);
+  const updated=await generate(true,summaryModel);
   assert.equal(updated.result.prompt,'NEW FORMAT ONLY');assert.equal(updated.stale,false);assert.match(calls[1].system,/NEW FORMAT ONLY/);
   assert.equal(updated.result.model,'glm-5.3-flash');
   assert.equal(updated.result.effort,'low');
@@ -1119,7 +1126,11 @@ test('summary API resolves linked schedule instructions and model overrides for 
   assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id,model:'other'}})).status,400);
   assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id,effort:'high'}})).status,400);
   assert.equal((await send(rule,'PUT',{summaryModel:{provider:profile.id}})).status,200);
-  assert.equal((await generate(true)).result.providerName,'Local Gemma');
+  const pinned=(await (await send('/api/schedules')).json()).schedules[0].summaryModel;
+  assert.equal((await generate(true,pinned)).result.providerName,'Local Gemma');
+  assert.equal((await (await send(path)).json()).destination.model,'gpt-4.1');
+  await send(profiles+'/'+profile.id,'PUT',{name:'Renamed',baseUrl:'https://changed.test/v1',model:'gemma4:12b'});
+  assert.match((await (await send(path+'/preview','POST',pinned)).json()).formError,/server changed/);
   const automation={enabled:true,steps:[{id:'core:summary'}]};
   assert.equal((await send(rule,'PUT',{automation})).status,200);
   const oldMeeting=await (await send('/api/sessions/linked-id')).json();

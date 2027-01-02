@@ -199,10 +199,11 @@ async function run() {
     assert.equal(readFileSync(log, 'utf8'), '');
     finish(id, workers[0]);
     await page.goto(base + '/#meeting/' + id + '/recording');
+    const fetchIssues = page.getByRole('button', { name: 'Fetch issues' });
+    const ocrSource = page.locator('.jira-source-rows > div').filter({ has: page.getByText('Screen OCR', { exact: true }) });
     try {
       await page.getByRole('tab', { name: 'Jira', exact: true }).click();
-      const fetchIssues = page.getByRole('button', { name: 'Fetch issues' });
-      await page.getByRole('status').filter({ hasText: 'Fetching Jira issues' }).waitFor();
+      await ocrSource.getByText('Loading…', { exact: true }).waitFor();
       assert.equal(await fetchIssues.isDisabled(), true);
       assert.equal((await tabWeights()).find(([title]) => title === 'Summary')[1], 750, 'Pending workflow steps are highlighted');
     } finally { releaseJira(); }
@@ -260,6 +261,9 @@ async function run() {
     const snapshot = 'meeting-issues-' + createHash('sha256').update(id).digest('hex') + '.json';
     rmSync(join(root, 'plugins', 'jira', snapshot));
     await page.goto(base + '/#meeting/' + id + '/plugin-jira-issues');
+    await ocrSource.getByText('1 issue detected', { exact: true }).waitFor();
+    assert.deepEqual(jiraFields, ['summary,status,description'], 'opening a meeting without a saved Jira list uses local data');
+    await fetchIssues.click();
     await page.getByText('Delivery check', { exact: true }).waitFor();
     assert.deepEqual(jiraFields, ['summary,status,description', 'summary,status,description']);
 

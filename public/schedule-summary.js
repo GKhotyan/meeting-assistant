@@ -1,3 +1,107 @@
+// Shared by both schedule rows and the one-run summary editor.
+function modelPicker(root, title, catalog, initial, change, schedule = false) {
+  const prefix = root.id.replace('-picker', '');
+  root.innerHTML = `
+    <strong></strong>
+    <div class="model-row">
+      <label>Provider<select id="${prefix}-provider"></select></label>
+      <label>Model<select id="${prefix}-model-preset"></select></label>
+      <label>Custom model ID<input id="${prefix}-model" maxlength="128" autocomplete="off" spellcheck="false"></label>
+      <label>Reasoning effort<select id="${prefix}-effort"></select></label>
+    </div>
+    <p role="status" class="muted"></p>`;
+  root.querySelector('strong').textContent = title;
+  const [provider, preset, model, effort] = root.querySelectorAll('select,input');
+  const info = root.querySelector('p');
+  let revision = 0, timer;
+  const label = value => value === 'default' ? 'Model default' : value[0].toUpperCase() + value.slice(1);
+  const lookup = id => catalog.options.find(item => item.id === id);
+  const global = lookup(catalog.provider);
+  if (schedule) provider.add(new Option('Use global settings', ''));
+  else {
+    const placeholder = new Option('Choose a provider', '');
+    placeholder.disabled = true;
+    provider.add(placeholder);
+  }
+  for (const item of catalog.options) provider.add(new Option(item.name, item.id));
+  if (initial && !lookup(initial.provider)) {
+    const unavailable = new Option('Unavailable provider', initial.provider);
+    unavailable.disabled = true;
+    provider.add(unavailable);
+  }
+  provider.value = initial?.provider || '';
+
+  function efforts(values, selected) {
+    effort.replaceChildren(...values.map(v => new Option(label(v), v)));
+    if (!values.includes(selected)) {
+      effort.add(new Option(label(selected) + ' (unavailable)', selected));
+      info.textContent = 'Choose a supported reasoning effort.';
+    }
+    effort.value = selected;
+    effort.parentElement.hidden = effort.options.length < 2;
+  }
+  function capabilities(selected = 'default', wait = 0) {
+    if (lookup(provider.value)?.configured) info.textContent = '';
+    clearTimeout(timer);
+    const current = ++revision;
+    efforts([selected], selected);
+    if (!model.value.trim()) return;
+    const query = new URLSearchParams({ provider: provider.value, model: model.value.trim() });
+    timer = setTimeout(async () => {
+      try {
+        const data = await api('/api/schedules/summary-model-efforts?' + query);
+        if (current === revision) efforts(data.efforts, selected);
+      } catch {
+        if (current === revision) info.textContent = 'Could not check this model. Review the model ID.';
+      }
+    }, wait);
+  }
+  function render(saved) {
+    revision++;
+    clearTimeout(timer);
+    const item = lookup(provider.value);
+    const fixed = !!item?.profileVersion;
+    const visible = !!item && !fixed;
+    preset.parentElement.hidden = !visible;
+    model.parentElement.hidden = true;
+    effort.parentElement.hidden = true;
+    info.textContent = '';
+    if (!provider.value) {
+      if (schedule && global) info.textContent = [global.name, global.model,
+        global.effort !== 'default' && label(global.effort), !global.configured && 'API key not configured'].filter(Boolean).join(' · ');
+    } else if (!item) info.textContent = 'Provider unavailable. Select another provider.';
+    else if (fixed) {
+      info.textContent = saved?.profileVersion && saved.profileVersion !== item.profileVersion ?
+        'Profile changed. Switch providers and select it again to use the new destination.' : item.model + ' · ' + item.endpoint;
+    } else {
+      if (!item.configured) info.textContent = 'Save an API key in AI settings before processing.';
+      const options = document.getElementById('ai-' + item.id + '-models')?.options || [];
+      const ids = new Set([item.model, ...Array.from(options, option => option.value)]);
+      model.value = saved?.model ?? item.model;
+      preset.replaceChildren(...Array.from(ids, id => new Option(id, id)), new Option('Custom model ID…', ''));
+      preset.value = ids.has(model.value) ? model.value : '';
+      model.parentElement.hidden = !!preset.value;
+      capabilities(saved ? saved.effort ?? 'default' : item.effort);
+    }
+  }
+  function emit() {
+    const item = lookup(provider.value);
+    if (!item) return change(null);
+    change(item.profileVersion ? { provider: item.id, profileVersion: item.profileVersion } :
+      { provider: item.id, model: model.value.trim(), ...(effort.value !== 'default' && { effort: effort.value }) });
+  }
+  provider.onchange = () => { render(); emit(); };
+  preset.onchange = () => {
+    model.parentElement.hidden = !!preset.value;
+    if (preset.value) model.value = preset.value;
+    else { model.focus(); model.select(); }
+    capabilities(); emit();
+  };
+  model.oninput = () => { capabilities('default', 200); emit(); };
+  effort.onchange = () => { if (lookup(provider.value)?.configured) info.textContent = ''; emit(); };
+  render(initial);
+}
+
 const SummaryInstructions = (() => {
   const prompt = document.getElementById('schedule-prompt');
   const expanded = document.getElementById('expanded-summary-prompt');
@@ -6,157 +110,68 @@ const SummaryInstructions = (() => {
   const expandButton = document.getElementById('schedule-prompt-expand');
   const exampleButton = document.getElementById('schedule-prompt-example');
   const feedback = document.getElementById('schedule-prompt-feedback');
-  const providerSelect = document.getElementById('schedule-summary-provider');
-  const modelField = document.getElementById('schedule-summary-model-field');
-  const modelInput = document.getElementById('schedule-summary-model');
-  const modelPreset = document.getElementById('schedule-summary-model-preset');
-  const effortField = document.getElementById('schedule-summary-effort-field');
-  const effortSelect = document.getElementById('schedule-summary-effort');
-  const providerStatus = document.getElementById('schedule-ai-provider');
-  const providerNames = { openai: 'OpenAI', zai: 'z.ai' };
-  const effortNames = { default: 'Model default', low: 'Low', medium: 'Medium', high: 'High', max: 'Max' };
-  let savedSelection = null;
-  let aiSettings = null;
-  let contextVersion = 0;
-  let providerVersion = 0;
-  let effortVersion = 0;
-  let effortTimer;
-  let exampleBusy = false;
+  const ai = document.getElementById('schedule-ai');
+  const summary = document.getElementById('schedule-summary-picker');
+  const insights = document.getElementById('schedule-insights-picker');
+  const changes = {};
+  let savedSummary, savedInsights, contextVersion = 0, providerVersion = 0, exampleBusy = false;
   function update() {
     const instructions = prompt.value.trim() ? 'Custom instructions' : 'Default instructions';
-    document.getElementById('schedule-summary-state').textContent = providerSelect.value ? 'Custom model · ' + instructions : instructions;
+    document.getElementById('schedule-summary-state').textContent = instructions;
     document.getElementById('schedule-prompt-count').textContent = `${prompt.value.length.toLocaleString('en-US')} / 8,000 characters`;
+    const custom = [savedSummary, !insights.hidden && savedInsights].filter(Boolean).length;
+    document.getElementById('schedule-ai-state').textContent = custom ?
+      custom + (custom === 1 ? ' custom model' : ' custom models') : 'Use global settings';
   }
   function expandedCount() {
     document.getElementById('expanded-prompt-count').textContent = `${expanded.value.length.toLocaleString('en-US')} / 8,000 characters`;
   }
-  function providerOptions(selected) {
-    const options = [new Option('Use AI settings default', '')];
-    for (const [provider, name] of Object.entries(providerNames)) options.push(new Option(name, provider));
-    for (const [provider, data] of Object.entries(aiSettings?.providers || {})) {
-      if (!Object.hasOwn(providerNames, provider)) options.push(new Option(data.name + ' · ' + data.model, provider));
-    }
-    if (selected && !options.some(option => option.value === selected))
-      options.push(new Option('Saved model profile', selected));
-    providerSelect.replaceChildren(...options);
-    providerSelect.value = selected;
-  }
-  function renderProvider() {
-    const provider = providerSelect.value;
-    modelField.hidden = !Object.hasOwn(providerNames, provider);
-    effortField.hidden = modelField.hidden;
-    if (!modelField.hidden) {
-      const suggestions = document.getElementById('ai-' + provider + '-models').options;
-      modelPreset.replaceChildren(new Option('Custom model ID', ''),
-        ...Array.from(suggestions, option => new Option(option.value, option.value)));
-      syncModelPreset();
-    }
-    const effectiveProvider = provider || aiSettings?.provider;
-    const settings = aiSettings?.providers?.[effectiveProvider];
-    const name = providerNames[effectiveProvider] || settings?.name;
-    if (!aiSettings || (!provider && !settings)) providerStatus.textContent = 'Uses the default from AI settings when no provider is selected.';
-    else if (!provider) providerStatus.textContent = `AI settings default: ${name} · ${settings.model} · ${effortNames[settings.effort] || effortNames.default}${settings.configured ? '' : ' · API key not configured'}.`;
-    else if (!settings) providerStatus.textContent = 'This model profile is unavailable. Choose another provider or use the AI settings default.';
-    else if (!settings.configured) providerStatus.textContent = 'Save an API key in AI settings to generate summaries with this provider.';
-    else providerStatus.textContent = '';
-    update();
-  }
-  function effortOptions(efforts, selected, keepSelected) {
-    const options = efforts.map(effort => new Option(effortNames[effort], effort));
-    if (keepSelected && !efforts.includes(selected))
-      options.push(new Option(effortNames[selected], selected));
-    effortSelect.replaceChildren(...options);
-    effortSelect.value = efforts.includes(selected) || keepSelected ? selected : 'default';
-  }
-  function refreshEfforts(wait = 0) {
-    clearTimeout(effortTimer);
-    const version = ++effortVersion;
-    const provider = providerSelect.value, model = modelInput.value.trim();
-    effortOptions(['default'], effortSelect.value, effortSelect.value !== 'default');
-    if (!Object.hasOwn(providerNames, provider) || !model) return;
-    effortTimer = setTimeout(async () => {
-      try {
-        const query = new URLSearchParams({ provider, model });
-        const response = await fetch('/api/schedules/summary-model-efforts?' + query);
-        if (!response.ok) return;
-        const { efforts } = await response.json();
-        if (version !== effortVersion) return;
-        const selected = effortSelect.value;
-        const saved = savedSelection?.provider === provider && savedSelection.model === model && savedSelection.effort === selected;
-        effortOptions(efforts, selected, saved);
-      } catch {
-        // Keep the current value when capabilities cannot be loaded.
-      }
-    }, wait);
-  }
-  function reset(value = '', selection = null) {
+  function reset(value = '', selection = null, issueSelection = null) {
     contextVersion++;
     providerVersion++;
-    aiSettings = null;
-    savedSelection = selection;
-    providerOptions(selection?.provider || '');
-    modelInput.value = selection?.model || '';
-    effortOptions(['default'], selection?.effort ?? 'default', !!selection?.effort);
-    refreshEfforts();
+    savedSummary = selection;
+    savedInsights = issueSelection;
+    delete changes.summaryModel;
+    delete changes.issueInsightsModel;
     prompt.value = value;
     feedback.textContent = '';
-    details.open = !!value.trim() || !!selection;
+    details.open = !!value.trim();
+    insights.hidden = !PluginUI.isActive('issue-insights');
+    ai.open = !!selection || (!insights.hidden && !!issueSelection);
     if (dialog.open) dialog.close();
-    renderProvider();
+    summary.replaceChildren();
+    insights.replaceChildren();
+    update();
     void refreshProvider();
   }
   async function refreshProvider() {
-    if (!details.open) return;
     const version = ++providerVersion;
-    providerStatus.textContent = 'Loading summary providers…';
+    insights.hidden = !PluginUI.isActive('issue-insights');
+    update();
+    if (!ai.open) return;
+    summary.textContent = 'Loading providers…';
+    insights.replaceChildren();
     try {
-      const response = await fetch('/api/settings/ai');
-      if (!response.ok) throw new Error();
-      const settings = await response.json();
-      if (!settings.providers?.[settings.provider]) throw new Error();
+      const catalog = await api('/api/schedules/ai-options');
       if (version !== providerVersion) return;
-      aiSettings = settings;
-      providerOptions(providerSelect.value);
-      renderProvider();
+      modelPicker(summary, 'Meeting Summary', catalog, savedSummary, value => {
+        changes.summaryModel = savedSummary = value; update();
+      }, true);
+      if (!insights.hidden) modelPicker(insights, 'Issue Insights', catalog, savedInsights, value => {
+        changes.issueInsightsModel = savedInsights = value; update();
+      }, true);
     } catch {
-      if (version === providerVersion) providerStatus.textContent = 'Could not load AI settings.';
+      if (version === providerVersion) summary.textContent = 'Could not load AI settings. Reopen to try again.';
     }
   }
-  details.addEventListener('toggle', refreshProvider);
-  providerSelect.addEventListener('change', () => {
-    const provider = providerSelect.value;
-    modelInput.value = provider === savedSelection?.provider
-      ? savedSelection.model || '' : aiSettings?.providers?.[provider]?.model || '';
-    const effort = provider === savedSelection?.provider ? savedSelection.effort : undefined;
-    effortOptions(['default'], effort ?? 'default', !!effort);
-    renderProvider();
-    refreshEfforts();
-  });
-  function syncModelPreset() {
-    const model = modelInput.value.trim();
-    modelPreset.value = Array.from(modelPreset.options).some(option => option.value === model) ? model : '';
-  }
-  modelPreset.addEventListener('change', () => {
-    if (modelPreset.value) {
-      modelInput.value = modelPreset.value;
-      refreshEfforts();
-    } else {
-      modelInput.focus();
-      modelInput.select();
-    }
-  });
-  modelInput.addEventListener('input', () => {
-    syncModelPreset();
-    refreshEfforts(200);
+  ai.addEventListener('toggle', refreshProvider);
+  window.addEventListener('plugins-changed', () => {
+    if (insights.hidden === PluginUI.isActive('issue-insights')) void refreshProvider();
   });
   function payload() {
-    const provider = providerSelect.value;
-    const model = Object.hasOwn(providerNames, provider) ? modelInput.value.trim() : undefined;
-    const effort = model === undefined ? 'default' : effortSelect.value;
-    if (provider === (savedSelection?.provider || '') && model === savedSelection?.model &&
-        effort === (savedSelection?.effort ?? 'default')) return {};
-    return { summaryModel: provider ? { provider, ...(model === undefined ? {} : { model }),
-      ...(effort === 'default' ? {} : { effort }) } : null };
+    const result = { ...changes };
+    if (!PluginUI.isActive('issue-insights')) delete result.issueInsightsModel;
+    return result;
   }
   prompt.addEventListener('input', update);
   exampleButton.addEventListener('click', async () => {

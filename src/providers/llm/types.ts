@@ -5,7 +5,13 @@ export interface ModelCapabilities {
     contextFallback: boolean;
     reasoningEfforts: readonly string[];
 }
+export type ReportedUsage = {
+    inputTokens?: number; outputTokens?: number; totalTokens?: number;
+    reasoningTokens?: number; cachedInputTokens?: number;
+};
 export interface LLMInput {
+    /** Operation-owned accounting replaces the generic chat counter when provided. */
+    onUsage?: (usage: ReportedUsage) => void;
     model: string;
     effort: string;
     apiKey?: string;
@@ -41,6 +47,7 @@ export interface LLMProvider {
     };
     describe(model: string, effort: string): ModelCapabilities;
     readonly imageModels?: readonly string[];
+    supportsJsonOutput?(model: string): boolean;
     supportsImageInput?(model: string): boolean;
     supportsImageJsonOutput?(model: string): boolean;
     generate(input: LLMInput): Promise<LLMResult>;

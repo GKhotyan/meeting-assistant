@@ -31,7 +31,11 @@ export function digest(tag: string, ...args: unknown[]) {
 }
 export const profileHash = (input: Input) => digest('profile', input.profile);
 export const inputHash = (scope: Scope, mid: string, createdMs: number, input: Input) =>
-    digest('input', scope, mid, createdMs, input.transcriptVer, input.sourcesHash, profileHash(input), input.coverage);
+    digest('input', scope, mid, createdMs, input.transcriptVer,
+        // The model profile already hashes the actual projected context. Keep
+        // raw snapshot versions separately for admission and provenance.
+        input.profile.extractor.startsWith('issue-llm-') ? input.sourcesHash.split(':')[0] : input.sourcesHash,
+        profileHash(input), input.coverage);
 
 export function freshness(saved: Input | null, current: Current, pending: boolean): Fresh {
     if (!saved) return { state: 'missing' };
@@ -40,8 +44,16 @@ export function freshness(saved: Input | null, current: Current, pending: boolea
     if (saved.transcriptVer !== current.transcriptVer) reasons.push('transcript');
     // Keep already validated speech timestamps after media cleanup. Never use
     // this exception to admit a new publication against a missing anchor.
-    if (saved.sourcesHash !== current.sourcesHash && !(current.archivedAudio && 'run' in saved)) reasons.push('sources');
-    if (profileHash(saved) !== profileHash(current)) reasons.push('profile');
+    const archived = current.archivedAudio && 'run' in saved;
+    const sources = saved.profile.extractor.startsWith('issue-llm-') && current.analysisSources ||
+        current.sourcesHash;
+    if (archived ? saved.sourcesHash.split(':')[1] !== sources.split(':')[1]
+        : saved.sourcesHash !== sources) reasons.push('sources');
+    // A local source lookup has no model selection. Compare the selected
+    // profile separately at analysis preview.
+    const sourceOnly = 'run' in saved && saved.profile.extractor.startsWith('issue-llm-') &&
+        current.profile.extractor === 'structured-transcript-v1';
+    if (!sourceOnly && profileHash(saved) !== profileHash(current)) reasons.push('profile');
     if (saved.coverage !== current.coverage) reasons.push('coverage');
     if (pending) reasons.push('review');
     return reasons.length ? { state: 'stale', reasons } : { state: 'current' };
@@ -51,15 +63,24 @@ function validateInput(i: Input) {
     exact(i, 'transcriptVer sourcesHash profile coverage');
     exact(i.profile, 'extractor model paramsHash promptHash destinationHash');
     ensure(['complete', 'partial'].includes(i.coverage) && text(i.profile.extractor, 128) && text(i.profile.model, 256) &&
-        [i.transcriptVer, i.sourcesHash, i.profile.paramsHash, i.profile.promptHash, i.profile.destinationHash].every(hash));
+        typeof i.sourcesHash === 'string' && /^[a-f0-9]{64}(:[a-f0-9]{64})?$/.test(i.sourcesHash) &&
+        [i.transcriptVer, i.profile.paramsHash, i.profile.promptHash, i.profile.destinationHash].every(hash));
 }
 
 export function validateCommand(c: Command) {
     const { p } = c;
     if ('access' in p) {
         const a = p.access;
-        exact(a, 'scope ticket accessRev bindingRev snapshotRev criteriaRev activation checkedMs');
-        ensure(ms(a.checkedMs) && [a.ticket, a.accessRev, a.bindingRev, a.snapshotRev, a.activation].every(id) && text(a.criteriaRev, 512));
+        ensure(ms(a.checkedMs) && [a.ticket, a.bindingRev, a.activation].every(id));
+        if (a.mid !== undefined) {
+            exact(a, 'scope ticket bindingRev activation checkedMs mid');
+            ensure('mid' in p && a.mid === p.mid && ['getProcessingState', 'getMeetingObservations',
+                'beginAttempt', 'saveMeetingResult'].includes(c.op), 'denied');
+            if ('input' in p) ensure(p.input.profile.extractor.startsWith('issue-llm-'), 'denied');
+        } else {
+            exact(a, 'scope ticket accessRev bindingRev snapshotRev criteriaRev activation checkedMs');
+            ensure(id(a.accessRev) && id(a.snapshotRev) && text(a.criteriaRev, 512));
+        }
     }
     if ('access' in p || 'scope' in p) {
         const s = 'access' in p ? p.access.scope : p.scope;
@@ -92,12 +113,21 @@ export function validateCommand(c: Command) {
             ensure(id(c.p.cid) && hash(c.p.anchor) && id(c.p.baseRun));
             validatePatch(c.p.patch);
             break;
-        case 'getMeetingResult': case 'getProcessingState': exact(p, 'access mid'); break;
+        case 'getMeetingResult': case 'getMeetingObservations': exact(p, 'access mid'); break;
+        case 'getProcessingState':
+            exact(p, 'access mid', 'view');
+            if ('view' in p) ensure(c.p.view === true);
+            break;
         case 'checkFreshness':
             exact(p, 'access mid current');
             if (c.p.current !== null) validateInput(c.p.current);
             break;
         case 'getIssueHistory': {
+            if ('meetingView' in p) {
+                exact(p, 'access issueId meetingView', 'cursor limit');
+                ensure(p.meetingView === true);
+                break;
+            }
             exact(p, 'access issueId', 'cursor limit period clock kinds certainty state category includeStale');
             const q = c.p;
             if ('kinds' in q) ensure(Array.isArray(q.kinds) && q.kinds.length && q.kinds.length <= kinds.length &&
@@ -112,6 +142,11 @@ export function validateCommand(c: Command) {
         case 'getIssueMeetings':
             exact(p, 'access issueId', 'cursor limit period discussionOnly');
             if ('discussionOnly' in p) ensure(typeof p.discussionOnly === 'boolean');
+            break;
+        case 'getIssueInsightMatches':
+            exact(p, 'access issueIds', 'cursor limit');
+            ensure(!c.p.access.mid && Array.isArray(c.p.issueIds) && c.p.issueIds.length > 0 &&
+                c.p.issueIds.length <= 500 && c.p.issueIds.every(jira));
             break;
         case 'getIssuesByMeeting': exact(p, 'access mid', 'limit cursor'); break;
         case 'deleteMeetingData': exact(p, 'mid'); break;
@@ -231,7 +266,13 @@ export function normalize(packet: Packet, v: string, source?: Source): Packet {
         const l = m.locator;
         ensure(l && typeof l === 'object');
         if (l.channel === 'transcript') {
-            exact(l, 'channel segment firstChar endChar');
+            exact(l, 'channel segment firstChar endChar', 'basis');
+            if ('basis' in l) {
+                exact(l.basis, 'match key');
+                ensure(m.role === 'discussion' && text(l.basis!.key, 128) &&
+                    ['explicit', 'semantic', 'screen', 'ambiguous'].includes(l.basis!.match));
+            }
+            if (source) ensure(m.role !== 'display');
             excerpt(l, m.spelling, source);
         } else {
             ensure(m.role !== 'discussion' && hash(l.sourceVersion));
@@ -243,7 +284,9 @@ export function normalize(packet: Packet, v: string, source?: Source): Packet {
             } else {
                 exact(l, 'channel sourceVersion frameRef');
                 ensure(l.channel === 'screen' && id(l.frameRef));
-                if (source) ensure(source.frames?.some(f => f.frameRef === l.frameRef && f.sourceVersion === l.sourceVersion));
+                if (source) ensure(m.role === 'display' && source.frames?.some(f =>
+                    f.frameRef === l.frameRef && f.sourceVersion === l.sourceVersion && f.issueKey === m.spelling) &&
+                    (m.resolution.link !== 'verified' || m.resolution.verifiedKey === m.spelling));
             }
         }
     }

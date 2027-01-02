@@ -323,9 +323,11 @@ function traceChart() {
     await saved();
     assert.equal(await period.inputValue(), 'last-6-months');
     const previousPeriod = await actualRange.textContent();
-    analyticsNow = now + day;
+    // At month end the six-month start can stay clamped for several days.
+    const daysToAdvance = new Date(now).getUTCDate() >= 27 ? 4 : 1;
+    analyticsNow = now + daysToAdvance * day;
     await page.clock.setFixedTime(new Date(analyticsNow));
-    // Visibility alone must not advance the displayed preset at midnight.
+    // Visibility alone must not advance the displayed preset after the date changes.
     await filterBox('Percentiles', '30%').check();
     await panel.locator('button:enabled', { hasText: 'Refresh' }).waitFor();
     assert.equal(await actualRange.textContent(), previousPeriod);
@@ -336,7 +338,7 @@ function traceChart() {
     assert.equal(await panel.getByText(/Additional data required/).count(), 0);
     assert.equal(calls(), 54);
     const clipped = page.waitForResponse(response => response.url().includes('/points?') &&
-      new URL(response.url()).searchParams.get('start') === new Date(Math.floor(now / day) * day - 28 * day).toISOString());
+      new URL(response.url()).searchParams.get('start') === new Date(Math.floor(analyticsNow / day) * day - 29 * day).toISOString());
     await period.selectOption('last-30-days');
     const clippedResponse = await clipped;
     const clippedRows = await clippedResponse.json();

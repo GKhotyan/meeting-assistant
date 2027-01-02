@@ -1,10 +1,11 @@
 import { lstatSync } from 'node:fs';
+import { transcriptKeys } from '../plugins/jira';
 import { readTranscriptionFile } from '../core/transcription/service';
 import { transcriptFingerprint } from '../core/summary/source';
 import { ensure } from '../infrastructure/storage/issue-insights/errors';
 
-export type TranscriptFile = { path: string; stamp: string };
-export type TranscriptVersion = { transcriptVer: string; audioFile: string; audioFileId?: string };
+export type TranscriptFile = { path: string; stamp: string; jiraProjectKey?: string };
+export type TranscriptVersion = { transcriptVer: string; audioFile: string; audioFileId?: string; keys?: string[] };
 
 export function transcriptFile(path: string): TranscriptFile {
     const s = lstatSync(path, { bigint: true });
@@ -17,7 +18,8 @@ export function readSource(file: TranscriptFile) {
     const { transcript } = readTranscriptionFile(file.path);
     ensure(transcript && transcriptFile(file.path).stamp === file.stamp, 'stale');
     const { audioFile, audioFileId } = transcript;
-    return { transcript, version: { transcriptVer: transcriptFingerprint(transcript), audioFile, audioFileId } };
+    const keys = file.jiraProjectKey === undefined ? undefined : transcriptKeys(transcript.text, file.jiraProjectKey);
+    return { transcript, version: { transcriptVer: transcriptFingerprint(transcript), audioFile, audioFileId, keys } };
 }
 
 export function scanVersion(file: TranscriptFile): TranscriptVersion | null {

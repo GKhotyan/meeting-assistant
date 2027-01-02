@@ -59,7 +59,17 @@ export function savedCriteria(id: string, result: Available, prefs?: AnalyticsPr
     return viewToken(criteria(id, result.version, prefs), result.coverage, true);
 }
 
-export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal, input: Input, issue: boolean) {
+export interface MeetingInsights {
+    enabled(): boolean;
+    matches(projectId: string, issueIds: readonly string[], criteriaRev: string, signal: AbortSignal): Promise<string[]>;
+    read(projectId: string, issueId: string, criteriaRev: string, signal: AbortSignal, cursor?: string): Promise<{
+        items: { createdMs: number; kind: string; body: string }[]; nextCursor?: string;
+    }>;
+}
+
+export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal, input: Input,
+    path: 'points' | 'issue' | 'meeting-insights', insights?: MeetingInsights) {
+    const issue = path !== 'points';
     const scope = jobs.local(id);
     const { state, binding, preferences } = scope.storage.context('start');
     const { snapshotRevision, criteriaRevision, view, issueId } = input;
@@ -68,7 +78,8 @@ export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal,
     const version: Version = { snapshotRevision, bindingRevision: binding.revision, accessRevision: state.revision,
         preferencesRevision: preferences?.revision ?? null };
     const base = criteria(id, version, preferences);
-    const offset = cursor(input.cursor);
+    const history = path === 'meeting-insights';
+    const offset = history ? undefined : cursor(input.cursor);
     const [start, end, flag] = criteriaRevision.split('.');
     const range = issue ? { startMs: Number(start), endMs: Number(end) } : timeRange(input);
     const savedCompletion = flag === '1';
@@ -78,22 +89,40 @@ export async function view(jobs: AnalyticsJobs, id: string, signal: AbortSignal,
     const common = { range, version, cursor: offset, savedCompletion };
     const response = { snapshotRevision, criteriaRevision: token };
     if (issue) {
-        requireValid(isJiraId(issueId) && (view === 'detail' || view === 'card' && !offset));
+        requireValid(isJiraId(issueId) && (history || view === 'detail' || view === 'card' && !offset));
+        const insightsRevision = () => revision('meeting-insights', id, issueId, token);
+        if (history) current(input.insightsRevision === insightsRevision());
         const result = await scope.query({ kind: 'issue', issueId, ...common }, signal);
         current(result.status === 'issue');
+        if (history) {
+            requireValid(input.cursor === undefined || typeof input.cursor === 'string' && /^[a-f0-9-]{36}$/.test(input.cursor));
+            if (!insights?.enabled()) return { items: [] };
+            return insights.read(id, issueId, base, signal, input.cursor);
+        }
         const { key, summary, type, priority, point, byStatus, createdMs, firstWorkMs, reopenCount, url, intervals } = result.issue;
         const card = { ...response, issueId, key, summary, type, priority, byStatus, totalMs: point.cycleMs };
         if (view === 'card') return card;
         return { ...card, createdMs, firstWorkMs, completedMs: point.completionMs, reopenCount, url,
-            intervals: intervals.items,
-            nextCursor: intervals.nextCursor };
+            intervals: intervals.items, nextCursor: intervals.nextCursor,
+            ...(!offset && insights?.enabled() && { insightsRevision: insightsRevision() }) };
     }
     const result = await scope.query({ kind: 'points', ...common }, signal);
     if (result.status === 'coverage') return { ...response, coverage: result.coverage };
     if (result.status === 'no-working-statuses') return { ...response, status: result.status };
     current(result.status === 'points');
+    let issuesWithInsights: string[] | undefined;
+    if (insights?.enabled() && result.items.length) {
+        const stamp = scope.snapshotStamp?.();
+        issuesWithInsights = await insights.matches(id, result.items.map(p => p.issueId), base, signal);
+        signal.throwIfAborted();
+        const now = scope.storage.context('return');
+        current(now.state?.revision === state.revision && !now.state.checking && !now.state.restricted &&
+            now.binding.revision === binding.revision && now.preferences?.revision === preferences?.revision &&
+            scope.snapshotStamp?.() === stamp);
+    }
     return { ...response, coverage: result.coverage, excludedByReason: result.excluded,
         settings: result.settings, nextCursor: result.nextCursor,
+        ...(issuesWithInsights?.length && { issuesWithInsights }),
         items: result.items.map(p => [p.issueId, p.completionMs, p.cycleMs, p.typeId,
             p.priorityId === undefined ? 'unknown' : p.priorityId, p.resolutionId === undefined ? 'unknown' : p.resolutionId]) };
 }

@@ -7,18 +7,21 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseAutomation, type AutomationConfig } from '../automation/workflow';
 import { summaryPrompt } from "../summary/prompt";
-import { parseSummaryModel } from "../summary/instructions";
+import { parseModel } from "../llm-selection";
 import { validateInput } from "../meetings/controller";
 import type { Controller } from "../meetings/controller";
-import { AppError, type RecordingMode, type SummaryModelSelection } from "../meetings/types";
+import { AppError, type RecordingMode, type ModelSelection } from "../meetings/types";
 
 const maxBytes = 32 * 1024 * 1024;
 export interface ScheduleInput {
     projectId?: string | null;
     botName?: string;
     summaryPrompt?: string;
-    summaryModel?: SummaryModelSelection | null;
+    summaryModel?: ModelSelection | null;
+    issueInsightsModel?: ModelSelection | null;
     automation?: AutomationConfig;
+    jiraAdditional?: null | ({ enabled: true; scopeVersion: string; summary: boolean; insights: boolean } &
+        ({ mode: 'jql'; jql: string } | { mode: 'statuses'; statusIds: string[] }));
     name: string;
     meetingUrl: string;
     weekdays: number[]; // ISO weekdays: Monday=1, Sunday=7
@@ -75,6 +78,22 @@ export function nextOccurrence(rule: Pick<ScheduleInput, "weekdays" | "time" | "
     }
     throw Error("Could not calculate the next weekly occurrence");
 }
+// Keep only the bounded schedule DTO. The plugin validates the actual destination and query.
+function additional(value: ScheduleInput['jiraAdditional']) {
+    if (value === null) return null;
+    if (value?.enabled === true && typeof value.scopeVersion === 'string' && /^[a-f0-9]{64}$/.test(value.scopeVersion) &&
+        typeof value.summary === 'boolean' && typeof value.insights === 'boolean' && (value.summary || value.insights)) {
+        const { enabled, summary, insights, scopeVersion, mode } = value;
+        const base = { enabled, summary, insights, scopeVersion } as const;
+        if (mode === 'jql' && typeof value.jql === 'string' && value.jql.trim() && value.jql.length <= 2000)
+            return { ...base, mode, jql: value.jql } as const;
+        if (mode === 'statuses' && Array.isArray(value.statusIds) && value.statusIds.length && value.statusIds.length <= 100 &&
+            value.statusIds.every(id => typeof id === 'string' && /^\d{1,32}$/.test(id)))
+            return { ...base, mode, statusIds: value.statusIds.slice() };
+    }
+    throw new AppError(400, 'Choose a Jira filter and at least one consumer.');
+}
+
 function validate(value: ScheduleInput): ScheduleInput & {
     enabled: boolean;
     botName: string;
@@ -101,7 +120,9 @@ function validate(value: ScheduleInput): ScheduleInput & {
     const input = validateInput({ meetingUrl: value.meetingUrl, recordingMode: value.recordingMode, botName: value.botName === undefined ? "Engineering Assistant" : value.botName });
     return {
         summaryPrompt: summaryPrompt(value.summaryPrompt),
-        ...(value.summaryModel === undefined ? {} : { summaryModel: parseSummaryModel(value.summaryModel) }),
+        ...(value.summaryModel === undefined ? {} : { summaryModel: parseModel(value.summaryModel) }),
+        ...(value.issueInsightsModel === undefined ? {} : { issueInsightsModel: parseModel(value.issueInsightsModel) }),
+        ...(value.jiraAdditional === undefined ? {} : { jiraAdditional: additional(value.jiraAdditional) }),
         ...(value.automation === undefined ? {} : { automation: parseAutomation(value.automation) }),
         name: value.name.trim(), meetingUrl: input.meetingUrl, botName: input.botName,
         weekdays: [...new Set(value.weekdays)].sort((a, b) => a - b),
@@ -150,7 +171,7 @@ export class Scheduler {
         settings(): {
             botName: string;
         };
-        startSession(input: Parameters<Controller["startSession"]>[0], scheduleId?: string): Promise<{
+        startSession(input: Parameters<Controller["startSession"]>[0], scheduleId?: string, models?: Parameters<Controller["startSession"]>[2]): Promise<{
             id: string;
         }>;
         associateSchedule?(sessionId: string, scheduleId: string, purpose: "legacy-summary"): void;
@@ -277,7 +298,8 @@ export class Scheduler {
                 continue;
             try {
                 const session = await this.controller.startSession({ meetingUrl: rule.meetingUrl,
-                    meetingName: rule.name, botName: rule.botName, recordingMode: rule.recordingMode, summaryPrompt: rule.summaryPrompt }, rule.id);
+                    meetingName: rule.name, botName: rule.botName, recordingMode: rule.recordingMode, summaryPrompt: rule.summaryPrompt }, rule.id,
+                    { scheduled: true, summaryModel: rule.summaryModel, issueInsightsModel: rule.issueInsightsModel });
                 rule.lastRun.status = "started";
                 rule.lastRun.sessionId = session.id;
             }

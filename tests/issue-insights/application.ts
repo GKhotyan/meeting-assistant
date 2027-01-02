@@ -44,10 +44,10 @@ export function archive(root: string, count = 5) {
     const jira = fixture([{ ...issue(1234), key: 'PIM-1234' }]);
     const connection = jiraConnection(root);
     connection.save(jira.connection);
-    function start(options: ConstructorParameters<typeof Controller>[5] = {}) {
+    function start(options: ConstructorParameters<typeof Controller>[5] = {}, aiFetch?: typeof fetch) {
         const controller = new Controller(root, () => assert.fail('Unexpected recording'), undefined, undefined, undefined, options);
         const services = composeServices(controller, { jiraFetch: jira.jiraFetch,
-            schedules: () => rules, aiFetch: async () => assert.fail('Unexpected LLM request'),
+            schedules: () => rules, aiFetch: aiFetch ?? (async () => assert.fail('Unexpected LLM request')),
             deepgramFetch: async () => assert.fail('Unexpected STT request') });
         return { controller, services, api: services.issueInsights, plugins: services.plugins };
     }
@@ -55,7 +55,7 @@ export function archive(root: string, count = 5) {
         file: join(root, 'plugins/issue-insights/insights.sqlite'), marker: join(root, 'settings/issue-insights.json') };
 }
 
-export async function provision(app: ReturnType<ReturnType<typeof archive>['start']>, project: string) {
+export async function provision(app: ReturnType<ReturnType<typeof archive>['start']>, project: string, projectKey = 'EX') {
     const { plugins, api } = app;
     assert.equal((await plugins.setEnabled(plugin, true)).status, 'active');
     await plugins.setEnabled(analytics, true);
@@ -72,7 +72,7 @@ export async function provision(app: ReturnType<ReturnType<typeof archive>['star
         }
         assert.fail('Mock Jira job timed out');
     }
-    const draftRevision = await job({ action: 'discover', key: 'EX' });
+    const draftRevision = await job(projectKey ? { action: 'discover', key: projectKey } : { action: 'discover' });
     const state = await route('state');
     await route('binding', 'PUT', { draftRevision, expectedBindingRevision: state.bindingRevision, confirmedProjectId: '27' });
     const { bindingRevision, prefsRevision, catalogRevision } = await route('state');

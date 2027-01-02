@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { setImmediate } from 'node:timers/promises';
 import { ScopedStore } from '../infrastructure/storage/scoped-store';
 import { AnalyticsError, type AnalyticsRecords } from '../plugin-sdk';
-import { AnalyticsStorage, readBinding, type Admission, type Identity, type Snapshot, validateIdentity } from '../plugins/jira-analytics/storage';
+import { AnalyticsStorage, readBinding, readRestrictions, type Admission, type Identity, type Snapshot, validateIdentity } from '../plugins/jira-analytics/storage';
 import type { Query, QueryResult, ReadContext } from '../plugins/jira-analytics/query';
 import { defaultRecordingSpace } from '../core/recording/space';
 import type { Operation } from './jira-analytics-worker';
@@ -24,6 +24,21 @@ function records(store: ScopedStore, local: string, namespace: string): Analytic
             catch { throw new AnalyticsError('write-failed'); }
         },
     };
+}
+
+// Only the small identity and restriction records. Never open a worker or read chart data here.
+export function linkedIssueRestrictions(store: ScopedStore, identity: Identity, linkedRevision: string) {
+    const { maProjectId, connectionId, jiraProjectId } = identity;
+    const namespace = digest([maProjectId, connectionId, jiraProjectId]);
+    const data = records(store, digest([maProjectId]), namespace);
+    const binding = readBinding(maProjectId, () => data.read('binding'));
+    const state = readRestrictions(identity, data);
+    if (state?.restricted || state?.checking || (!state && store.analyticsSnapshot(namespace).stat()))
+        throw new AnalyticsError('restricted');
+    const same = binding && binding.site === identity.site && binding.connectionId === connectionId &&
+        binding.jiraProjectId === jiraProjectId && binding.linkedRevision === linkedRevision;
+    return { scopeRev: same ? binding.scopeRevision : linkedRevision, denied: state?.denied ?? [],
+        available: same ? state?.revision : undefined };
 }
 
 let busy = false;

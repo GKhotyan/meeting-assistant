@@ -4,8 +4,8 @@ import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { WorkLifecycle } from '../core/work-lifecycle';
 import type {
-    Access, Batch, Command, Context, Current, ErrorCode, InsightsStore, Operation, Output, Page, Pair,
-    Reply, Request, Response, Row, Source
+    Access, Batch, Command, Context, Current, ErrorCode, Input, InsightsStore, IssueMatch, Operation, Output, Page,
+    Reply, Request, Response, Source
 } from '../infrastructure/storage/issue-insights/contracts';
 import type { Options } from '../infrastructure/storage/issue-insights/database';
 import { codeOf, ensure } from '../infrastructure/storage/issue-insights/errors';
@@ -14,15 +14,16 @@ import { bytes, freshness, validateCommand } from '../infrastructure/storage/iss
 type Phase = 'start' | 'commit' | 'return';
 export interface InsightsHost {
     /** Check the full ticket and active binding. Bump generation on any membership, source or rights change. */
-    authorize(access: Access, phase: Phase): { generation: string; issueIds: readonly string[]; pageRevision?: number } | null;
+    authorize(access: Access, phase: Phase): { generation: string; issueIds: readonly string[]; pageRevision?: number; issueKeys?: ReadonlyMap<string, string> } | null;
     /** Point lookup only. Null closes access, unverified is safe for explicitly requested archive reads. */
     lookup(access: Access, mid: string): Current;
-    source(access: Access, mid: string): Source;
+    source(access: Access, mid: string, expected: Current): Source;
     /** On cold pages only, validate changed transcripts off the main thread. */
     planPage?(access: Access, mids: string[]): {
         scan: TranscriptFile[]; checked: Map<string, Current>;
         accept(versions: (TranscriptVersion | null)[]): void;
     };
+    analysisWrite?(access: Access, mid: string, run: string): { ids: string[]; input: Input } | undefined;
     hasSpace(): boolean;
     now?(): number;
     work?: Pick<WorkLifecycle, 'stopping' | 'cancellation' | 'activity'>;
@@ -31,16 +32,16 @@ type Config = Options & {
     host: InsightsHost; readOnly?: boolean; terminate?: AbortSignal;
     onClosed?(store: InsightsStore): void;
 };
-type Result = { ok: false; code: ErrorCode } | { ok: true; value: Output | Page<Row | Pair> };
+type Result = { ok: false; code: ErrorCode } | { ok: true; value: Output | Page<IssueMatch> };
 type Job = {
     command: Command; signal?: AbortSignal; resolve: (result: Result) => void; generation?: string;
     id: number; context?: Context; admitted?: boolean; failure?: ErrorCode
 };
 
-function page(host: InsightsHost, c: Command, data: Batch, checked = new Map<string, Current>()): Page<Row | Pair> {
-    ensure(c.op === 'getIssueHistory' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting');
+function page(host: InsightsHost, c: Command, data: Batch, checked = new Map<string, Current>()): Page<IssueMatch> {
+    ensure(c.op === 'getIssueHistory' || c.op === 'getIssueInsightMatches' || c.op === 'getIssueMeetings' || c.op === 'getIssuesByMeeting');
     const { access } = c.p;
-    const items: (Row | Pair)[] = [];
+    const items: IssueMatch[] = [];
     for (const { item, meta, pending } of data.candidates) {
         if (!checked.has(item.mid)) checked.set(item.mid, host.lookup(access, item.mid));
         const current = checked.get(item.mid);
@@ -100,15 +101,23 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             }
             const grant = host.authorize(p.access, phase);
             ensure(grant && (!('issueId' in p) || grant.issueIds.includes(p.issueId)), 'denied');
+            if ('issueIds' in p) ensure(p.issueIds.every(id => grant.issueKeys?.has(id)), 'denied');
             if (job.generation === undefined) job.generation = grant.generation;
             ensure(grant.generation === job.generation, 'stale');
             const current = 'mid' in p ? host.lookup(p.access, p.mid) : undefined;
             if (current && current !== 'unverified' && current.createdMs !== undefined && 'createdMs' in p)
                 ensure(current.createdMs === p.createdMs, 'stale');
             if ('mid' in p) ensure(current, 'denied');
+            let writeIds: string[] | undefined;
+            if ('input' in p && current && current !== 'unverified' && p.input.profile.extractor.startsWith('issue-llm-')) {
+                const write = host.analysisWrite?.(p.access, p.mid, p.run);
+                ensure(write && isDeepStrictEqual(write.input, p.input), 'denied');
+                writeIds = write.ids;
+                current.profile = write.input.profile;
+            }
             if (job.context) ensure(isDeepStrictEqual(job.context.current, current), 'stale');
             ensure(!job.signal?.aborted, 'cancelled');
-            return { grant, current };
+            return { grant, current, writeIds };
         }
         // Only finalize a known run. In particular a revoked response after an acknowledged
         // BEGIN must not leave the meeting busy until the next process restart.
@@ -144,8 +153,12 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
                             active.generation + '/' + auth.grant.pageRevision, current: auth?.current,
                         issueIds: needsIds && auth ? [...auth.grant.issueIds] : [], now: host.now?.() ?? Date.now()
                     };
-                    if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid);
-                    active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [] };
+                    if ((command.op === 'getMeetingObservations' || command.op === 'getIssueInsightMatches' || 'meetingView' in command.p ||
+                        (command.op === 'getProcessingState' && command.p.view)) && auth)
+                        context.issueKeys = [...(auth.grant.issueKeys ?? [])];
+                    if (auth?.writeIds) context.writeIds = auth.writeIds;
+                    if (command.op === 'saveMeetingResult') context.source = host.source(command.p.access, command.p.mid, context.current ?? null);
+                    active.context = { ...context, current: structuredClone(context.current), source: undefined, issueIds: [], issueKeys: undefined };
                     worker.postMessage({ id, command, context } satisfies Request);
                     return;
                 } catch (e) {
@@ -157,7 +170,7 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
         }
         function submit<K extends Operation>(op: K, arg: Parameters<InsightsStore[K]>[0]): ReturnType<InsightsStore[K]> {
             const result = new Promise<Result>(finish => {
-                if (stopping || host.work?.stopping.aborted) return finish({ ok: false, code: 'stopping' });
+                if (stopping || (host.work?.stopping.aborted && op !== 'finishUnsuccessful')) return finish({ ok: false, code: 'stopping' });
                 if (queue.length >= 32) return finish({ ok: false, code: 'busy' });
                 try {
                     const { signal, ...p } = { signal: undefined as AbortSignal | undefined, ...arg };
@@ -190,10 +203,12 @@ export function openInsightsStore(config: Config): Reply<InsightsStore> {
             finishUnsuccessful: p => submit('finishUnsuccessful', p),
             saveMeetingResult: p => submit('saveMeetingResult', p),
             getMeetingResult: p => submit('getMeetingResult', p),
+            getMeetingObservations: p => submit('getMeetingObservations', p),
             getProcessingState: p => submit('getProcessingState', p),
             checkFreshness: p => submit('checkFreshness', p),
             saveManualCorrection: p => submit('saveManualCorrection', p),
             getIssueHistory: p => submit('getIssueHistory', p),
+            getIssueInsightMatches: p => submit('getIssueInsightMatches', p),
             getIssueMeetings: p => submit('getIssueMeetings', p),
             getIssuesByMeeting: p => submit('getIssuesByMeeting', p),
             deleteMeetingData: p => submit('deleteMeetingData', p),

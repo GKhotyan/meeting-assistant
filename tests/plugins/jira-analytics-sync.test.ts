@@ -344,6 +344,13 @@ test('an unexplained batch omission needs positive individual evidence and a tra
     const scope = await e.setup();
     await e.success(load);
     const before = e.file();
+    e.jira.override = ({ path }) => {
+        if (path === 'issue/bulkfetch') return Response.json({ issues: [] });
+        if (path === 'issue/1') return new Response(null, { status: 503 });
+    };
+    assert.equal((await e.run(refresh).done).errorCode, 'network');
+    assert.deepEqual(scope.storage.state()!.denied, []);
+    assert.equal(e.file(), before);
     for (const missing of [false, true]) {
         e.jira.override = ({ path }) => {
             if (path === 'issue/bulkfetch') return Response.json({ issues: [], issueErrors: missing ? [] : [{ id: '1' }] });

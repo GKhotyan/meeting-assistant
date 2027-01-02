@@ -29,9 +29,11 @@ test('Jira fetches the selected saved analysis and preserves independent source 
         result: { detections: [{ issueKey: 'VISION-2', frames: [{ number: 1 }] }] },
     }));
     const calls: string[] = [];
+    let failingKey = '';
     const jiraFetch: typeof fetch = async url => {
         const key = new URL(String(url)).pathname.split('/').at(-1)!;
         calls.push(key);
+        if (key === failingKey) return new Response('Fixture failure', { status: 503 });
         return Response.json({ key, fields: { summary: key, status: { name: 'Open' } } });
     };
     const controller = new Controller(root, () => { throw Error('Unexpected meeting launch'); });
@@ -70,10 +72,29 @@ test('Jira fetches the selected saved analysis and preserves independent source 
         ['screen-ocr', 'OCR-1'], ['ai-screen-analysis', 'VISION-2'],
     ]);
     assert.equal((await (await request(legacy)).json()).result.issues[0].key, 'OCR-1');
+    const batch = '/api/plugins/jira/fetch-issue-sources' + query;
+    const selection = (listing: typeof after) => listing.sources.map(({ id, formVersion }: any) => ({ source: id, formVersion }));
+    const old = selection(after);
+    assert.equal((await request('/api/plugins/jira/connection', 'PUT', { ...config, apiToken: 'changed-token' })).status, 200);
+    const reviewed = selection(await (await request(sources)).json());
+    assert.equal((await request(batch, 'POST', { selections: [reviewed[0], old[1]] })).status, 409);
+    assert.equal((await request(batch, 'POST', { selections: [reviewed[0], reviewed[0]] })).status, 409);
+    assert.equal(calls.length, 2, 'every requested source is validated before any transport');
+
+    failingKey = 'VISION-2';
+    const partial = await request(batch, 'POST', { selections: reviewed });
+    assert.equal(partial.status, 200);
+    assert.deepEqual((await partial.json()).outcomes, [
+        { source: 'screen-ocr', unavailable: [] },
+        { source: 'ai-screen-analysis', unavailable: ['VISION-2'] },
+    ]);
+    const saved = await (await request(sources)).text();
+    assert.match(saved, /"summary":"VISION-2"/);
+    assert.doesNotMatch(saved, /changed-token|example-token|user@example.com/);
     writeFileSync(imageReport, '{"status":"completed","result":{"detections":[]}}');
     assert.equal((await request(sources, 'POST', { source: 'ai-screen-analysis', formVersion: before.sources[1].formVersion })).status, 409);
     assert.deepEqual((await (await request(sources)).json()).sources.map(({ id }: any) => id), ['screen-ocr']);
-    assert.deepEqual(calls, ['OCR-1', 'VISION-2']);
+    assert.deepEqual(calls, ['OCR-1', 'VISION-2', 'OCR-1', 'VISION-2']);
 });
 
 test('Jira accepts only site origins and never reuses a saved token for a different account', () => {

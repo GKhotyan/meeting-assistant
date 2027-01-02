@@ -1,10 +1,17 @@
 import { AppError } from '../../core/meetings/types';
+import { parseModel } from '../../core/llm-selection';
 import type { RouteContext } from './context';
 export async function summaryRoutes(context: RouteContext): Promise<boolean> {
     const { path, req, res, body, json, summaries } = context;
-    const summary = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/summary(\/download)?$/);
+    const summary = path.match(/^\/api\/sessions\/([a-zA-Z0-9-]+)\/summary(\/download|\/preview)?$/);
     if (summary) {
-        if (summary[2]) {
+        if (summary[2] === '/preview') {
+            if (req.method !== 'POST') throw new AppError(405, 'Method not allowed');
+            const selection = parseModel(await body());
+            if (!selection) throw new AppError(400, 'Choose a model.');
+            json(200, await summaries.form(summary[1], selection));
+        }
+        else if (summary[2]) {
             if (req.method !== "GET")
                 throw new AppError(405, "Method not allowed");
             const result = summaries.get(summary[1]).result;

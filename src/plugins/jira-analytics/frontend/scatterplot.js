@@ -51,16 +51,17 @@ function drawLabels(ctx, g, labels, theme) {
     }
 }
 
-function drawPoints(ctx, g, priorities, theme, hover) {
-    ctx.lineWidth = .9;
+function drawPoints(ctx, g, priorities, theme, hover, withInsights) {
     for (const point of g.points) {
+        const hasInsights = withInsights.has(point.issueId);
         ctx.beginPath();
         ctx.arc(point.x, point.y, g.radius, 0, Math.PI * 2);
         ctx.fillStyle = priorities.get(point.priorityId) ?? theme.muted;
         ctx.globalAlpha = .88;
         ctx.fill();
         ctx.strokeStyle = theme.ink;
-        ctx.globalAlpha = .27;
+        ctx.lineWidth = hasInsights ? 1.8 : .9;
+        ctx.globalAlpha = hasInsights ? 1 : .27;
         ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -90,15 +91,24 @@ export function mountScatterplot(target, sample, range, period, priorities, issu
     canvas.tabIndex = 0;
     canvas.setAttribute('role', 'img');
     let visible = sample.lines.map(line => line.rank);
-    target.append(canvas);
+    const { withInsights } = issues;
+    const legend = node('div', 'Darker outline · Meeting Insights', 'muted');
+    target.append(canvas, legend);
 
     const events = new AbortController();
     const options = { signal: events.signal };
     let frame, model, theme, labels, hit, hover, drawnHover, scale, points;
     const ordered = [...sample.points].sort((a, b) => a.completionMs - b.completionMs || a.issueId.localeCompare(b.issueId));
+    function clearInsights() {
+        if (!withInsights.size) return;
+        withInsights.clear();
+        updateLabels();
+    }
     const selection = mountIssueSelection(canvas, {
         count: ordered.length,
         pointAt: index => ordered[index],
+        hasInsights: point => withInsights.has(point.issueId),
+        clearInsights,
         highlight(point) {
             const next = point && points?.get(point.issueId);
             if (next === hover) return;
@@ -146,15 +156,18 @@ export function mountScatterplot(target, sample, range, period, priorities, issu
             ctx.clearRect(0, 0, width, height);
             drawAxes(ctx, model, theme);
             drawLabels(ctx, model, labels, theme);
-            drawPoints(ctx, model, priorities, theme, hover);
+            drawPoints(ctx, model, priorities, theme, hover, withInsights);
         });
     }
 
     function updateLabels() {
         const values = sample.sortedCycleMs;
+        const withInsightsCount = sample.points.filter(point => withInsights.has(point.issueId)).length;
+        legend.hidden = withInsightsCount === 0;
         canvas.setAttribute('aria-label', [
             'Cycle Time Scatterplot by completion date, ' + period, values.length + ' completed issues',
             'Cycle time from ' + dayLabel(values[0]) + ' to ' + dayLabel(values.at(-1)),
+            ...(withInsightsCount ? [withInsightsCount + ' with Meeting Insights'] : []),
             ...visible.map(rank => 'P' + rank + ' · ' + dayLabel(sample.percentiles[rank])),
         ].join('. '));
         labels = undefined;
@@ -172,6 +185,7 @@ export function mountScatterplot(target, sample, range, period, priorities, issu
     watchResolution();
     updateLabels();
     return {
+        clearInsights,
         setVisible(selection) {
             visible = ranks.filter(rank => selection.includes(rank));
             updateLabels();
@@ -184,6 +198,7 @@ export function mountScatterplot(target, sample, range, period, priorities, issu
             canvas.width = canvas.height = 0;
             canvas.removeAttribute('aria-label');
             canvas.remove();
+            legend.remove();
             model = hit = hover = drawnHover = labels = points = sample = undefined;
         },
     };

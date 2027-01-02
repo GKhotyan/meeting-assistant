@@ -191,7 +191,7 @@ test('module boundaries and import cycles include CommonJS, TypeScript and brows
     }
 
     const jiraEntry = join(pluginsDir, 'jira/index.ts');
-    const jiraModules = new Set(['index.ts', 'client.ts', 'project.ts'].map(name => join(pluginsDir, 'jira', name)));
+    const jiraModules = new Set(['index.ts', 'client.ts', 'project.ts', 'saved-issues.ts', 'transcript.ts'].map(name => join(pluginsDir, 'jira', name)));
     for (const file of jiraModules) {
         for (const dep of graph.get(file) ?? [])
             assert.ok(jiraModules.has(dep) || dep.startsWith(join(root, 'src/plugin-sdk') + sep),
@@ -244,7 +244,9 @@ function assertBoundary(file: string, dependency: string) {
 }
 
 test('Jira host integration exposes only stateless read helpers and excludes lifecycle dependencies', () => {
-    assert.deepEqual(Object.keys(jiraHost).sort(), ['jiraRedactor', 'parseConnection', 'readJiraProjectLinkV1', 'requestJiraRead']);
+    assert.deepEqual(Object.keys(jiraHost).sort(), [
+        'jiraRedactor', 'parseConnection', 'readJiraMeetingIssuesV1', 'readJiraProjectLinkV1', 'requestJiraRead', 'siteUrl', 'transcriptKeys', 'transcriptMentions',
+    ]);
     assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/jira/client.ts'));
     assert.throws(() => assertBoundary('src/server/jira-project-reader.ts', 'src/plugins/index.ts'));
     assert.throws(() => assertBoundary('src/plugins/another/backend.ts', 'src/plugins/jira/index.ts'));

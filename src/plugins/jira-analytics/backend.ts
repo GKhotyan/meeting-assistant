@@ -5,16 +5,17 @@ import { MAX_COMPLETION_STATUSES, isJiraId } from './model';
 import { page, type QueryResult } from './query';
 import { resolveSettings } from './settings';
 import type { Binding, Preferences, SavedPreferences, StoredCatalog } from './storage';
-import { criteria, current, cursor, fields, requireValid, revision, savedCriteria, timeRange, view, type Input } from './views';
+import { criteria, current, cursor, fields, requireValid, revision, savedCriteria, timeRange, view, type Input, type MeetingInsights } from './views';
 
 export type LocalIssueReader = (id: string, signal: AbortSignal) => Promise<{
-    localProject: string; site: string; jiraProject: string; connectionId: string; scopeRev: string;
+    localProject: string; site: string; jiraProject: string; projectKey: string; connectionId: string; scopeRev: string;
     bindingRev: string; accessRev: string; snapshotRev: string; criteriaRev: string; checkedMs: number;
-    issues: ReadonlyMap<string, string>; assertCurrent(): void;
+    linkedRevision?: string; denied: ReadonlySet<string>; issues: ReadonlyMap<string, string>; titles: ReadonlyMap<string, string>; assertCurrent(): void;
 }>;
 
 export interface AnalyticsPorts extends Dependencies {
     close(): Promise<void>;
+    insights?: MeetingInsights;
     registerReader?(reader?: LocalIssueReader): void;
 }
 const groups = ['statuses', 'types', 'priorities', 'resolutions'] as const;
@@ -75,7 +76,7 @@ class AnalyticsApi {
                 now.state.denied.length === state.denied.length && now.state.denied.every((v, i) => v === state.denied[i]) &&
                 now.preferences?.revision === preferences?.revision && scope.snapshotStamp?.() === stamp);
         };
-        const issues = new Map<string, string>();
+        const issues = new Map<string, string>(), titles = new Map<string, string>();
         let cursor: number | undefined;
         let snapshotRev: string | undefined;
         do {
@@ -85,13 +86,16 @@ class AnalyticsApi {
                 result.version.bindingRevision === binding.revision);
             snapshotRev ??= result.version.snapshotRevision;
             current(snapshotRev === result.version.snapshotRevision);
-            for (const { issueId, key } of result.items) issues.set(issueId, key);
+            for (const { issueId, key, summary } of result.items) {
+                issues.set(issueId, key);
+                if (summary) titles.set(issueId, summary);
+            }
             cursor = result.nextCursor;
             if (cursor === undefined) return {
-                localProject: id, site: binding.site, jiraProject: binding.jiraProjectId,
+                localProject: id, site: binding.site, jiraProject: binding.jiraProjectId, projectKey: binding.key,
                 connectionId: binding.connectionId, scopeRev: binding.scopeRevision, bindingRev: binding.revision,
                 accessRev: state.revision, snapshotRev, criteriaRev: criteria(id, result.version, preferences),
-                checkedMs: result.checkedMs, issues, assertCurrent,
+                checkedMs: result.checkedMs, issues, titles, linkedRevision: binding.linkedRevision, denied: new Set(state.denied), assertCurrent,
             };
         } while (true);
     };
@@ -155,7 +159,8 @@ class AnalyticsApi {
         if (!valid) return { ...result, attempt };
         const local = await this.local(id, signal);
         const { snapshot, prefs, catalogRevision, catalog, accessState } = local;
-        return { ...result, accessState, prefs: preferences(prefs), prefsRevision: prefs?.revision ?? null,
+        return { ...result, accessState, ...(this.ports.insights?.enabled() && { insightsEnabled: true }),
+            prefs: preferences(prefs), prefsRevision: prefs?.revision ?? null,
             catalogRevision, hasCatalog: !!catalog || !!snapshot, attempt: attempt ?? local.attempt,
             ...(snapshot && { lastSuccess: { savedAtMs: snapshot.savedAtMs }, coverage: snapshot.coverage,
                 restrictedIssues: snapshot.restrictedIssues, snapshotRevision: snapshot.version.snapshotRevision,
@@ -306,7 +311,8 @@ class AnalyticsApi {
             case 'preferences': return this.save(id, signal, input);
             case 'form': return this.operation(id, signal, input);
             case 'discover': case 'sync': return this.operation(id, signal, input, path);
-            case 'points': case 'issue': return view(this.jobs, id, signal, input, path === 'issue');
+            case 'points': case 'issue': case 'meeting-insights':
+                return view(this.jobs, id, signal, input, path, this.ports.insights);
         }
     }
 }
@@ -354,6 +360,7 @@ export function createJiraAnalytics(factory?: () => AnalyticsPorts): Plugin {
             route('GET', 'catalog', ['revision','group','cursor']), route('PUT', 'binding'), route('PUT', 'preferences'),
             route('POST', 'sync'), route('GET', 'progress', ['runId']),
             route('GET', 'points', ['start','end','criteriaRevision','snapshotRevision','cursor']),
+            route('GET', 'meeting-insights', ['issueId','criteriaRevision','snapshotRevision','insightsRevision','cursor']),
             route('GET', 'issue', ['issueId','criteriaRevision','snapshotRevision','view','cursor']),
         ],
     };
